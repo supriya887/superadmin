@@ -197,6 +197,7 @@ request()->has('filter_open') || ($status && $status !== 'all') || $dateType || 
                     <td class="order-id">Id</td>
                     <td class="order-id">Contact Information</td>
                     <td class="order-id">Plan</td>
+                    {{-- <td class="order-id">Domain</td> --}}
                     <td class="status-col">Status</td>
                     @if ($isEmail)
                     <td class="invoice">Invoice</td>
@@ -267,6 +268,16 @@ request()->has('filter_open') || ($status && $status !== 'all') || $dateType || 
                 : $customerStatusLabel;
                 $plans = is_array($quotation->plans) ? $quotation->plans : [];
                 $extraPlans = max(0, count($plans) - 1);
+                $orderType = $quotation->order_type ?: 'new';
+                $orderLabel = \App\Models\Quotation::DEAL_TYPES[$orderType] ?? 'New';
+                $listTotal = round((float) $quotation->total_amount * 1.18, 2);
+                $qtyWord = [
+                    'license_addon' => 'Licences to add',
+                    'renewal' => 'Licences to renew',
+                    'upgrade' => 'Licences',
+                    'partial_upgrade' => 'Licences to upgrade',
+                    'downgrade' => 'Licences',
+                ][$orderType] ?? 'Licenses';
                 $quoteEmails = collect($quotation->sent_emails ?? [])
                 ->map(fn ($email) => strtolower(trim((string) $email)))
                 ->filter()
@@ -309,19 +320,23 @@ request()->has('filter_open') || ($status && $status !== 'all') || $dateType || 
                         <div>
                             <h5>
                                 {{ $quotation->plan_name ?: '-' }}
+                                @if ($orderType !== 'new')
+                                <span class="quo-order-type">{{ $orderLabel }}</span>
+                                @endif
                                 @if ($extraPlans > 0)
                                 <a href="{{ route('crm.quotations.show', $quotation) }}">+{{ $extraPlans }}
                                     More</a>
                                 @endif
                             </h5>
                             <p class="plan-meta">
-                                <span>{{ $quotation->quantity ?? 0 }} Licenses</span>
+                                <span>{{ $quotation->quantity ?? 0 }} {{ $qtyWord }}</span>
                                 <span>{{ $quotation->quotation_period ?: '-' }}</span>
-                                <span>₹ {{ number_format((float) $quotation->total_amount, 2) }}</span>
+                                <span>₹ {{ number_format($listTotal, 2) }}</span>
                                 <span>{{ (float) $quotation->discount }}%</span>
                             </p>
                         </div>
                     </td>
+                    {{-- <td data-label="Domain">{{ $quotation->planDomain() ?: '—' }}</td> --}}
                     <td class="status-col" data-label="Status">
                         <span class="badge {{ $rowStatus }}">
                             {{ $rowStatusLabel }}
@@ -376,7 +391,7 @@ request()->has('filter_open') || ($status && $status !== 'all') || $dateType || 
                 @empty
                 <tr class="{{ $rowClass }} table-row">
                     <td class="order-id"></td>
-                    <td class="customer" colspan="{{ $isEmail ? 5 : 4 }}">No quotations yet.</td>
+                    <td class="customer" colspan="{{ $isEmail ? 6 : 5 }}">No quotations yet.</td>
                 </tr>
                 @endforelse
             </tbody>

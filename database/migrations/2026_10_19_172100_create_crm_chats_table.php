@@ -33,13 +33,28 @@ return new class extends Migration
             $table->unsignedBigInteger('sender_id')->default(0);
             $table->string('sender_name');
             $table->text('message');
+            $table->string('attachment_path')->nullable();
+            $table->string('attachment_name')->nullable();
             $table->timestamps();
+        });
+        }
+
+        if (!Schema::connection('pgsql_crm')->hasTable('crm_chat_reads')) {
+        Schema::connection('pgsql_crm')->create('crm_chat_reads', function (Blueprint $table) {
+            $table->id();
+            $table->unsignedBigInteger('chat_id')->index();
+            $table->string('reader_type', 20);
+            $table->unsignedBigInteger('reader_id')->default(0);
+            $table->timestamp('read_at')->nullable();
+            $table->timestamps();
+            $table->unique(['chat_id', 'reader_type', 'reader_id'], 'crm_chat_reads_unique');
         });
         }
     }
 
     public function down(): void
     {
+        Schema::connection('pgsql_crm')->dropIfExists('crm_chat_reads');
         Schema::connection('pgsql_crm')->dropIfExists('crm_chat_messages');
         Schema::connection('pgsql_crm')->dropIfExists('crm_chats');
     }

@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\SuperAdmin\Crm;
 
 use App\Http\Controllers\Controller;
+use App\Models\CrmDesignation;
 use App\Models\CrmUser;
 use App\Models\CrmEmployeePermission;
 use App\Models\Lead;
@@ -11,14 +12,130 @@ use Carbon\Carbon;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Facades\Schema;
 
 class EmployeeController extends Controller
 {
     private const PERMISSION_ACTIONS = ['view', 'add', 'edit', 'delete'];
 
-    private function permissionModules(): array
+    /**
+     * Roles from CRM Settings → Designation (name => name).
+     *
+     * @return array<string, string>
+     */
+    protected function designationRoleOptions(?string $includeRole = null): array
     {
+        $roles = [];
+        try {
+            $query = CrmDesignation::query()->orderBy('name');
+            if (Schema::connection('pgsql_crm')->hasColumn('crm_designations', 'status')) {
+                $query->where(function ($q) {
+                    $q->whereNull('status')
+                        ->orWhereIn('status', ['active', 'Active', '1', 1]);
+                });
+            }
+            foreach ($query->get(['name']) as $row) {
+                $name = trim((string) $row->name);
+                if ($name !== '') {
+                    $roles[$name] = $name;
+                }
+            }
+        } catch (\Throwable $e) {
+            $roles = [];
+        }
+
+        $includeRole = trim((string) $includeRole);
+        if ($includeRole !== '' && !isset($roles[$includeRole])) {
+            // Keep current employee role visible even if designation was removed
+            $roles[$includeRole] = $this->roleLabel($includeRole);
+        }
+
+        return $roles;
+    }
+
+    /** Display label for a stored role / designation name. */
+    protected function roleLabel(?string $role): string
+    {
+        $role = trim((string) $role);
+        if ($role === '') {
+            return '—';
+        }
+
+        return ucwords(str_replace('_', ' ', $role));
+    }
+
+    /**
+     * Manager dropdown: active CRM users with Sales Manager (or *Manager) role.
+     *
+     * @return list<string>
+     */
+    protected function salesManagerNames(?string $includeName = null): array
+    {
+        $query = CrmUser::query()
+            ->whereNotNull('name')
+            ->where('name', '!=', '')
+            ->where(function ($q) {
+                // "Sales Manager", "sales_manager", etc.
+                $q->whereRaw("LOWER(REPLACE(TRIM(COALESCE(role, '')), '_', ' ')) LIKE ?", ['%sales manager%'])
+                    ->orWhereRaw("LOWER(REPLACE(TRIM(COALESCE(role, '')), '_', ' ')) = ?", ['manager']);
+            })
+            ->orderBy('name');
+
+        try {
+            if (Schema::connection('pgsql_crm')->hasColumn('crm_users', 'status')) {
+                $query->where(function ($q) {
+                    $q->whereNull('status')
+                        ->orWhereIn('status', ['active', 'Active', '1', 1]);
+                });
+            }
+        } catch (\Throwable $e) {
+            // ignore
+        }
+
+        $names = $query->pluck('name')
+            ->map(fn ($n) => trim((string) $n))
+            ->filter()
+            ->unique()
+            ->values()
+            ->all();
+
+        $includeName = trim((string) $includeName);
+        if ($includeName !== '' && !collect($names)->contains(fn ($n) => strcasecmp($n, $includeName) === 0)) {
+            array_unshift($names, $includeName);
+        }
+
+        return $names;
+    }
+
+    /** Normalize submitted role to a CRM designation name when possible. */
+    protected function resolveRoleValue(?string $role): string
+    {
+        $raw = trim((string) $role);
+        if ($raw === '') {
+            return '';
+        }
+
+        $options = $this->designationRoleOptions();
+        foreach ($options as $name) {
+            if (strcasecmp($name, $raw) === 0) {
+                return $name;
+            }
+            // Allow slug form matching designation name ("sales_executive" → "Sales Executive")
+            if (strcasecmp(str_replace(' ', '_', strtolower($name)), str_replace(' ', '_', strtolower($raw))) === 0) {
+                return $name;
+            }
+        }
+
+        return $raw;
+    }
+
+    protected function permissionModules(): array
+    {
+        // Keep in sync with CRM features that actually exist (no renewals / team assignment).
         return [
+            'dashboard' => ['label' => 'Dashboard', 'items' => [
+                'dashboard' => 'Dashboard',
+            ]],
             'leads' => ['label' => 'Leads', 'items' => [
                 'leads' => 'Leads',
                 'jd_leads' => 'JD Leads',
@@ -27,30 +144,29 @@ class EmployeeController extends Controller
             ]],
             'follow_up' => ['label' => 'Follow Up', 'items' => [
                 'follow_ups' => 'Follow Ups',
-                'meetings' => 'Meetings',
-                'tasks_reminders' => 'Tasks / Reminders',
             ]],
             'quotations' => ['label' => 'Quotations', 'items' => [
                 'quotations' => 'Quotations',
                 'discount_approval' => 'Discount Approval',
-                'create_quotations' => 'Create Quotations',
                 'update_status_of_invoice_and_quotation' => 'Update Status of Invoice and Quotation',
             ]],
-            'renewals' => ['label' => 'Renewals', 'items' => [
-                'renewals' => 'Renewals',
-                'renewal_reminders' => 'Renewal Reminders',
+            'deals' => ['label' => 'CRM Deals', 'items' => [
+                'crm_deals' => 'CRM Deals',
+            ]],
+            'reports' => ['label' => 'Reports', 'items' => [
+                'reports' => 'Reports',
             ]],
             'manage' => ['label' => 'Manage', 'items' => [
                 'employees' => 'Employees',
-                'team_assignment' => 'Team Assignment',
                 'employee_permissions' => 'Employee Permissions',
+                'attendance_overview' => 'Attendance Overview',
                 'services_providers' => 'Services & Providers',
                 'crm_settings' => 'CRM Settings',
             ]],
         ];
     }
 
-    private function permissionMatrix(array $values = []): array
+    protected function permissionMatrix(array $values = []): array
     {
         $permissions = [];
         foreach ($this->permissionModules() as $moduleKey => $module) {
@@ -65,18 +181,77 @@ class EmployeeController extends Controller
         return $permissions;
     }
 
+    /** True for system roles that must not appear on the permissions page / API. */
+    protected function isRestrictedPermissionRole(?string $role): bool
+    {
+        $normalized = strtolower(str_replace(['_', '-', '/'], ' ', trim((string) $role)));
+        $normalized = preg_replace('/\s+/', ' ', $normalized) ?? $normalized;
+        $compact = str_replace(' ', '', $normalized);
+
+        return in_array($normalized, [
+            'admin',
+            'super admin',
+            'superadmin',
+            'administrator',
+            'super administrator',
+        ], true) || in_array($compact, [
+            'admin',
+            'superadmin',
+            'administrator',
+            'superadministrator',
+        ], true);
+    }
+
     public function permissions(Request $request)
     {
-        $employees = CrmUser::query()->orderBy('name')->get([
+        $allEmployees = CrmUser::query()->orderBy('name')->get([
             'id', 'name', 'email', 'role', 'avatar', 'profile_image',
-        ]);
-        $roles = $employees->pluck('role')->filter()->unique()->sort()->values();
-        $selectedEmployee = $employees->firstWhere('id', (int) $request->query('employee_id'));
-        $selectedRole = $selectedEmployee?->role ?? $request->query('role');
+        ])->filter(fn ($emp) => !$this->isRestrictedPermissionRole($emp->role ?? null))
+            ->values();
 
-        if (!$roles->contains($selectedRole)) {
-            $selectedEmployee = null;
-            $selectedRole = $roles->first();
+        $roles = collect($this->designationRoleOptions())
+            ->keys()
+            ->merge($allEmployees->pluck('role')->filter())
+            ->unique()
+            ->filter(fn ($role) => !$this->isRestrictedPermissionRole($role))
+            ->sort()
+            ->values();
+
+        // Prefer explicit role query; employee pick can refine it
+        $requestedEmployeeId = (int) $request->query('employee_id');
+        $requestedRole = trim((string) $request->query('role', ''));
+        $selectedRole = $requestedRole !== '' ? $requestedRole : null;
+
+        if (!$selectedRole || !$roles->contains($selectedRole)) {
+            // Case-insensitive match for "Customer Support" vs stored variants
+            $matched = $roles->first(function ($role) use ($requestedRole) {
+                return $requestedRole !== ''
+                    && strcasecmp(trim((string) $role), $requestedRole) === 0;
+            });
+            $selectedRole = $matched ?: $roles->first();
+        }
+
+        // Employee override list = only employees of the selected role
+        $employees = $allEmployees
+            ->filter(function ($emp) use ($selectedRole) {
+                return strcasecmp(trim((string) ($emp->role ?? '')), trim((string) $selectedRole)) === 0;
+            })
+            ->values();
+
+        $selectedEmployee = $requestedEmployeeId > 0
+            ? $employees->firstWhere('id', $requestedEmployeeId)
+            : null;
+
+        // If URL had an employee from another role, keep role and clear override
+        if ($requestedEmployeeId > 0 && !$selectedEmployee) {
+            $fromOtherRole = $allEmployees->firstWhere('id', $requestedEmployeeId);
+            if ($fromOtherRole && (!$requestedRole || $requestedRole === '')) {
+                $selectedRole = $fromOtherRole->role;
+                $employees = $allEmployees
+                    ->filter(fn ($emp) => strcasecmp(trim((string) ($emp->role ?? '')), trim((string) $selectedRole)) === 0)
+                    ->values();
+                $selectedEmployee = $employees->firstWhere('id', $requestedEmployeeId);
+            }
         }
 
         $modules = $this->permissionModules();
@@ -110,7 +285,7 @@ class EmployeeController extends Controller
     public function savePermissions(Request $request)
     {
         $validated = $request->validate([
-            'role' => 'required_without:employee_id|nullable|string|max:100|exists:pgsql_crm.crm_users,role',
+            'role' => 'required_without:employee_id|nullable|string|max:100',
             'employee_id' => 'nullable|integer|exists:pgsql_crm.crm_users,id',
             'permissions' => 'nullable|array',
             'reset_employee_override' => 'nullable|in:1',
@@ -119,7 +294,11 @@ class EmployeeController extends Controller
         $employee = !empty($validated['employee_id'])
             ? CrmUser::findOrFail($validated['employee_id'])
             : null;
-        $role = $employee?->role ?? $validated['role'];
+        $role = $employee?->role ?? $this->resolveRoleValue($validated['role'] ?? '');
+        if ($this->isRestrictedPermissionRole($role)) {
+            return redirect()->route('crm.employee.permissions')
+                ->with('error', 'Admin / Super Admin permissions cannot be edited here.');
+        }
         $permissionRecord = CrmEmployeePermission::query()->firstOrNew(['role' => $role]);
         $storedPermissions = $permissionRecord->permissions ?? [];
 
@@ -152,9 +331,7 @@ class EmployeeController extends Controller
             $routeParameters['employee_id'] = $employee->id;
         }
 
-        return redirect()->route('crm.employee.permissions', [
-            ...$routeParameters,
-        ])->with('success', $message);
+        return redirect()->route('crm.employee.permissions', $routeParameters)->with('success', $message);
     }
 
     /**
@@ -191,7 +368,14 @@ class EmployeeController extends Controller
                 $query->whereDate('created_at', '<=', $request->to);
             }
 
-        $employees = $query->latest('id')->paginate(10)->withQueryString();
+        $perPage = (int) $request->input('per_page', 10);
+        if ($perPage <= 0) {
+            $perPage = $query->count();
+            $perPage = max($perPage, 1);
+        }
+        $perPage = min($perPage, 500);
+
+        $employees = $query->latest('id')->paginate($perPage)->withQueryString();
 
         $employees->getCollection()->transform(function ($emp) {
             try {
@@ -203,7 +387,7 @@ class EmployeeController extends Controller
         });
 
         $totalEmployees = CrmUser::count();
-        $activeEmployees = CrmUser::where('status', 'active')->count();
+        $activeEmployees = CrmUser::whereRaw("LOWER(COALESCE(status,'')) = 'active'")->count();
         } catch (\Exception $e) {
             $employees = new \Illuminate\Pagination\LengthAwarePaginator([], 0, 10);
             $totalEmployees = 0;
@@ -227,6 +411,14 @@ class EmployeeController extends Controller
         }
 
         $summaryDate = Carbon::now()->format('d M, Y');
+        $roles = $this->designationRoleOptions();
+        // Also include roles already used by employees (legacy values)
+        foreach (CrmUser::query()->whereNotNull('role')->distinct()->pluck('role') as $existingRole) {
+            $existingRole = trim((string) $existingRole);
+            if ($existingRole !== '' && !isset($roles[$existingRole])) {
+                $roles[$existingRole] = $this->roleLabel($existingRole);
+            }
+        }
 
         return view('superadmin.crm.employee.index', compact(
             'employees',
@@ -234,7 +426,8 @@ class EmployeeController extends Controller
             'activeEmployees',
             'totalLeadsAssigned',
             'pendingTasks',
-            'summaryDate'
+            'summaryDate',
+            'roles'
         ));
     }
 
@@ -243,21 +436,8 @@ class EmployeeController extends Controller
      */
     public function create()
     {
-        $roles = [
-            'super_admin' => 'Super Admin',
-            'admin' => 'Admin (Admin)',
-            'manager' => 'Manager',
-            'executive' => 'Sales Executive',
-            'marketing_manager' => 'Marketing Manager',
-            'product_designer' => 'Product Designer',
-            'customer_support' => 'Customer Support',
-        ];
-
-        $managers = CrmUser::pluck('name')->toArray() ?: [
-            'Wilson (Admin)',
-            'Mittal Solanki',
-            'Janak Singh'
-        ];
+        $roles = $this->designationRoleOptions();
+        $managers = $this->salesManagerNames();
 
         return view('superadmin.crm.employee.create', compact('roles', 'managers'));
     }
@@ -275,10 +455,12 @@ class EmployeeController extends Controller
             'status' => 'nullable|string',
             'password' => 'required|string|min:6',
             'manager' => 'nullable|string|max:255',
-            'max_quot_discount' => 'nullable|string|max:100',
+            'max_quot_discount' => 'required|string|max:100',
             'jd_lead_assign' => 'nullable|in:yes,no',
             'avatar' => 'nullable|image|mimes:jpeg,png,jpg,gif,webp,svg|max:5120',
             'profile_image' => 'nullable|image|mimes:jpeg,png,jpg,gif,webp,svg|max:5120',
+        ], [
+            'max_quot_discount.required' => 'Max Quot Discount is required.',
         ]);
 
         if ($request->hasFile('avatar') || $request->hasFile('profile_image')) {
@@ -302,24 +484,10 @@ class EmployeeController extends Controller
             }
         }
 
-        $roleMap = [
-            'super_admin' => 'super_admin',
-            'super admin' => 'super_admin',
-            'admin' => 'admin',
-            'admin (admin)' => 'admin',
-            'manager' => 'manager',
-            'executive' => 'executive',
-            'sales executive' => 'executive',
-            'marketing_manager' => 'marketing_manager',
-            'marketing manager' => 'marketing_manager',
-            'product_designer' => 'product_designer',
-            'product designer' => 'product_designer',
-            'customer_support' => 'customer_support',
-            'customer support' => 'customer_support',
-        ];
-
-        $rawRole = strtolower(trim($request->input('role', 'executive')));
-        $validated['role'] = $roleMap[$rawRole] ?? $rawRole;
+        $validated['role'] = $this->resolveRoleValue($request->input('role'));
+        if ($validated['role'] === '') {
+            $validated['role'] = 'user';
+        }
 
         $rawStatus = strtolower(trim($request->input('status', 'active')));
         $validated['status'] = in_array($rawStatus, ['active', 'inactive', 'suspended']) ? $rawStatus : 'active';
@@ -330,12 +498,21 @@ class EmployeeController extends Controller
         try {
             CrmUser::create($validated);
         } catch (\Throwable $e) {
-            if (str_contains($e->getMessage(), 'crm_users_role_check')) {
-                // Fallback to 'admin' or 'user' if PostgreSQL check constraint still restricts values
-                $validated['role'] = in_array($validated['role'], ['super_admin', 'admin', 'manager']) ? 'admin' : 'user';
-                CrmUser::create($validated);
+            $msg = strtolower($e->getMessage());
+            if (str_contains($msg, 'role') || str_contains($msg, 'check constraint')) {
+                try {
+                    // Fallback if PostgreSQL check constraint still restricts values
+                    $validated['role'] = 'user';
+                    CrmUser::create($validated);
+                } catch (\Throwable $e2) {
+                    return redirect()->back()
+                        ->withInput()
+                        ->with('error', 'Could not create employee: ' . $e2->getMessage());
+                }
             } else {
-                throw $e;
+                return redirect()->back()
+                    ->withInput()
+                    ->with('error', 'Could not create employee: ' . $e->getMessage());
             }
         }
 
@@ -372,12 +549,15 @@ class EmployeeController extends Controller
             // ignore
         }
 
+        $roleLabel = $this->roleLabel($employee->role);
+
         return view('superadmin.crm.employee.view', compact(
             'employee',
             'employeeLeads',
             'totalLeads',
             'totalCalls',
-            'totalDeals'
+            'totalDeals',
+            'roleLabel'
         ));
     }
 
@@ -403,21 +583,8 @@ class EmployeeController extends Controller
             return redirect()->route('crm.employee.create');
         }
 
-        $roles = [
-            'super_admin' => 'Super Admin',
-            'admin' => 'Admin (Admin)',
-            'manager' => 'Manager',
-            'executive' => 'Sales Executive',
-            'marketing_manager' => 'Marketing Manager',
-            'product_designer' => 'Product Designer',
-            'customer_support' => 'Customer Support',
-        ];
-
-        $managers = CrmUser::pluck('name')->toArray() ?: [
-            'Wilson (Admin)',
-            'Mittal Solanki',
-            'Janak Singh'
-        ];
+        $roles = $this->designationRoleOptions($employee->role);
+        $managers = $this->salesManagerNames($employee->manager ?? null);
 
         return view('superadmin.crm.employee.create', compact('employee', 'roles', 'managers'));
     }
@@ -436,10 +603,12 @@ class EmployeeController extends Controller
             'role' => 'nullable|string|max:100',
             'status' => 'nullable|string',
             'manager' => 'nullable|string|max:255',
-            'max_quot_discount' => 'nullable|string|max:100',
+            'max_quot_discount' => 'required|string|max:100',
             'jd_lead_assign' => 'nullable|in:yes,no',
             'avatar' => 'nullable|image|mimes:jpeg,png,jpg,gif,webp,svg|max:5120',
             'profile_image' => 'nullable|image|mimes:jpeg,png,jpg,gif,webp,svg|max:5120',
+        ], [
+            'max_quot_discount.required' => 'Max Quot Discount is required.',
         ]);
 
         if ($request->hasFile('avatar') || $request->hasFile('profile_image')) {
@@ -463,24 +632,7 @@ class EmployeeController extends Controller
             }
         }
 
-        $roleMap = [
-            'super_admin' => 'super_admin',
-            'super admin' => 'super_admin',
-            'admin' => 'admin',
-            'admin (admin)' => 'admin',
-            'manager' => 'manager',
-            'executive' => 'executive',
-            'sales executive' => 'executive',
-            'marketing_manager' => 'marketing_manager',
-            'marketing manager' => 'marketing_manager',
-            'product_designer' => 'product_designer',
-            'product designer' => 'product_designer',
-            'customer_support' => 'customer_support',
-            'customer support' => 'customer_support',
-        ];
-
-        $rawRole = strtolower(trim($request->input('role', $employee->role ?? 'executive')));
-        $validated['role'] = $roleMap[$rawRole] ?? $rawRole;
+        $validated['role'] = $this->resolveRoleValue($request->input('role', $employee->role));
 
         $rawStatus = strtolower(trim($request->input('status', $employee->status ?? 'active')));
         $validated['status'] = in_array($rawStatus, ['active', 'inactive', 'suspended']) ? $rawStatus : 'active';
@@ -494,7 +646,7 @@ class EmployeeController extends Controller
             $employee->update($validated);
         } catch (\Throwable $e) {
             if (str_contains($e->getMessage(), 'crm_users_role_check')) {
-                $validated['role'] = in_array($validated['role'], ['super_admin', 'admin', 'manager']) ? 'admin' : 'user';
+                $validated['role'] = 'user';
                 $employee->update($validated);
             } else {
                 throw $e;

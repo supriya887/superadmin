@@ -30,6 +30,9 @@ class LeadPriorityController extends Controller
     {
         $request->validate([
             'name' => 'required|string|max:255',
+            'description' => 'required|string',
+        ], [
+            'description.required' => 'Description is required.',
         ]);
 
         $leadPriority = new CrmLeadPriority();
@@ -53,6 +56,9 @@ class LeadPriorityController extends Controller
     {
         $request->validate([
             'name' => 'required|string|max:255',
+            'description' => 'required|string',
+        ], [
+            'description.required' => 'Description is required.',
         ]);
 
         $leadPriority = CrmLeadPriority::findOrFail($id);

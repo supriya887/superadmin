@@ -4,17 +4,8 @@
 @php
 $emp = $employee ?? null;
 $empName = $emp ? $emp->name : 'Employee';
-$rawEmpRole = $emp ? ($emp->role ?? 'executive') : 'executive';
-$roleTitles = [
-'super_admin' => 'Super Admin',
-'admin' => 'Admin (Admin)',
-'manager' => 'Manager',
-'executive' => 'Sales Executive',
-'marketing_manager' => 'Marketing Manager',
-'product_designer' => 'Product Designer',
-'customer_support' => 'Customer Support',
-];
-$empRole = $roleTitles[strtolower($rawEmpRole)] ?? ucwords(str_replace('_', ' ', $rawEmpRole));
+$rawEmpRole = $emp ? ($emp->role ?? '') : '';
+$empRole = $roleLabel ?? ucwords(str_replace('_', ' ', $rawEmpRole ?: '—'));
 $empEmail = $emp ? ($emp->email ?? '—') : '—';
 $empPhone = $emp ? ($emp->mobile ?? '—') : '—';
 $empStatus = $emp ? ($emp->status ?? 'active') : 'active';

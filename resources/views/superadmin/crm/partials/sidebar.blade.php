@@ -39,6 +39,7 @@
                     </div>
                     <span>Follow Up</span>
                 </div>
+                <span class="sidebar-count" id="sidebarFollowupCount" hidden>0</span>
             </a>
         </li>
 
@@ -67,18 +68,7 @@
             </a>
         </li>
 
-
-        <!-- Renewals -->
-        <li class="dashboard {{ request()->routeIs('crm.renewals*') ? 'active' : '' }}">
-            <a href="{{ route('crm.renewals') }}">
-                <div class="left">
-                    <div class="icon">
-                        <i data-lucide="refresh-cw"></i>
-                    </div>
-                    <span>Renewals</span>
-                </div>
-            </a>
-        </li>
+        {{-- Renewals not in CRM yet --}}
 
 
         <!-- CONTROLS & SETTINGS -->

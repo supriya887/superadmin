@@ -160,15 +160,15 @@
                 </div>
 
                 <div class="form-group business-choice-group">
-                    <label>Choose Business</label>
+                    <label>Customer Type</label>
                     <div class="business-choice">
                         <label>
                             <input type="radio" name="business_type" value="new" {{ old('business_type', 'new') !== 'existing' ? 'checked' : '' }}>
-                            New Business
+                            New Customer
                         </label>
                         <label>
                             <input type="radio" name="business_type" value="existing" {{ old('business_type') === 'existing' ? 'checked' : '' }}>
-                            Existing Business
+                            Existing Customer
                         </label>
                     </div>
                 </div>
@@ -241,6 +241,7 @@
                         <label>Domain Name</label>
                         <input type="text" name="domain" id="domainName" value="{{ old('domain') }}" placeholder="example.com">
                         @error('domain')<div class="form-error">{{ $message }}</div>@enderror
+                        <div id="domainCheckStatus" class="form-hint"></div>
                         <div id="domainHaveHint" class="form-hint"></div>
                     </div>
                     <div class="form-group domain-have-wrap">
@@ -248,11 +249,6 @@
                         <div class="date-input">
                             <input type="date" name="domain_renewal_date" value="{{ old('domain_renewal_date') }}">
                         </div>
-                    </div>
-                    <div class="form-group domain-new-wrap">
-                        <label>&nbsp;</label>
-                        <button type="button" class="add-plan-btn domain-check-btn" id="checkDomainBtn">Check Availability</button>
-                        <div id="domainCheckStatus" class="form-hint"></div>
                     </div>
                     <div class="form-group domain-new-wrap">
                         <label>Period</label>
@@ -291,7 +287,7 @@
                     <h3>Our Service / Plan Detail</h3>
                     <button type="button" class="add-plan-btn" id="addPlanBtn">+ Add Plan</button>
                 </div>
-                <p class="form-hint">Add Tizzy plans here. These are the services used on quotations. For Existing Business, Current Service above is information only.</p>
+                <p class="form-hint">Add Tizzy plans here. These are the services used on quotations. For an Existing Customer, Current Service above is information only.</p>
                 <div id="plansWrapper" class="stack-list">
                     <div class="plan-box">
                         <div class="plan-header">
@@ -745,9 +741,16 @@ document.addEventListener('DOMContentLoaded', function () {
     const domainNameWrap = document.querySelector('.domain-name-wrap');
     const domainNewWraps = document.querySelectorAll('.domain-new-wrap');
     const domainHaveWraps = document.querySelectorAll('.domain-have-wrap');
-    const checkDomainBtn = document.getElementById('checkDomainBtn');
     const domainCheckStatus = document.getElementById('domainCheckStatus');
+    const domainNameInput = document.getElementById('domainName');
     const domainHaveHint = document.getElementById('domainHaveHint');
+    let domainTimer;
+
+    function lockNeedNew(locked) {
+        if (!domainType) return;
+        const opt = domainType.querySelector('option[value="new"]');
+        if (opt) opt.disabled = !!locked;
+    }
 
     function toggleDomainFields() {
         const type = domainType ? domainType.value : '';
@@ -760,10 +763,10 @@ document.addEventListener('DOMContentLoaded', function () {
         domainHaveWraps.forEach(function (el) {
             el.style.display = type === 'existing' ? 'block' : 'none';
         });
-        if (type !== 'new' && domainCheckStatus) {
+        if (!type && domainCheckStatus) {
             domainCheckStatus.textContent = '';
         }
-        if (type !== 'existing' && domainHaveHint) {
+        if (!type && domainHaveHint) {
             domainHaveHint.textContent = '';
         }
     }
@@ -773,37 +776,52 @@ document.addEventListener('DOMContentLoaded', function () {
         toggleDomainFields();
     }
 
-    if (checkDomainBtn) {
-        checkDomainBtn.addEventListener('click', function () {
-            if (!domainType || domainType.value !== 'new') {
-                return;
+    function checkTypedDomain() {
+        clearTimeout(domainTimer);
+        if (!domainType || !domainCheckStatus) {
+            return;
+        }
+        if (domainType.value !== 'new' && domainType.value !== 'existing') {
+            return;
+        }
+        const domain = ((domainNameInput || {}).value || '').trim();
+        if (!domain || domain.indexOf('.') === -1) {
+            domainCheckStatus.textContent = '';
+            if (domainHaveHint) {
+                domainHaveHint.textContent = '';
             }
-            const domain = ((document.getElementById('domainName') || {}).value || '').trim();
-            if (!domainCheckStatus) {
-                return;
-            }
+            lockNeedNew(false);
+            return;
+        }
+        domainTimer = setTimeout(function () {
             domainCheckStatus.style.color = '#6c757d';
             domainCheckStatus.textContent = 'Checking...';
             fetch("{{ route('crm.leads.check-domain') }}?domain=" + encodeURIComponent(domain))
                 .then(function (res) { return res.json(); })
                 .then(function (data) {
                     if (data.invalid) {
+                        lockNeedNew(false);
                         domainCheckStatus.style.color = '#b91c1c';
                         domainCheckStatus.textContent = data.message || 'Enter a valid domain (example.com)';
                         return;
                     }
                     if (data.available) {
+                        lockNeedNew(false);
+                        if (domainHaveHint) domainHaveHint.textContent = '';
                         domainCheckStatus.style.color = '#15803d';
                         domainCheckStatus.textContent = data.message || 'This domain is available to register.';
                         return;
                     }
                     if (!data.registered) {
+                        lockNeedNew(false);
                         domainCheckStatus.style.color = '#b91c1c';
                         domainCheckStatus.textContent = data.message || 'Could not check domain.';
                         return;
                     }
+                    lockNeedNew(true);
                     domainType.value = 'existing';
                     toggleDomainFields();
+                    domainCheckStatus.textContent = '';
                     if (domainHaveHint) {
                         domainHaveHint.style.color = '#b45309';
                         domainHaveHint.textContent = 'This domain is already registered, so Already have domain was selected. You can save the lead.';
@@ -813,7 +831,11 @@ document.addEventListener('DOMContentLoaded', function () {
                     domainCheckStatus.style.color = '#b91c1c';
                     domainCheckStatus.textContent = 'Could not check domain.';
                 });
-        });
+        }, 400);
+    }
+
+    if (domainNameInput) {
+        domainNameInput.addEventListener('keyup', checkTypedDomain);
     }
 
     const addContactBtn = document.getElementById('addContactBtn');

@@ -423,6 +423,61 @@
     </div>
 
 </div>
+<style>
+    #leadToast {
+        position: fixed;
+        top: 18px;
+        right: 18px;
+        z-index: 99999;
+        min-width: 280px;
+        max-width: 380px;
+        background: #fff;
+        border: 1px solid #dbe7f5;
+        border-left: 4px solid #075db5;
+        border-radius: 10px;
+        box-shadow: 0 10px 30px rgba(15, 23, 42, 0.14);
+        padding: 14px 40px 14px 14px;
+        opacity: 0;
+        pointer-events: none;
+        transform: translateY(-8px);
+        transition: opacity .2s ease, transform .2s ease;
+    }
+    #leadToast.show {
+        opacity: 1;
+        pointer-events: auto;
+        transform: translateY(0);
+    }
+    #leadToast #toastTitle {
+        margin: 0 0 4px;
+        font-size: 14px;
+        font-weight: 700;
+        color: #0f172a;
+    }
+    #leadToast #toastMessage {
+        margin: 0;
+        font-size: 13px;
+        color: #475569;
+        line-height: 1.4;
+    }
+    #leadToast #closeToast {
+        position: absolute;
+        top: 8px;
+        right: 10px;
+        border: 0;
+        background: transparent;
+        font-size: 18px;
+        line-height: 1;
+        color: #64748b;
+        cursor: pointer;
+    }
+</style>
+
+<div id="leadToast" role="status" aria-live="polite">
+    <button type="button" id="closeToast" aria-label="Close">&times;</button>
+    <h4 id="toastTitle">Notification</h4>
+    <p id="toastMessage"></p>
+</div>
+
 <script src="https://unpkg.com/lucide@latest"></script>
 <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/sweetalert2@11.10.6/dist/sweetalert2.all.min.js"></script>
@@ -439,11 +494,16 @@
         var errorMsg = @json(session('error'));
         var validationMsg = @json($errors->any() ? $errors->first() : null);
 
-        if (typeof Swal !== 'undefined') {
-            if (successMsg) {
+        function notifySuccess(title, message) {
+            if (typeof window.showCrmToast === 'function') {
+                window.showCrmToast(title, message || '');
+                return;
+            }
+            if (typeof Swal !== 'undefined') {
                 Swal.fire({
                     icon: 'success',
-                    title: successMsg,
+                    title: title,
+                    text: message || '',
                     toast: true,
                     position: 'top-end',
                     showConfirmButton: false,
@@ -452,7 +512,14 @@
                     timerProgressBar: true
                 });
             }
+        }
 
+        if (successMsg) {
+            var isFollowUp = /follow-?up/i.test(String(successMsg));
+            notifySuccess(isFollowUp ? 'Follow-up Saved' : 'Success', successMsg);
+        }
+
+        if (typeof Swal !== 'undefined') {
             if (errorMsg || validationMsg) {
                 Swal.fire({
                     icon: 'error',
@@ -463,6 +530,279 @@
                 });
             }
         }
+
+        // Poll for new JustDial leads and show popup
+        var jdPollUrl = @json(route('crm.leads.jd-poll'));
+        var jdSinceKey = 'crm_jd_poll_since';
+        var jdSeenKey = 'crm_jd_seen_ids';
+        try {
+            if (!sessionStorage.getItem(jdSinceKey)) {
+                sessionStorage.setItem(jdSinceKey, new Date().toISOString());
+            }
+        } catch (e) {}
+
+        function seenJdIds() {
+            try {
+                return JSON.parse(sessionStorage.getItem(jdSeenKey) || '[]');
+            } catch (e) {
+                return [];
+            }
+        }
+
+        function markJdSeen(ids) {
+            try {
+                var merged = seenJdIds().concat(ids || []);
+                sessionStorage.setItem(jdSeenKey, JSON.stringify(merged.slice(-200)));
+            } catch (e) {}
+        }
+
+        function pollJdLeads() {
+            var since = null;
+            try { since = sessionStorage.getItem(jdSinceKey); } catch (e) {}
+            var url = jdPollUrl + (since ? ('?since=' + encodeURIComponent(since)) : '');
+            fetch(url, {
+                headers: { 'X-Requested-With': 'XMLHttpRequest', 'Accept': 'application/json' },
+                credentials: 'same-origin'
+            }).then(function (res) { return res.json(); }).then(function (data) {
+                if (!data || !Array.isArray(data.leads) || !data.leads.length) {
+                    if (data && data.server_time) {
+                        try { sessionStorage.setItem(jdSinceKey, data.server_time); } catch (e) {}
+                    }
+                    return;
+                }
+                var already = seenJdIds();
+                var fresh = data.leads.filter(function (lead) {
+                    return already.indexOf(lead.id) === -1;
+                });
+                if (fresh.length) {
+                    markJdSeen(fresh.map(function (l) { return l.id; }));
+                    var first = fresh[0];
+                    var name = first.company_name || first.name || 'Lead';
+                    notifySuccess(
+                        'New JD Lead',
+                        fresh.length === 1
+                            ? (name + ' just arrived from JustDial.')
+                            : (fresh.length + ' new JustDial leads arrived.')
+                    );
+                }
+                if (data.server_time) {
+                    try { sessionStorage.setItem(jdSinceKey, data.server_time); } catch (e) {}
+                }
+            }).catch(function () {});
+        }
+
+        pollJdLeads();
+        setInterval(pollJdLeads, 20000);
+
+        // Follow-up due / overdue notifications + header bell
+        var fuPollUrl = @json(route('crm.followups.poll'));
+        var fuOnFollowupsPage = @json(request()->routeIs('crm.followups'));
+        var fuSeenKey = 'crm_fu_notified_ids';
+        var fuPopupKey = 'crm_fu_popup_session';
+        var fuDismissKey = 'crm_fu_dismissed_until';
+
+        function fuSeenIds() {
+            try { return JSON.parse(sessionStorage.getItem(fuSeenKey) || '[]'); } catch (e) { return []; }
+        }
+        function fuMarkSeen(ids) {
+            try {
+                var merged = fuSeenIds().concat(ids || []);
+                sessionStorage.setItem(fuSeenKey, JSON.stringify(merged.slice(-300)));
+            } catch (e) {}
+        }
+        function fuDismissed() {
+            try {
+                var until = parseInt(sessionStorage.getItem(fuDismissKey) || '0', 10);
+                return until && Date.now() < until;
+            } catch (e) { return false; }
+        }
+        function escapeHtml(str) {
+            return String(str || '')
+                .replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;');
+        }
+        function renderFollowupNotifications(data) {
+            var list = document.getElementById('notificationList');
+            var countEl = document.getElementById('notificationCount');
+            var sub = document.getElementById('notificationSubtitle');
+            if (!list) return;
+
+            var overdue = (data.items || []).filter(function (i) { return i.is_overdue; });
+            var today = (data.items || []).filter(function (i) { return i.is_today; });
+            var soon = data.soon || [];
+            var total = (data.counts && data.counts.total) ? data.counts.total : (overdue.length + today.length);
+
+            if (sub) {
+                sub.textContent = total > 0
+                    ? (total + ' due · ' + (data.counts.overdue || overdue.length) + ' overdue')
+                    : 'No due follow-ups';
+            }
+            if (countEl) {
+                if (total > 0 && !fuDismissed()) {
+                    countEl.hidden = false;
+                    countEl.textContent = total > 99 ? '99+' : String(total);
+                } else {
+                    countEl.hidden = true;
+                }
+            }
+            var sideCount = document.getElementById('sidebarFollowupCount');
+            if (sideCount) {
+                if (total > 0) {
+                    sideCount.hidden = false;
+                    sideCount.textContent = total > 99 ? '99+' : String(total);
+                } else {
+                    sideCount.hidden = true;
+                }
+            }
+
+            var html = '';
+            function rowHtml(item, label) {
+                var title = item.company_name || item.name || ('Lead #' + item.id);
+                var meta = (item.follow_up_label || '') + (item.assigned_to ? (' · ' + item.assigned_to) : '');
+                return '<a href="' + escapeHtml(item.url) + '" class="side-notification unread">'
+                    + '<div class="side-notification-content">'
+                    + '<div class="side-notification-top"><h4>' + escapeHtml(title) + '</h4><span class="notification-dot"></span></div>'
+                    + '<p>' + escapeHtml(label) + (item.lead_status ? (' · ' + escapeHtml(item.lead_status)) : '') + '</p>'
+                    + '<small>' + escapeHtml(meta) + '</small>'
+                    + '</div></a>';
+            }
+            overdue.slice(0, 8).forEach(function (i) { html += rowHtml(i, 'Overdue follow-up'); });
+            today.slice(0, 8).forEach(function (i) { html += rowHtml(i, 'Due today'); });
+            soon.slice(0, 4).forEach(function (i) { html += rowHtml(i, 'Due soon'); });
+
+            if (!html) {
+                html = '<div class="side-notification" id="notificationEmpty"><div class="side-notification-content">'
+                    + '<div class="side-notification-top"><h4>No due follow-ups</h4></div>'
+                    + '<p>You’re all caught up for now.</p></div></div>';
+            }
+            list.innerHTML = html;
+        }
+
+        function notifyFollowups(data) {
+            if (fuDismissed()) return;
+            var alertItems = (data.items || []).concat(data.soon || []);
+            if (!alertItems.length) return;
+
+            var already = fuSeenIds();
+            var fresh = alertItems.filter(function (i) { return already.indexOf(i.id) === -1; });
+            if (!fresh.length) return;
+
+            fuMarkSeen(fresh.map(function (i) { return i.id; }));
+            var overdueFresh = fresh.filter(function (i) { return i.is_overdue; });
+            var first = fresh[0];
+            var name = first.company_name || first.name || 'Lead';
+
+            if (overdueFresh.length) {
+                notifySuccess(
+                    'Overdue Follow-up',
+                    overdueFresh.length === 1
+                        ? (name + ' is overdue — open Follow-ups.')
+                        : (overdueFresh.length + ' follow-ups are overdue.')
+                );
+            } else {
+                notifySuccess(
+                    'Follow-up Reminder',
+                    fresh.length === 1
+                        ? (name + ' is due ' + (first.follow_up_label || 'soon') + '.')
+                        : (fresh.length + ' follow-ups need attention.')
+                );
+            }
+        }
+
+        function showFollowupPopupOnce(data) {
+            // Prefer page modal on /crm/followups; fallback SweetAlert elsewhere
+            var modal = document.getElementById('followupDueModal');
+            var overdue = (data.counts && data.counts.overdue) || 0;
+            var today = (data.counts && data.counts.today) || 0;
+            if (overdue + today <= 0) return;
+
+            try {
+                if (sessionStorage.getItem(fuPopupKey) === '1') return;
+            } catch (e) {}
+
+            var items = (data.items || []).slice(0, 8);
+            var lines = items.map(function (i) {
+                var title = i.company_name || i.name || ('#' + i.id);
+                var tag = i.is_overdue ? 'Overdue' : 'Today';
+                return '<a class="fu-due-item" href="' + escapeHtml(i.url) + '">'
+                    + '<span class="fu-due-tag ' + (i.is_overdue ? 'is-overdue' : 'is-today') + '">' + tag + '</span>'
+                    + '<span class="fu-due-main"><strong>' + escapeHtml(title) + '</strong>'
+                    + '<small>' + escapeHtml(i.follow_up_label || '') + (i.assigned_to ? (' · ' + escapeHtml(i.assigned_to)) : '') + '</small></span>'
+                    + '<i data-lucide="chevron-right"></i></a>';
+            }).join('');
+
+            if (modal && fuOnFollowupsPage) {
+                try { sessionStorage.setItem(fuPopupKey, '1'); } catch (e) {}
+                var countEl = document.getElementById('followupDueCount');
+                var listEl = document.getElementById('followupDueList');
+                var overdueBtn = document.getElementById('followupDueOverdueBtn');
+                var todayBtn = document.getElementById('followupDueTodayBtn');
+                if (countEl) countEl.textContent = overdue + ' overdue · ' + today + ' due today';
+                if (listEl) listEl.innerHTML = lines || '<p class="fu-due-empty">No items</p>';
+                if (overdueBtn) overdueBtn.href = data.overdue_url || @json(route('crm.followups', ['filter' => 'overdue']));
+                if (todayBtn) todayBtn.href = data.today_url || @json(route('crm.followups', ['filter' => 'today']));
+                modal.classList.add('show');
+                modal.setAttribute('aria-hidden', 'false');
+                if (window.lucide) lucide.createIcons();
+                return;
+            }
+
+            if (!fuOnFollowupsPage || typeof Swal === 'undefined') return;
+            try { sessionStorage.setItem(fuPopupKey, '1'); } catch (e) {}
+
+            Swal.fire({
+                icon: overdue > 0 ? 'warning' : 'info',
+                title: overdue > 0 ? 'Overdue Follow-ups' : 'Follow-ups Due Today',
+                html: '<p style="margin:0 0 12px;color:#475569;">'
+                    + overdue + ' overdue · ' + today + ' due today</p>'
+                    + '<ul style="margin:0;padding-left:18px;max-height:220px;overflow:auto;">'
+                    + items.map(function (i) {
+                        var title = i.company_name || i.name || ('#' + i.id);
+                        var tag = i.is_overdue ? 'Overdue' : 'Today';
+                        return '<li style="margin:0 0 8px;text-align:left;"><strong>' + escapeHtml(title) + '</strong>'
+                            + ' <span style="color:#64748b;">(' + tag + ' · ' + escapeHtml(i.follow_up_label || '') + ')</span></li>';
+                    }).join('')
+                    + '</ul>',
+                showCancelButton: true,
+                confirmButtonText: overdue > 0 ? 'View Overdue' : 'View Today',
+                cancelButtonText: 'Later',
+                confirmButtonColor: '#075db5'
+            }).then(function (result) {
+                if (result.isConfirmed) {
+                    window.location.href = overdue > 0
+                        ? (data.overdue_url || @json(route('crm.followups', ['filter' => 'overdue'])))
+                        : (data.today_url || @json(route('crm.followups', ['filter' => 'today'])));
+                }
+            });
+        }
+
+        function pollFollowups() {
+            fetch(fuPollUrl, {
+                headers: { 'X-Requested-With': 'XMLHttpRequest', 'Accept': 'application/json' },
+                credentials: 'same-origin'
+            }).then(function (res) { return res.json(); }).then(function (data) {
+                if (!data || !data.success) return;
+                renderFollowupNotifications(data);
+                notifyFollowups(data);
+                showFollowupPopupOnce(data);
+            }).catch(function () {});
+        }
+
+        var markReadBtn = document.getElementById('notificationMarkRead');
+        if (markReadBtn) {
+            markReadBtn.addEventListener('click', function () {
+                try {
+                    sessionStorage.setItem(fuDismissKey, String(Date.now() + (2 * 60 * 60 * 1000)));
+                } catch (e) {}
+                var countEl = document.getElementById('notificationCount');
+                if (countEl) countEl.hidden = true;
+            });
+        }
+
+        pollFollowups();
+        setInterval(pollFollowups, 45000);
 
         var bulkBar = document.getElementById('bulkActionBar');
         var downloadBtn = document.getElementById('downloadListBtn');

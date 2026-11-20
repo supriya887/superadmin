@@ -14,14 +14,17 @@ use App\Http\Middleware\TrimStrings;
 use App\Http\Middleware\TrustProxies;
 use App\Http\Middleware\UserAuthMiddleware;
 use App\Http\Middleware\VerifyCsrfToken;
+use App\Http\Middleware\VerifyTallyApiKey;
 
 use Illuminate\Cache\RateLimiting\Limit;
 use Illuminate\Foundation\Application;
 use Illuminate\Foundation\Configuration\Exceptions;
 use Illuminate\Foundation\Configuration\Middleware;
+use Illuminate\Http\Exceptions\PostTooLargeException;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Support\Facades\Route;
+use Illuminate\Validation\ValidationException;
 
 return Application::configure(basePath: dirname(__DIR__))
 
@@ -100,15 +103,19 @@ return Application::configure(basePath: dirname(__DIR__))
 
             RateLimiter::for('api', function (Request $request) {
 
-                $perMinute = app()->environment('local')
-                    ? 500
-                    : 240;
+                // Authenticated partners get a higher ceiling for checkout / order-details polling.
+                // Unauthenticated traffic stays at the previous staging limit.
+                $userKey = optional($request->user())->id;
+                if (app()->environment('local')) {
+                    $perMinute = 1000;
+                } elseif ($userKey) {
+                    $perMinute = 600;
+                } else {
+                    $perMinute = 240;
+                }
 
                 return Limit::perMinute($perMinute)
-                    ->by(
-                        optional($request->user())->id
-                        ?: $request->ip()
-                    );
+                    ->by($userKey ?: $request->ip());
             });
 
 
@@ -270,6 +277,8 @@ return Application::configure(basePath: dirname(__DIR__))
 
             'partnerAuth' => PartnerAuth::class,
 
+            'tally.api' => VerifyTallyApiKey::class,
+
             'auth' => Authenticate::class,
 
             'guest' => RedirectIfAuthenticated::class,
@@ -284,7 +293,39 @@ return Application::configure(basePath: dirname(__DIR__))
     */
 
     ->withExceptions(function (Exceptions $exceptions) {
-        //
+        $tooLargeJson = static function () {
+            return response()->json([
+                'success' => false,
+                'error' => true,
+                'code' => 413,
+                'message' => '413 request entity too large',
+            ], 413);
+        };
+
+        $exceptions->render(function (PostTooLargeException $e, Request $request) use ($tooLargeJson) {
+            if (!$request->is('api/*') && !$request->expectsJson()) {
+                return null;
+            }
+
+            return $tooLargeJson();
+        });
+
+        $exceptions->render(function (ValidationException $e, Request $request) use ($tooLargeJson) {
+            if (!$request->is('api/*') && !$request->expectsJson()) {
+                return null;
+            }
+
+            $first = strtolower((string) collect($e->errors())->flatten()->first());
+            if (
+                str_contains($first, 'kilobytes')
+                || str_contains($first, 'too large')
+                || str_contains($first, '413')
+            ) {
+                return $tooLargeJson();
+            }
+
+            return null;
+        });
     })
 
 

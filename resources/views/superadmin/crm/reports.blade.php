@@ -2,13 +2,18 @@
 
 @section('content')
 <div class="crm-reports-page">
-    <div class="page-header">
+    <div class="page-header" style="display:flex;align-items:flex-start;justify-content:space-between;gap:16px;flex-wrap:wrap;">
         <div>
             <div class="breadcrumb welcome-text">
-                <p><a href="{{ route('crm.dashboard') }}">Dashboard</a> <span>/</span></p>
+                <p><a href="{{ route('crm.dashboard') }}">Dashboard</a> <span>/</span> <span>Reports</span></p>
             </div>
             <h2>Reports</h2>
+            <p class="rpt-sub" style="margin-top:4px;">{{ $scopeLabel ?? 'New business only' }} · Detailed analytics with CSV export on each report</p>
         </div>
+        <a href="{{ route('crm.reports.show', 'sales') }}" class="submit-btn rpt-export-btn">
+            <i data-lucide="file-spreadsheet"></i>
+            <span>Open Sales Report</span>
+        </a>
     </div>
 
     <div class="stats-grid">
@@ -44,7 +49,7 @@
             <div class="common-table-header">
                 <div>
                     <h3>Business Performance Overview</h3>
-                    <p class="rpt-sub">Organization-wide sales and pipeline snapshot</p>
+                    <p class="rpt-sub">New deals only · organization-wide sales and pipeline</p>
                 </div>
                 <div class="rpt-range">Last 12 Months</div>
             </div>
@@ -69,15 +74,18 @@
 
     <section class="common-table-section">
         <div class="common-table-card rpt-card">
-            <div class="common-table-header">
+            <div class="common-table-header" style="flex-wrap:wrap;gap:12px;">
                 <div>
                     <h3>Employee Performance</h3>
-                    <p class="rpt-sub">Individual sales and conversion contribution</p>
+                    <p class="rpt-sub">Individual new-business sales and conversion</p>
                 </div>
-                <form method="GET" action="{{ route('crm.reports') }}" class="search-box rpt-search">
-                    <input type="text" name="search" value="{{ request('search') }}" placeholder="Search Employee">
-                    <button type="submit"><i data-lucide="search"></i></button>
-                </form>
+                <div class="rpt-toolbar">
+                    <form method="GET" action="{{ route('crm.reports') }}" class="search-box rpt-search">
+                        <input type="text" name="search" value="{{ request('search') }}" placeholder="Search Employee">
+                        <button type="submit"><i data-lucide="search"></i></button>
+                    </form>
+                    <a href="{{ route('crm.reports.show', ['report' => 'won', 'employee' => '']) }}" class="filter-btn">View deals</a>
+                </div>
             </div>
             <div class="crm-lead-table-wrap">
                 <table class="rpt-emp-table">

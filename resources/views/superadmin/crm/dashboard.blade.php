@@ -99,9 +99,12 @@
                 <h3>TEAM PERFORMANCE</h3>
             </div>
             <div class="sales-filter">
-                <button>Today</button>
-                <button class="active">Last 7 days</button>
-                <button>Last Month</button>
+                <button type="button" class="{{ ($teamPeriod ?? '7d') === 'today' ? 'active' : '' }}"
+                    onclick="window.location='{{ route('crm.dashboard', ['period' => 'today']) }}'">Today</button>
+                <button type="button" class="{{ ($teamPeriod ?? '7d') === '7d' ? 'active' : '' }}"
+                    onclick="window.location='{{ route('crm.dashboard', ['period' => '7d']) }}'">Last 7 days</button>
+                <button type="button" class="{{ ($teamPeriod ?? '7d') === 'month' ? 'active' : '' }}"
+                    onclick="window.location='{{ route('crm.dashboard', ['period' => 'month']) }}'">Last Month</button>
             </div>
         </div>
         <div class="team-pre-table">

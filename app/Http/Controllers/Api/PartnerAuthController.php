@@ -31,6 +31,7 @@ use App\Models\Provider;
 use App\Models\PurchaseRequest;
 use App\Models\User;
 use App\Models\Variant;
+
 use App\Services\PartnerCartService;
 use App\Services\PartnerCreditService;
 use App\Services\OrderCancellationPolicy;
@@ -4612,17 +4613,27 @@ class PartnerAuthController extends Controller
             $sessionService->deactivate($partnerUser);
             
             $newAccessToken = $partner->createToken('mobile-partner-user');
+            PersonalAccessToken::stampLoginType($newAccessToken->accessToken, PersonalAccessToken::TYPE_B2B);
             // Do NOT overwrite current_session_token of the main partner!
         } else {
-            // Main partner login: Revoke older main partner tokens and close their sessions
-            $partner->tokens()->where('name', '!=', 'mobile-partner-user')->delete();
+            // Main partner login: Revoke older main partner tokens and close their sessions.
+            // Keep staging load-test token (cloud-minister-test-token) so QA load runs survive re-login.
+            $partner->tokens()
+                ->where('name', '!=', 'mobile-partner-user')
+                ->where('name', '!=', 'cloud-minister-test-token')
+                ->delete();
             rescue(fn () => \App\Models\PartnerSession::query()
                 ->where('partner_id', (int) $partner->id)
                 ->whereNull('partner_user_id')
                 ->whereNull('logout')
+                ->where(function ($q) {
+                    $q->whereNull('device_id')
+                        ->orWhere('device_id', '!=', 'cloud-minister-test-device');
+                })
                 ->update(['logout' => now()]), null, false);
             
             $newAccessToken = $partner->createToken('mobile');
+            PersonalAccessToken::stampLoginType($newAccessToken->accessToken, PersonalAccessToken::TYPE_B2B);
             $partner->update(['current_session_token' => 'api:' . $newAccessToken->accessToken->id]);
         }
         // Old sessions are revoked above, so the replace-session intent is done
@@ -9093,6 +9104,59 @@ class PartnerAuthController extends Controller
                 $subscriptionEndDate = \Carbon\Carbon::parse($currentplandetails['subscription_end_date'])->format('Y-m-d');
             }
 
+            // Cart type may be a normal cart. When order_sub_id is sent and remaining
+            // days are still 0, price the change from that subscription line.
+            $sourceSubIdForDays = (int) (
+                $validated['order_sub_id']
+                ?? $request->input('order_sub_id')
+                ?? ($orderSubId ?? 0)
+            );
+            if (
+                !$isRenewCart
+                && $sourceSubIdForDays > 0
+                && (int) ($calculation['remaining_days'] ?? 0) <= 0
+            ) {
+                $sourceLine = OrderItem::query()->whereKey($sourceSubIdForDays)->first();
+                $sourceOrderForDays = $sourceLine
+                    ? Order::query()->whereKey((int) ($sourceLine->order_id ?? 0))->first()
+                    : null;
+                if ($sourceLine && $sourceOrderForDays) {
+                    $licensesForDays = max(1, (int) $request->input('licenses', $item->licenses ?? 1));
+                    $newUnitForDays = round((float) ($plan->price ?? $item->unit_price ?? 0), 2);
+                    $calculation = $this->resolveUpgradeProration(
+                        $sourceOrderForDays,
+                        $sourceLine,
+                        $newUnitForDays,
+                        $licensesForDays,
+                        $gstPercentage,
+                        $couponPercent,
+                        (int) ($item->plan_id ?? 0) ?: null,
+                        max(1, (int) ($sourceLine->quantity ?? 1))
+                    );
+                    $currentLicenses = (int) ($calculation['current_licenses'] ?? max(1, (int) ($sourceLine->quantity ?? 1)));
+                    $syncedDates = $this->formatUpgradeSubscriptionDates($sourceOrderForDays, $sourceLine, $item);
+                    if (!empty($syncedDates['start'])) {
+                        $subscriptionStartDate = $syncedDates['start'];
+                    }
+                    if (!empty($syncedDates['end'])) {
+                        $subscriptionEndDate = $syncedDates['end'];
+                    }
+                    $lineAmounts = [
+                        'subtotal' => round((float) ($calculation['new_plan_cost'] ?? $calculation['subtotal'] ?? 0), 2),
+                        'plan_discount_amount' => 0,
+                        'coupon_discount_amount' => round((float) ($calculation['coupon_discount'] ?? 0), 2),
+                        'discount_amount' => round((float) ($calculation['coupon_discount'] ?? 0), 2),
+                    ];
+                    $parentCart->pro_rata_adjustment = $calculation['pro_rata_adjustment'] ?? 0;
+                    $parentCart->gst_amount = $calculation['gst_amount'] ?? 0;
+                    $parentCart->grand_total = $calculation['final_payable'] ?? 0;
+                    if (Schema::connection('pgsql_billing')->hasColumn('carts', 'subtotal')) {
+                        $parentCart->subtotal = $calculation['new_plan_cost'] ?? 0;
+                    }
+                    $parentCart->save();
+                }
+            }
+
             $payableAmount = round((float) (
                 $calculation['final_payable'] ?? $parentCart->grand_total ?? 0
             ), 2);
@@ -12370,13 +12434,18 @@ class PartnerAuthController extends Controller
             $processingOrders = Order::query()
                 ->where('partner_id', $partnerId)
                 ->where('order_type', 'b2b')
-                ->whereIn('status', ['processing', 'pending', 'waiting'])
+                ->whereRaw("LOWER(TRIM(COALESCE(status, ''))) IN ('processing' )")
+                ->whereRaw("LOWER(TRIM(COALESCE(status, ''))) NOT IN ('cancelled', 'canceled', 'rejected', 'failed', 'void', 'cancel','pending', 'waiting')")
                 ->get();
 
-            $processingOrdersCount = $processingOrders->count();
             foreach ($processingOrders as $order) {
+                $orderStatus = strtolower(trim((string) ($order->status ?? '')));
+                if (in_array($orderStatus, ['cancelled', 'canceled', 'rejected', 'failed', 'void', 'cancel'], true)) {
+                    continue;
+                }
                 $amount = round((float) ($order->total_amount ?? $order->subtotal ?? 0), 2);
                 $processingOrdersAmount += $amount;
+                $processingOrdersCount++;
             }
         } catch (\Throwable $e) {
             Log::warning('Failed to fetch processing orders for credit check', [
@@ -17339,6 +17408,7 @@ class PartnerAuthController extends Controller
            
         if ($isApproved) {
             $newAccessToken = $partner->createToken('mobile');
+            PersonalAccessToken::stampLoginType($newAccessToken->accessToken, PersonalAccessToken::TYPE_B2B);
            
             $token = $newAccessToken->plainTextToken;
             $partner->update([
@@ -18262,7 +18332,7 @@ class PartnerAuthController extends Controller
         // For renew/upgrade/downgrade child orders, fall back to the original new-order uploaded PO.
         $sourcePo = $this->resolveParentOrderPoPayload((int) $order->id);
         $poLink = $sourcePo['po_link'] ?? null;
-
+        $po_masked_document_url = $this->orderPoDetail->where('order_id', $order->id)->first()->po_masked_document_url;
         $rootProviderId = (int) (collect($plansInfo)->pluck('provider_id')->filter()->first() ?? 0);
         $rootUpgradeFlags = $this->upgradeButtonFlags(
             $isCancelledOrder
@@ -18342,6 +18412,7 @@ class PartnerAuthController extends Controller
                 'domain_name' => $order->domain_name ?? '',
                 'enrollment_type' => $enrollment_type ?? null,
                 'po_link' => $poLink,
+                'po_masked_document_url' => $po_masked_document_url,
                 'po_mode' => (string) ($sourcePo['po_mode'] ?? 'generated'),
                 'po_number' => (string) ($sourcePo['po_number'] ?? ''),
                 'final_po_link' => $sourcePo['final_po_link'] ?? $poLink,
@@ -19520,20 +19591,20 @@ class PartnerAuthController extends Controller
         )->first();
 
         $defaultPreferences = [
-            'subscription_sms'      => false,
-            'subscription_whatsapp' => false,
+            'subscription_sms'      => true,
+            'subscription_whatsapp' => true,
             'subscription_email'    => true,
 
-            'security_sms'          => false,
-            'security_whatsapp'     => false,
+            'security_sms'          => true,
+            'security_whatsapp'     => true,
             'security_email'        => true,
 
-            'service_sms'           => false,
-            'service_whatsapp'     => false,
+            'service_sms'           => true,
+            'service_whatsapp'      => true,
             'service_email'         => true,
 
-            'offers_sms'            => false,
-            'offers_whatsapp'       => false,
+            'offers_sms'            => true,
+            'offers_whatsapp'       => true,
             'offers_email'          => true,
         ];
 
@@ -20083,9 +20154,9 @@ class PartnerAuthController extends Controller
         if ($partnerId <= 0) {
             return response()->json([
                 'success' => false,
-                'error' => true,
+                'error'   => true,
                 'message' => 'Partner ID is required.',
-                'data' => [],
+                'data'    => [],
             ], 422);
         }
 
@@ -20093,28 +20164,39 @@ class PartnerAuthController extends Controller
         if (!$partnerExists) {
             return response()->json([
                 'success' => false,
-                'error' => true,
+                'error'   => true,
                 'message' => 'Partner not found.',
-                'data' => [],
+                'data'    => [],
             ], 404);
+        }
+
+        $selectCols = [
+            'id',
+            'partner_id',
+            'title',
+            'message',
+            'is_read',
+            'order_id',
+            'order_sub_id',
+            'main_cart_id',
+            'type',
+            'created_at',
+        ];
+
+        try {
+            if (Schema::connection('pgsql_auth')->hasColumn('notifications', 'module_key')) {
+                $selectCols[] = 'module_key';
+            }
+        } catch (\Throwable) {
+            // column check fallback
         }
 
         $notifications = Notification::query()
             ->where('partner_id', $partnerId)
             ->orderByDesc('created_at')
-            ->get([
-                'id',
-                'partner_id',
-                'title',
-                'message',
-                'is_read',
-                'order_id',
-                'order_sub_id',
-                'main_cart_id',
-                'type',
-                'created_at',
-            ]);
+            ->get($selectCols);
 
+        // Collect IDs for bulk lookups
         $orderIds = $notifications->pluck('order_id')
             ->filter(static fn($id) => (int) $id > 0)
             ->map(static fn($id) => (int) $id)
@@ -20122,9 +20204,12 @@ class PartnerAuthController extends Controller
             ->values()
             ->all();
 
-        $customerIdByOrderId = $orderIds !== []
-            ? Order::query()->whereIn('id', $orderIds)->pluck('user_id', 'id')
-            : collect();
+        $orderSubIds = $notifications->pluck('order_sub_id')
+            ->filter(static fn($id) => (int) $id > 0)
+            ->map(static fn($id) => (int) $id)
+            ->unique()
+            ->values()
+            ->all();
 
         $cartIds = $notifications->pluck('main_cart_id')
             ->filter(static fn($id) => (int) $id > 0)
@@ -20133,7 +20218,18 @@ class PartnerAuthController extends Controller
             ->values()
             ->all();
 
-        $licensesByCartId = $cartIds !== []
+        // 1. Bulk fetch Customer IDs
+        $customerIdByOrderId = !empty($orderIds)
+            ? Order::query()->whereIn('id', $orderIds)->pluck('user_id', 'id')
+            : collect();
+
+        // 2. Bulk fetch Order Items (fixes N+1 issue)
+        $planIdBySubOrderId = !empty($orderSubIds)
+            ? OrderItem::query()->whereIn('id', $orderSubIds)->pluck('plan_id', 'id')
+            : collect();
+
+        // 3. Bulk fetch Licenses
+        $licensesByCartId = !empty($cartIds)
             ? PurchaseRequest::query()
                 ->whereIn('cart_id', $cartIds)
                 ->orderByDesc('id')
@@ -20142,60 +20238,124 @@ class PartnerAuthController extends Controller
                 ->pluck('licenses', 'cart_id')
             : collect();
 
-        $notifications = $notifications->map(static function ($row) use ($customerIdByOrderId, $licensesByCartId) {
-            $orderId  = (int) ($row->order_id ?? 0);
-            $mainCartId = (int) ($row->main_cart_id ?? 0);
-            if($row->type === 'renew'){
+        // 4. Bulk fetch Partner Modules
+        $modulesByKey = collect();
+        try {
+            $modulesByKey = PartnerModule::query()
+                ->get(['id', 'module_key', 'module_name'])
+                ->keyBy('module_key');
+        } catch (\Throwable) {
+            // fallback if table unavailable
+        }
+
+        $defaultModuleMap = [
+            'dashboard'       => ['id' => 19, 'name' => 'Dashboard'],
+            'customers'       => ['id' => 2,  'name' => 'Customers'],
+            'subscriptions'   => ['id' => 3,  'name' => 'Subscriptions'],
+            'renewals'        => ['id' => 4,  'name' => 'Renewals'],
+            'invoices'        => ['id' => 5,  'name' => 'Invoices'],
+            'transactions'    => ['id' => 6,  'name' => 'Transactions'],
+            'reports'         => ['id' => 7,  'name' => 'Reports'],
+            'credit_note'     => ['id' => 16, 'name' => 'Credit Note'],
+            'billing_credits' => ['id' => 9,  'name' => 'Billing & Credits'],
+            'support'         => ['id' => 15, 'name' => 'Support'],
+            'notification'    => ['id' => 18, 'name' => 'Notification'],
+        ];
+
+        $data = $notifications->map(function ($row) use ($customerIdByOrderId, $planIdBySubOrderId, $licensesByCartId, $modulesByKey, $defaultModuleMap) {
+            $orderId      = (int) ($row->order_id ?? 0);
+            $orderSubId   = (int) ($row->order_sub_id ?? 0);
+            $mainCartId   = (int) ($row->main_cart_id ?? 0);
+            $title        = trim((string) ($row->title ?? ''));
+            $rawType      = trim((string) ($row->type ?? ''));
+            $normalizedTitle = strtolower($title);
+            $normalizedType  = strtolower($rawType);
+
+            // Normalize Type
+            if ($normalizedType === 'renew') {
                 $type = 'renew-plan';
-            }elseif($row->type === 'license_add'){
+            } elseif ($normalizedType === 'license_add') {
                 $type = 'add-license';
-            }else{
-                if($row->title === 'Order cancelled — credit note generated'){
-                    $type = 'credit-note';
-                }else{
-                    $type = $row->type;
-                }
+            } elseif (str_contains($normalizedTitle, 'credit note')) {
+                $type = 'credit-note';
+            } else {
+                $type = $rawType;
             }
-            if($row->main_cart_id != ''){
-                $OrderItem = OrderItem::where('id', $row->order_sub_id)->first();
-                if($OrderItem){
-                    $plan_id = $OrderItem->plan_id;
-                }else{
-                    $plan_id = null;
-                }
-            }else{
-                $plan_id = null;
-            }
+
+            // Plan ID from eager load
+            $planId = ($mainCartId > 0 && $orderSubId > 0)
+                ? $planIdBySubOrderId->get($orderSubId)
+                : null;
 
             $licenses = $mainCartId > 0
                 ? (int) ($licensesByCartId->get($mainCartId) ?? 0)
                 : 0;
-            
+
+            // Resolve module_key
+            $moduleKey = strtolower(trim((string) ($row->module_key ?? '')));
+            if ($moduleKey === '' || $moduleKey === 'null') {
+                if (str_contains($normalizedTitle, 'credit note')) {
+                    $moduleKey = 'credit_note';
+                } elseif (str_contains($normalizedTitle, 'license decrease')) {
+                    $moduleKey = 'subscriptions';
+                } elseif (str_contains($normalizedTitle, 'purchase request')) {
+                    $moduleKey = 'subscriptions';
+                } elseif (str_contains($normalizedTitle, 'order activated') || str_contains($normalizedTitle, 'order status')) {
+                    $moduleKey = 'subscriptions';
+                } elseif (str_contains($normalizedType, 'renew') || str_contains($normalizedTitle, 'renew')) {
+                    $moduleKey = 'subscriptions';
+                } elseif (str_contains($normalizedType, 'license') || str_contains($normalizedTitle, 'license')) {
+                    $moduleKey = 'subscriptions';
+                } elseif (str_contains($normalizedTitle, 'credit request') || str_contains($normalizedTitle, 'wallet') || str_contains($normalizedTitle, 'billing')) {
+                    $moduleKey = 'billing_credits';
+                } elseif (str_contains($normalizedTitle, 'ticket') || str_contains($normalizedTitle, 'support')) {
+                    $moduleKey = 'support';
+                } elseif (str_contains($normalizedTitle, 'invoice')) {
+                    $moduleKey = 'invoices';
+                } elseif (str_contains($normalizedTitle, 'transaction')) {
+                    $moduleKey = 'transactions';
+                } elseif (str_contains($normalizedTitle, 'customer')) {
+                    $moduleKey = 'customers';
+                } else {
+                    $moduleKey = 'dashboard';
+                }
+            }
+
+            $matchedModule = $modulesByKey->get($moduleKey);
+            $fallback = $defaultModuleMap[$moduleKey] ?? [
+                'id'   => 19,
+                'name' => ucfirst(str_replace('_', ' ', $moduleKey ?: 'Dashboard')),
+            ];
+
+            $moduleId   = $matchedModule ? (int) $matchedModule->id : $fallback['id'];
+            $moduleName = $matchedModule ? (string) $matchedModule->module_name : $fallback['name'];
+
             return [
                 'notification_id' => (int) $row->id,
-                'id' => (int) $row->id,
-                'partner_id' => (int) $row->partner_id,
-                'title' => (string) ($row->title ?? ''),
-                'message' => (string) ($row->message ?? ''),
-                'is_read' => (bool) $row->is_read,
-                'order_id' => $orderId > 0 ? $orderId : null,
-                'main_cart_id' => $mainCartId > 0 ? $mainCartId : null,
-                'customer_id' => $orderId > 0 ? (int) ($customerIdByOrderId->get($orderId) ?? 0) : null,
-                'created_at' => $row->created_at,
-                'order_sub_id' => (int) ($row->order_sub_id ?? 0) ?: null,
-                'type' => (string) ($type ?? ''),
-                'plan_id' => $plan_id,
-                'licenses' => $licenses > 0 ? $licenses : null,
+                'id'              => (int) $row->id,
+                'partner_id'      => (int) $row->partner_id,
+                'module_key'      => $moduleKey,
+                'module_name'     => $moduleName,
+                'module_id'       => $moduleId > 0 ? $moduleId : 19,
+                'title'           => $title,
+                'message'         => (string) ($row->message ?? ''),
+                'is_read'         => (bool) $row->is_read,
+                'order_id'        => $orderId > 0 ? $orderId : null,
+                'main_cart_id'    => $mainCartId > 0 ? $mainCartId : null,
+                'customer_id'     => $orderId > 0 ? (int) ($customerIdByOrderId->get($orderId) ?? 0) : null,
+                'created_at'      => $row->created_at,
+                'order_sub_id'    => $orderSubId > 0 ? $orderSubId : null,
+                'type'            => $type,
+                'plan_id'         => $planId,
+                'licenses'        => $licenses > 0 ? $licenses : null,
             ];
         })->values();
 
-        $unreadCount = $notifications->where('is_read', false)->count();
-
         return response()->json([
-            'success' => true,
-            'message' => 'Notifications fetched successfully.',
-            'data' => $notifications,
-            'unread_count' => (int) $unreadCount,
+            'success'      => true,
+            'message'      => 'Notifications fetched successfully.',
+            'data'         => $data,
+            'unread_count' => (int) $notifications->where('is_read', false)->count(),
         ]);
     }
 
@@ -20491,16 +20651,107 @@ class PartnerAuthController extends Controller
 
         $notification->update(['is_read' => true]);
 
+        $fresh = $notification->fresh();
+
+        $moduleKey = strtolower(trim((string) ($fresh->module_key ?? '')));
+        if ($moduleKey === '' || $moduleKey === 'null') {
+            $title = (string) ($fresh->title ?? '');
+            $rawType = (string) ($fresh->type ?? '');
+            $normalizedTitle = strtolower(trim($title));
+
+            // Credit Note notifications (e.g. Order cancelled, Plan downgrade, Plan upgrade, Plan renewal)
+            if (str_contains($normalizedTitle, 'credit note')) {
+                $moduleKey = 'credit_note';
+            }
+            // License decrease
+            elseif (str_contains($normalizedTitle, 'license decrease')) {
+                $moduleKey = 'subscriptions';
+            }
+            // Purchase request approved
+            elseif (str_contains($normalizedTitle, 'purchase request')) {
+                if ($rawType === 'renew' || str_contains($normalizedTitle, 'renew')) {
+                    $moduleKey = 'renewals';
+                } else {
+                    $moduleKey = 'subscriptions';
+                }
+            }
+            // Order activated / Order status
+            elseif (str_contains($normalizedTitle, 'order activated') || str_contains($normalizedTitle, 'order status')) {
+                $moduleKey = 'dashboard';
+            }
+            // Renewals
+            elseif ($rawType === 'renew' || str_contains($normalizedTitle, 'renew')) {
+                $moduleKey = 'renewals';
+            }
+            // Subscriptions / Licenses
+            elseif ($rawType === 'license_add' || str_contains($normalizedTitle, 'license')) {
+                $moduleKey = 'subscriptions';
+            }
+            // Billing & Credits
+            elseif (str_contains($normalizedTitle, 'credit request') || str_contains($normalizedTitle, 'wallet') || str_contains($normalizedTitle, 'billing')) {
+                $moduleKey = 'billing_credits';
+            }
+            // Support
+            elseif (str_contains($normalizedTitle, 'ticket') || str_contains($normalizedTitle, 'support')) {
+                $moduleKey = 'support';
+            }
+            // Invoices
+            elseif (str_contains($normalizedTitle, 'invoice')) {
+                $moduleKey = 'invoices';
+            }
+            // Transactions
+            elseif (str_contains($normalizedTitle, 'transaction')) {
+                $moduleKey = 'transactions';
+            }
+            // Customers
+            elseif (str_contains($normalizedTitle, 'customer')) {
+                $moduleKey = 'customers';
+            }
+            // Default fallback
+            else {
+                $moduleKey = 'dashboard';
+            }
+        }
+
+        $defaultModuleMap = [
+            'dashboard' => ['id' => 19, 'name' => 'Dashboard'],
+            'customers' => ['id' => 2, 'name' => 'Customers'],
+            'subscriptions' => ['id' => 3, 'name' => 'Subscriptions'],
+            'renewals' => ['id' => 4, 'name' => 'Renewals'],
+            'invoices' => ['id' => 5, 'name' => 'Invoices'],
+            'transactions' => ['id' => 6, 'name' => 'Transactions'],
+            'reports' => ['id' => 7, 'name' => 'Reports'],
+            'credit_note' => ['id' => 16, 'name' => 'Credit Note'],
+            'billing_credits' => ['id' => 9, 'name' => 'Billing & Credits'],
+            'support' => ['id' => 15, 'name' => 'Support'],
+            'notification' => ['id' => 18, 'name' => 'Notification'],
+        ];
+
+        $matched = null;
+        try {
+            $matched = PartnerModule::query()->where('module_key', $moduleKey)->first();
+        } catch (\Throwable) {
+            // fallback
+        }
+        $fallback = $defaultModuleMap[$moduleKey] ?? ['id' => 19, 'name' => ucfirst(str_replace('_', ' ', $moduleKey))];
+        $moduleId = $matched ? (int) $matched->id : $fallback['id'];
+        $moduleName = $matched ? (string) $matched->module_name : $fallback['name'];
+
         return response()->json([
             'success' => true,
             'message' => 'Notification marked as read.',
-            'data' => $notification->fresh()->only([
+            'module_key' => 'dashboard',
+            'data' => array_merge($fresh->only([
                 'id',
                 'partner_id',
                 'title',
                 'message',
                 'is_read',
                 'created_at',
+            ]), [
+                'module_key' => $moduleKey,
+                'module_name' => $moduleName,
+                'module_id' => $moduleId > 0 ? $moduleId : 19,
             ]),
         ]);
     }
@@ -21745,16 +21996,18 @@ class PartnerAuthController extends Controller
         ?OrderItem $sourceItem = null,
         $cartItem = null
     ): array {
-        $start = $sourceOrder?->subscription_start_date
-            ?? $sourceItem?->subscription_start_date
+        $start = $sourceItem?->subscription_start_date
+            ?? $sourceOrder?->subscription_start_date
             ?? $cartItem?->subscription_start_date
             ?? null;
 
         $planId = (int) ($sourceItem->plan_id ?? $sourceOrder->plan_id ?? $cartItem->plan_id ?? 0);
         $plan = $planId > 0 ? Plan::query()->find($planId) : null;
 
-        $end = null;
-        if ($plan && !empty($start)) {
+        $end = $sourceItem?->subscription_end_date
+            ?? $sourceOrder?->subscription_end_date
+            ?? null;
+        if ($end === null && $plan && !empty($start)) {
             try {
                 $startCarbon = Carbon::parse((string) $start)->startOfDay();
                 $end = app(PartnerCartService::class)
@@ -25226,12 +25479,264 @@ class PartnerAuthController extends Controller
         ], 200);
     }
 
+    /**
+     * Revenue dashboard API for partner app (Total Revenue screen).
+     * POST /api/partner/total-revenue
+     * Body: partner_id (required)
+     */
+    public function totalRevenue(Request $request)
+    {
+        $request->validate([
+            'partner_id' => ['required', 'integer', 'exists:pgsql_auth.partners,id'],
+        ]);
+
+        $partnerId = (int) $request->partner_id;
+        $partner = Partner::find($partnerId);
+        if (!$partner) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Partner not found.',
+                'data' => null,
+            ], 404);
+        }
+
+        $paidStatuses = ['completed', 'success', 'paid', 'active', 'delivered'];
+
+        $orders = Order::query()
+            ->where('partner_id', $partnerId)
+            ->whereRaw("LOWER(COALESCE(order_type, '')) = 'b2b'")
+            ->whereIn(DB::raw('LOWER(status)'), $paidStatuses)
+            ->get(['id', 'total_amount', 'subtotal', 'credit_used', 'order_category', 'status', 'created_at']);
+
+        $amountOf = static function ($order): float {
+            $amount = round((float) ($order->total_amount ?? 0), 2);
+            if ($amount <= 0) {
+                $amount = round((float) ($order->subtotal ?? 0), 2);
+            }
+            return $amount;
+        };
+
+        $totalRevenue = 0.0;
+        $thisMonth = 0.0;
+        $lastMonth = 0.0;
+        $newOrders = 0.0;
+        $renewals = 0.0;
+        $upgrades = 0.0;
+        $creditsUsed = 0.0;
+        $paymentsReceived = 0.0;
+        $outstanding = 0.0;
+
+        $monthStart = Carbon::now()->startOfMonth();
+        $lastMonthStart = Carbon::now()->subMonth()->startOfMonth();
+        $lastMonthEnd = Carbon::now()->subMonth()->endOfMonth();
+
+        $overviewMap = [];
+        for ($i = 5; $i >= 0; $i--) {
+            $m = Carbon::now()->subMonths($i);
+            $key = $m->format('Y-m');
+            $overviewMap[$key] = [
+                'month' => $m->format('M'),
+                'month_full' => $m->format('F'),
+                'year' => (int) $m->format('Y'),
+                'amount' => 0.0,
+                'is_current' => $i === 0,
+            ];
+        }
+
+        foreach ($orders as $order) {
+            $amount = $amountOf($order);
+            $created = $order->created_at ? Carbon::parse($order->created_at) : null;
+            $category = strtolower(trim((string) ($order->order_category ?? 'new')));
+            $status = strtolower(trim((string) ($order->status ?? '')));
+
+            $totalRevenue += $amount;
+            $creditsUsed += round((float) ($order->credit_used ?? 0), 2);
+
+            if (in_array($status, $paidStatuses, true)) {
+                $paymentsReceived += $amount;
+            }
+
+            if ($created && $created->gte($monthStart)) {
+                $thisMonth += $amount;
+            }
+            if ($created && $created->between($lastMonthStart, $lastMonthEnd)) {
+                $lastMonth += $amount;
+            }
+
+            if (in_array($category, ['renewal', 'renew', 'renewed'], true)) {
+                $renewals += $amount;
+            } elseif (in_array($category, ['upgrade', 'upgraded', 'partial-upgrade'], true)) {
+                $upgrades += $amount;
+            } else {
+                $newOrders += $amount;
+            }
+
+            if ($created) {
+                $key = $created->format('Y-m');
+                if (isset($overviewMap[$key])) {
+                    $overviewMap[$key]['amount'] += $amount;
+                }
+            }
+        }
+
+        $pendingOrders = Order::query()
+            ->where('partner_id', $partnerId)
+            ->whereRaw("LOWER(COALESCE(order_type, '')) = 'b2b'")
+            ->whereIn(DB::raw('LOWER(status)'), ['processing', 'pending', 'unpaid', 'due'])
+            ->get(['total_amount', 'subtotal']);
+
+        foreach ($pendingOrders as $order) {
+            $outstanding += $amountOf($order);
+        }
+
+        $growthPercent = 0.0;
+        if ($lastMonth > 0) {
+            $growthPercent = round((($thisMonth - $lastMonth) / $lastMonth) * 100, 2);
+        } elseif ($thisMonth > 0) {
+            $growthPercent = 100.0;
+        }
+
+        $formatInr = static function (float $amount): string {
+            return '₹' . number_format($amount, 2);
+        };
+
+        // e.g. 420674.97 → "420.675 k" (amount / 1000, 3 decimals)
+        $formatCompact = static function (float $amount): string {
+            $amount = (float) $amount;
+            if ($amount >= 1000) {
+                return number_format($amount / 1000, 3, '.', '') . ' k';
+            }
+
+            return '₹ ' . number_format($amount, 2);
+        };
+
+        $overview = [];
+        $chartLabels = [];
+        $chartValues = [];
+        foreach ($overviewMap as $row) {
+            $amt = round($row['amount'], 2);
+            $overview[] = [
+                'month' => $row['month'],
+                'month_full' => $row['month_full'],
+                'year' => $row['year'],
+                'amount' => $amt,
+                'display' => $formatInr($amt),
+                'is_current' => (bool) $row['is_current'],
+            ];
+            $chartLabels[] = $row['month'];
+            $chartValues[] = $amt;
+        }
+
+        $totalRevenue = round($totalRevenue, 2);
+        $thisMonth = round($thisMonth, 2);
+        $lastMonth = round($lastMonth, 2);
+        $newOrders = round($newOrders, 2);
+        $renewals = round($renewals, 2);
+        $upgrades = round($upgrades, 2);
+        $creditsUsed = round($creditsUsed, 2);
+        $paymentsReceived = round($paymentsReceived, 2);
+        $outstanding = round($outstanding, 2);
+
+        $growthSign = $growthPercent >= 0 ? '+' : '';
+        $growthDisplay = $growthSign . number_format($growthPercent, 2) . '%';
+
+        return response()->json([
+            'success' => true,
+            'message' => 'Total revenue fetched successfully.',
+            'data' => [
+                'partner_id' => $partnerId,
+                'title' => 'Revenue',
+
+                // Header / summary card
+                'summary' => [
+                    'total_revenue' => $totalRevenue,
+                    'total_revenue_display' => $formatCompact($totalRevenue),
+                    'this_month' => $thisMonth,
+                    'this_month_display' => $formatInr($thisMonth),
+                    'last_month' => $lastMonth,
+                    'last_month_display' => $formatInr($lastMonth),
+                    'growth_percent' => $growthPercent,
+                    'growth_display' => $growthDisplay,
+                    'growth_type' => $growthPercent >= 0 ? 'up' : 'down',
+                ],
+
+                // Bar chart — last 6 months
+                'revenue_overview' => [
+                    'title' => 'Revenue Overview',
+                    'labels' => $chartLabels,
+                    'values' => $chartValues,
+                    'months' => $overview,
+                ],
+
+                // Breakdown list
+                'revenue_breakdown' => [
+                    'title' => 'Revenue Breakdown',
+                    'items' => [
+                        [
+                            'key' => 'new_orders',
+                            'label' => 'New Orders',
+                            'amount' => $newOrders,
+                            'display' => $formatInr($newOrders),
+                        ],
+                        [
+                            'key' => 'renewals',
+                            'label' => 'Renewals',
+                            'amount' => $renewals,
+                            'display' => $formatInr($renewals),
+                        ],
+                        [
+                            'key' => 'upgrades',
+                            'label' => 'Upgrades',
+                            'amount' => $upgrades,
+                            'display' => $formatInr($upgrades),
+                        ],
+                    ],
+                    'new_orders' => $newOrders,
+                    'renewals' => $renewals,
+                    'upgrades' => $upgrades,
+                ],
+
+                // Payment status list
+                'payment_status' => [
+                    'title' => 'Payment Status',
+                    'items' => [
+                        [
+                            'key' => 'credits_used',
+                            'label' => 'Credits Used',
+                            'amount' => $creditsUsed,
+                            'display' => $formatInr($creditsUsed),
+                            'highlight' => false,
+                        ],
+                        [
+                            'key' => 'payments_received',
+                            'label' => 'Payments Received',
+                            'amount' => $paymentsReceived,
+                            'display' => $formatInr($paymentsReceived),
+                            'highlight' => false,
+                        ],
+                        [
+                            'key' => 'outstanding_amount',
+                            'label' => 'Outstanding Amount',
+                            'amount' => $outstanding,
+                            'display' => $formatInr($outstanding),
+                            'highlight' => true,
+                        ],
+                    ],
+                    'credits_used' => $creditsUsed,
+                    'payments_received' => $paymentsReceived,
+                    'outstanding_amount' => $outstanding,
+                ],
+            ],
+        ], 200);
+    }
+
     public function getPartnerUserManagement(Request $request)
     {
         $request->validate([
             'partner_id' => ['required', 'integer', 'exists:pgsql_auth.partners,id'],
             'partner_user_id' => ['required', 'integer'],
         ]);
+
 
         $user = PartnerUser::query()
             ->where('partner_id', (int) $request->partner_id)

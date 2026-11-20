@@ -3,69 +3,348 @@
 namespace App\Http\Controllers\SuperAdmin\Crm\Api;
 
 use App\Http\Controllers\SuperAdmin\Crm\EmployeeController as WebEmployeeController;
+use App\Models\CrmDesignation;
+use App\Models\CrmEmployeePermission;
 use App\Models\CrmUser;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Schema;
 
 class EmployeeController extends WebEmployeeController
 {
     public function index(Request $request)
     {
-        $data = parent::index($request)->getData();
-        $employees = $data['employees'];
+        $query = CrmUser::query();
+
+        if ($request->filled('search')) {
+            $search = trim((string) $request->search);
+            $query->where(function ($q) use ($search) {
+                $q->where('name', 'ilike', "%{$search}%")
+                    ->orWhere('email', 'ilike', "%{$search}%")
+                    ->orWhere('mobile', 'ilike', "%{$search}%")
+                    ->orWhere('role', 'ilike', "%{$search}%");
+            });
+        }
+
+        if ($request->filled('status')) {
+            $query->whereRaw('LOWER(status) = ?', [strtolower((string) $request->status)]);
+        }
+
+        if ($request->filled('role')) {
+            $query->whereRaw('LOWER(role) = ?', [strtolower((string) $request->role)]);
+        }
+
+        if ($request->filled('from')) {
+            $query->whereDate('created_at', '>=', $request->from);
+        }
+
+        if ($request->filled('to')) {
+            $query->whereDate('created_at', '<=', $request->to);
+        }
+
+        // Filter by employee id (= crm_users.id)
+        $employeeId = $request->input('employee_id', $request->input('id'));
+        if ($employeeId !== null && $employeeId !== '') {
+            $query->where('id', (int) $employeeId);
+        }
+
+        $total = (clone $query)->count();
+        // Default: all rows (your DB has ~25). Optional: ?per_page=10&page=2
+        $perPage = $request->filled('per_page') ? (int) $request->input('per_page') : $total;
+        if ($perPage <= 0) {
+            $perPage = max($total, 1);
+        }
+        $perPage = min($perPage, 500);
+
+        $paginator = $query->orderByDesc('id')->paginate($perPage);
+
+        $list = collect($paginator->items())
+            ->map(fn ($emp) => $this->employeePayload($emp))
+            ->values();
 
         return response()->json([
             'success' => true,
             'message' => 'Employees fetched successfully.',
             'data' => [
-                'employees' => $employees->items(),
-                'pagination' => $this->pages($employees),
-                'summary' => [
-                    'total' => $data['totalEmployees'],
-                    'active' => $data['activeEmployees'],
-                    'leads_assigned' => $data['totalLeadsAssigned'],
-                    'pending_tasks' => $data['pendingTasks'],
+                'employees' => $list,
+                'pagination' => [
+                    'current_page' => $paginator->currentPage(),
+                    'last_page' => $paginator->lastPage(),
+                    'per_page' => $paginator->perPage(),
+                    'total' => $paginator->total(),
                 ],
+                'summary' => [
+                    'total' => CrmUser::count(),
+                    'active' => CrmUser::whereRaw("LOWER(COALESCE(status,'')) = 'active'")->count(),
+                    'leads_assigned' => 0,
+                    'pending_tasks' => 0,
+                ],
+                'options' => $this->employeeFormOptions(),
             ],
         ]);
     }
 
     public function show($id)
     {
-        $data = parent::show($id)->getData();
+        // employee_id = crm_users.id (path /employees/31 or ?employee_id=31)
+        $request = request();
+        $employeeId = (int) ($request->input('employee_id') ?: $request->input('id') ?: $id);
+        if ($employeeId <= 0) {
+            return response()->json([
+                'success' => false,
+                'message' => 'employee_id is required.',
+                'data' => null,
+            ], 422);
+        }
+
+        $employee = CrmUser::find($employeeId);
+        if (!$employee) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Employee not found.',
+                'data' => null,
+            ], 404);
+        }
+
+        $employeeLeads = new \Illuminate\Pagination\LengthAwarePaginator([], 0, 10);
+        $totalLeads = 0;
+        $totalCalls = 0;
+        $totalDeals = 0;
+        try {
+            $employeeLeads = \App\Models\Lead::query()->forEmployee($employee)->latest()->paginate(10);
+            $totalLeads = $employeeLeads->total();
+            $totalCalls = \App\Models\Lead::query()->forEmployee($employee)->whereNotNull('follow_up_date')->count();
+            $leadIds = \App\Models\Lead::query()->forEmployee($employee)->pluck('id');
+            $totalDeals = \App\Models\Quotation::query()
+                ->where(function ($q) use ($employee, $leadIds) {
+                    $q->whereIn('assigned_to', \App\Models\Lead::assigneeKeys($employee));
+                    if ($leadIds->isNotEmpty()) {
+                        $q->orWhereIn('lead_id', $leadIds);
+                    }
+                })
+                ->count();
+        } catch (\Throwable $e) {
+            // ignore
+        }
+
+        $conversionRate = $totalLeads > 0
+            ? rtrim(rtrim(number_format(($totalDeals / $totalLeads) * 100, 1, '.', ''), '0'), '.') . '%'
+            : '0%';
+
+        $empName = trim((string) ($employee->name ?? ''));
+        $assignedTo = $empName !== '' ? $empName : (string) $employeeId;
+
+        $activities = [];
+        if (!empty($employee->created_at)) {
+            $activities[] = [
+                'title' => 'Employee Account Active',
+                'time' => $employee->created_at->diffForHumans(),
+            ];
+        }
+        if (!empty($employee->last_login_at)) {
+            $activities[] = [
+                'title' => 'Last login',
+                'time' => $employee->last_login_at->diffForHumans(),
+            ];
+        }
+
+        $options = $this->employeeFormOptions();
+        $empPayload = $this->employeePayload($employee);
+        if ($empPayload) {
+            $empPayload['designation_id'] = $this->matchEmployeeDesignationId(
+                $options['designation'] ?? [],
+                $employee->role ?? null
+            );
+        }
 
         return response()->json([
             'success' => true,
             'message' => 'Employee fetched successfully.',
             'data' => [
-                'employee' => $data['employee'],
-                'leads' => $data['employeeLeads']->items(),
-                'pagination' => $this->pages($data['employeeLeads']),
-                'total_leads' => $data['totalLeads'],
-                'total_calls' => $data['totalCalls'],
-                'total_deals' => $data['totalDeals'],
+                'employee' => $empPayload,
+                'leads' => $employeeLeads->items(),
+                'pagination' => $this->pages($employeeLeads),
+                'total_leads' => $totalLeads,
+                'total_calls' => $totalCalls,
+                'total_deals' => $totalDeals,
+                'conversion_rate' => $conversionRate,
+                'quick_links' => [
+                    ['label' => 'View Leads', 'api' => '/api/crm/leads', 'assigned_to' => $assignedTo],
+                    ['label' => 'View Follow-up', 'api' => '/api/crm/followups', 'assigned_to' => $assignedTo],
+                    ['label' => 'View Quotations', 'api' => '/api/crm/quotations', 'assigned_to' => $assignedTo],
+                ],
+                'activities' => $activities,
+                'options' => $options,
+                'crm_settings' => [
+                    'designation' => $options['designation'] ?? [],
+                ],
+            ],
+        ]);
+    }
+
+    /** Empty create form + dropdown options (roles, sales managers, etc.). */
+    public function createForm()
+    {
+        $options = $this->employeeFormOptions();
+
+        return response()->json([
+            'success' => true,
+            'message' => 'Employee create form fetched successfully.',
+            'data' => [
+                'employee' => [
+                    'name' => '',
+                    'email' => '',
+                    'mobile' => '',
+                    'role' => '',
+                    'manager' => '',
+                    'max_quot_discount' => '',
+                    'status' => 'active',
+                    'jd_lead_assign' => 'no',
+                    'password' => '',
+                ],
+                'options' => $options,
             ],
         ]);
     }
 
     public function store(Request $request)
     {
-        parent::store($request);
+        // Normalize common mobile / jd / manager payloads from app
+        if ($request->filled('jd_lead_assign')) {
+            $jd = strtolower(trim((string) $request->input('jd_lead_assign')));
+            $request->merge([
+                'jd_lead_assign' => in_array($jd, ['1', 'true', 'yes', 'on'], true) ? 'yes' : 'no',
+            ]);
+        }
+        if ($request->filled('manager') && is_numeric($request->input('manager'))) {
+            $mgr = CrmUser::find((int) $request->input('manager'));
+            if ($mgr) {
+                $request->merge(['manager' => $mgr->name]);
+            }
+        }
+
+        try {
+            $validated = $request->validate([
+                'name' => 'required|string|max:255',
+                'email' => 'required|email|unique:pgsql_crm.crm_users,email',
+                'mobile' => 'nullable|string|max:20',
+                'role' => 'nullable|string|max:100',
+                'status' => 'nullable|string|max:50',
+                'password' => 'required|string|min:6',
+                'manager' => 'nullable|string|max:255',
+                'max_quot_discount' => 'nullable|string|max:100',
+                'jd_lead_assign' => 'nullable|in:yes,no',
+                'avatar' => 'nullable|image|mimes:jpeg,png,jpg,gif,webp,svg|max:5120',
+                'profile_image' => 'nullable|image|mimes:jpeg,png,jpg,gif,webp,svg|max:5120',
+            ]);
+        } catch (\Illuminate\Validation\ValidationException $e) {
+            return response()->json([
+                'success' => false,
+                'message' => $e->validator->errors()->first() ?: 'Validation failed.',
+                'errors' => $e->errors(),
+                'data' => null,
+            ], 422);
+        }
+
+        if ($request->hasFile('avatar') || $request->hasFile('profile_image')) {
+            $avatarFile = $request->file('avatar') ?? $request->file('profile_image');
+            if ($avatarFile && $avatarFile->isValid()) {
+                $filename = 'emp_' . time() . '_' . uniqid() . '.' . $avatarFile->getClientOriginalExtension();
+                $avatarFile->storeAs('crm/employees', $filename, 'public');
+                $validated['avatar'] = 'crm/employees/' . $filename;
+                $validated['profile_image'] = 'crm/employees/' . $filename;
+            }
+        }
+
+        $validated['role'] = $this->resolveRoleValue($request->input('role'));
+        if (($validated['role'] ?? '') === '') {
+            $validated['role'] = 'user';
+        }
+        $rawStatus = strtolower(trim((string) $request->input('status', 'active')));
+        $validated['status'] = in_array($rawStatus, ['active', 'inactive', 'suspended'], true) ? $rawStatus : 'active';
+        $validated['jd_lead_assign'] = strtolower((string) ($validated['jd_lead_assign'] ?? 'no')) === 'yes' ? 'yes' : 'no';
+        $validated['max_quot_discount'] = (string) ($validated['max_quot_discount'] ?? '0');
+        $validated['password'] = \Illuminate\Support\Facades\Hash::make($validated['password']);
+
+        try {
+            $employee = CrmUser::create($validated);
+        } catch (\Throwable $e) {
+            $msg = strtolower($e->getMessage());
+            // Old PG role check constraint — retry with a safe legacy role
+            if (str_contains($msg, 'role') || str_contains($msg, 'check constraint')) {
+                try {
+                    $validated['role'] = 'user';
+                    $employee = CrmUser::create($validated);
+                } catch (\Throwable $e2) {
+                    return response()->json([
+                        'success' => false,
+                        'message' => 'Could not create employee: ' . $e2->getMessage(),
+                        'data' => null,
+                    ], 500);
+                }
+            } else {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Could not create employee: ' . $e->getMessage(),
+                    'data' => null,
+                ], 500);
+            }
+        }
+
+        $options = [];
+        try {
+            $options = $this->employeeFormOptions();
+        } catch (\Throwable $e) {
+            $options = [];
+        }
 
         return response()->json([
             'success' => true,
             'message' => 'Employee created successfully.',
-            'data' => ['employee' => CrmUser::where('email', $request->email)->latest('id')->first()],
+            'data' => [
+                'employee' => $this->employeePayload($employee),
+                'options' => $options,
+            ],
         ], 201);
     }
 
     public function update(Request $request, $id)
     {
-        parent::update($request, $id);
+        if ($request->filled('jd_lead_assign')) {
+            $jd = strtolower(trim((string) $request->input('jd_lead_assign')));
+            $request->merge([
+                'jd_lead_assign' => in_array($jd, ['1', 'true', 'yes', 'on'], true) ? 'yes' : 'no',
+            ]);
+        }
+        if ($request->filled('manager') && is_numeric($request->input('manager'))) {
+            $mgr = CrmUser::find((int) $request->input('manager'));
+            if ($mgr) {
+                $request->merge(['manager' => $mgr->name]);
+            }
+        }
+
+        try {
+            parent::update($request, $id);
+        } catch (\Illuminate\Validation\ValidationException $e) {
+            return response()->json([
+                'success' => false,
+                'message' => $e->validator->errors()->first() ?: 'Validation failed.',
+                'errors' => $e->errors(),
+                'data' => null,
+            ], 422);
+        } catch (\Throwable $e) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Could not update employee: ' . $e->getMessage(),
+                'data' => null,
+            ], 500);
+        }
 
         return response()->json([
             'success' => true,
             'message' => 'Employee updated successfully.',
-            'data' => ['employee' => CrmUser::find($id)],
+            'data' => [
+                'employee' => $this->employeePayload(CrmUser::find($id)),
+            ],
         ]);
     }
 
@@ -79,50 +358,400 @@ class EmployeeController extends WebEmployeeController
         ]);
     }
 
+    /**
+     * One permissions API (role + employee). Same query/body keys; only `type` differs.
+     * GET|POST /api/crm/employees/permissions
+     */
     public function permissions(Request $request)
     {
+        // Accept employee_id (= crm_users.id)
+        $empId = $request->input('employee_id', $request->query('employee_id'));
+        if ($empId !== null && $empId !== '') {
+            $request->query->set('employee_id', (int) $empId);
+            $request->merge(['employee_id' => (int) $empId]);
+        }
+
+        // Keep role on query so parent can filter employees by role
+        $roleParam = trim((string) $request->input('role', $request->query('role', '')));
+        if ($roleParam !== '') {
+            $request->query->set('role', $roleParam);
+            $request->merge(['role' => $roleParam]);
+        }
+
+        $type = $this->permissionType($request);
+
+        if ($type === 'role') {
+            $request->query->remove('employee_id');
+            $request->request->remove('employee_id');
+        } elseif ($type === 'employee' && $request->filled('employee_id')) {
+            // parent resolves role from employee when role query empty
+        }
+
         $data = parent::permissions($request)->getData();
+
+        // Rebuild roles for API — never expose Admin / Super Admin
+        $roles = collect($data['roles'] ?? [])
+            ->map(function ($role) {
+                if (is_array($role)) {
+                    return trim((string) ($role['name'] ?? $role['id'] ?? ''));
+                }
+                if (is_object($role)) {
+                    return trim((string) ($role->name ?? $role->id ?? ''));
+                }
+
+                return trim((string) $role);
+            })
+            ->filter(fn ($role) => $role !== '' && !$this->isRestrictedPermissionRole($role))
+            ->unique(fn ($role) => strtolower($role))
+            ->sort()
+            ->values()
+            ->all();
+
+        $selectedRole = is_string($data['selectedRole'] ?? null)
+            ? trim((string) $data['selectedRole'])
+            : null;
+        if ($selectedRole === '' || $this->isRestrictedPermissionRole($selectedRole)) {
+            $selectedRole = $roles[0] ?? null;
+        } else {
+            // Prefer canonical casing from filtered list
+            $matched = collect($roles)->first(
+                fn ($role) => strcasecmp((string) $role, (string) $selectedRole) === 0
+            );
+            $selectedRole = $matched ?: ($roles[0] ?? null);
+        }
+
+        $employees = collect($data['employees'] ?? [])
+            ->filter(function ($emp) use ($selectedRole) {
+                $role = is_object($emp) ? ($emp->role ?? null) : ($emp['role'] ?? null);
+                if ($this->isRestrictedPermissionRole($role)) {
+                    return false;
+                }
+                if ($selectedRole === null || $selectedRole === '') {
+                    return true;
+                }
+
+                return strcasecmp(trim((string) $role), trim((string) $selectedRole)) === 0;
+            })
+            ->map(fn ($emp) => $this->employeePayload($emp))
+            ->values();
+
+        $selectedEmployee = $this->employeePayload($data['selectedEmployee'] ?? null);
+        if ($selectedEmployee && $this->isRestrictedPermissionRole($selectedEmployee['role'] ?? null)) {
+            $selectedEmployee = null;
+        }
+        if ($selectedEmployee && $selectedRole
+            && strcasecmp(trim((string) ($selectedEmployee['role'] ?? '')), trim((string) $selectedRole)) !== 0) {
+            $selectedEmployee = null;
+        }
+
+        $employeeId = $type === 'employee'
+            ? (int) ($selectedEmployee['id'] ?? $request->query('employee_id', 0) ?: 0) ?: null
+            : null;
+
+        // Shape roles for mobile/web CRM dropdowns
+        $roleOptions = collect($roles)->map(fn ($role) => [
+            'id' => (string) $role,
+            'name' => (string) $role,
+        ])->values()->all();
+
+        // Always use current catalog (includes Attendance Overview, Deals, Reports)
+        $modules = $this->permissionModules();
+        $permissions = $this->permissionMatrix(
+            is_array($data['permissions'] ?? null) ? $data['permissions'] : []
+        );
 
         return response()->json([
             'success' => true,
             'message' => 'Employee permissions fetched successfully.',
             'data' => [
-                'roles' => $data['roles'],
-                'employees' => $data['employees'],
-                'selected_role' => $data['selectedRole'],
-                'selected_employee' => $data['selectedEmployee'],
-                'has_employee_override' => $data['hasEmployeeOverride'],
-                'modules' => $data['modules'],
-                'permissions' => $data['permissions'],
+                'type' => $type,
+                'role' => $selectedRole,
+                'employee_id' => $employeeId,
+                'roles' => $roles,
+                'role_options' => $roleOptions,
+                'employees' => $employees,
+                'selected_role' => $selectedRole,
+                'selected_employee' => $type === 'employee' ? $selectedEmployee : null,
+                'has_employee_override' => (bool) ($data['hasEmployeeOverride'] ?? false),
+                'modules' => $modules,
+                'permissions' => $permissions,
             ],
         ]);
     }
 
     public function savePermissions(Request $request)
     {
-        $response = parent::savePermissions($request);
+        if ($request->filled('employee_id')) {
+            $request->merge(['employee_id' => (int) $request->input('employee_id')]);
+        }
+
+        $validated = $request->validate([
+            'type' => 'nullable|in:role,employee',
+            'role' => 'required_without:employee_id|nullable|string|max:100',
+            'employee_id' => 'nullable|integer|exists:pgsql_crm.crm_users,id',
+            'permissions' => 'nullable|array',
+            'reset_employee_override' => 'nullable|in:1',
+        ]);
+
+        $type = $this->permissionType($request);
+        $employee = ($type === 'employee' && !empty($validated['employee_id']))
+            ? CrmUser::findOrFail($validated['employee_id'])
+            : null;
+        $role = $employee?->role ?? $this->resolveRoleValue($validated['role'] ?? '');
+
+        if ($this->isRestrictedPermissionRole($role)) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Admin / Super Admin permissions cannot be edited here.',
+                'data' => null,
+            ], 422);
+        }
+
+        if ($employee && $this->isRestrictedPermissionRole($employee->role ?? null)) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Admin / Super Admin employees cannot have permission overrides.',
+                'data' => null,
+            ], 422);
+        }
+
+        $permissionRecord = CrmEmployeePermission::query()->firstOrNew(['role' => $role]);
+        $storedPermissions = $permissionRecord->permissions ?? [];
+
+        if ($type === 'employee' && $employee) {
+            $employeeKey = (string) $employee->id;
+            if ($request->boolean('reset_employee_override')) {
+                unset($storedPermissions['_employee_overrides'][$employeeKey]);
+                if (empty($storedPermissions['_employee_overrides'])) {
+                    unset($storedPermissions['_employee_overrides']);
+                }
+                $message = 'Employee now uses role default permissions.';
+            } else {
+                $storedPermissions['_employee_overrides'][$employeeKey] =
+                    $this->permissionMatrix($validated['permissions'] ?? []);
+                $message = 'Permissions saved.';
+            }
+        } else {
+            $storedPermissions = array_replace(
+                $storedPermissions,
+                $this->permissionMatrix($validated['permissions'] ?? [])
+            );
+            $message = 'Permissions saved.';
+        }
+
+        $permissionRecord->permissions = $storedPermissions;
+        $permissionRecord->save();
+
+        $request->merge([
+            'type' => $type,
+            'role' => $role,
+            'employee_id' => $employee?->id,
+        ]);
+        if ($employee) {
+            $request->query->set('employee_id', $employee->id);
+            $request->query->set('type', 'employee');
+        } else {
+            $request->query->set('role', $role);
+            $request->query->set('type', 'role');
+            $request->query->remove('employee_id');
+        }
+
+        $payload = $this->permissions($request)->getData(true);
 
         return response()->json([
             'success' => true,
-            'message' => $response->getSession()->get('success') ?: 'Permissions saved.',
+            'message' => $message,
+            'data' => $payload['data'] ?? null,
         ]);
     }
 
+    protected function permissionType(Request $request): string
+    {
+        $type = strtolower(trim((string) $request->input('type', $request->query('type', ''))));
+        if (in_array($type, ['role', 'employee'], true)) {
+            return $type;
+        }
+
+        return $request->filled('employee_id') || $request->filled('id') ? 'employee' : 'role';
+    }
+
+    /**
+     * Full Login Overview — same as web /crm/employee/att (list + filters + summary).
+     * Query: page, search, role, employee_id, status, from, to
+     */
     public function attendance(Request $request)
     {
+        if ($request->filled('page_no') && !$request->filled('page')) {
+            $request->merge(['page' => max(1, (int) $request->input('page_no'))]);
+        }
+
         $data = parent::attindex($request)->getData();
         $employees = $data['employees'];
+        $filters = $data['filters'] ?? [];
 
         return response()->json([
             'success' => true,
             'message' => 'Attendance fetched successfully.',
             'data' => [
-                'employees' => $employees->items(),
+                'title' => 'Login Overview',
+                'showing' => [
+                    'from' => $employees->firstItem(),
+                    'to' => $employees->lastItem(),
+                    'total' => $employees->total(),
+                ],
+                'employees' => collect($employees->items())->map(function ($emp) {
+                    $row = $this->employeePayload($emp) ?? [];
+                    $loginAt = $emp->last_login_at ?? null;
+                    $status = strtolower((string) ($emp->status ?? 'inactive'));
+
+                    return array_merge($row, [
+                        'role_label' => ucwords(str_replace('_', ' ', (string) ($emp->role ?: 'user'))),
+                        'login_date' => $loginAt ? $loginAt->format('d M Y') : null,
+                        'login_time' => $loginAt ? $loginAt->format('h:i A') : null,
+                        'login_relative' => $loginAt ? $loginAt->diffForHumans() : 'Never logged in',
+                        'ip_address' => $emp->ip_address ?: null,
+                        'account_status' => $status,
+                        'account_status_label' => ucfirst($status),
+                    ]);
+                })->values(),
                 'pagination' => $this->pages($employees),
-                'roles' => $data['roles'],
-                'employees_list' => $data['employeeOptions'],
+                'filters' => $filters,
+                'filter_options' => [
+                    'roles' => collect($data['roles'] ?? [])->values()->all(),
+                    'employees' => collect($data['employeeOptions'] ?? [])->map(fn ($e) => [
+                        'id' => (int) ($e->id ?? $e['id'] ?? 0),
+                        'name' => (string) ($e->name ?? $e['name'] ?? ''),
+                    ])->values()->all(),
+                    'statuses' => [
+                        ['id' => 'active', 'name' => 'Active'],
+                        ['id' => 'inactive', 'name' => 'Inactive'],
+                        ['id' => 'suspended', 'name' => 'Suspended'],
+                    ],
+                ],
+                // Same summary numbers the web page controller provides
+                'summary' => [
+                    'total' => (int) ($data['totalEmployees'] ?? 0),
+                    'active' => (int) ($data['activeEmployees'] ?? 0),
+                    'logged_in_today' => (int) ($data['loggedInToday'] ?? 0),
+                    'never_logged_in' => (int) ($data['neverLoggedIn'] ?? 0),
+                ],
             ],
         ]);
+    }
+
+    /**
+     * Static + CRM Settings options for employee forms.
+     *
+     * @return array<string, mixed>
+     */
+    protected function employeeFormOptions(): array
+    {
+        // Roles = CRM Settings designations (same as web create/edit)
+        $designations = [];
+        try {
+            $query = CrmDesignation::query()->orderBy('name');
+            if (Schema::connection('pgsql_crm')->hasColumn('crm_designations', 'status')) {
+                $query->where(function ($q) {
+                    $q->whereNull('status')
+                        ->orWhereIn('status', ['active', 'Active', '1', 1]);
+                });
+            }
+            $designations = $query->get(['id', 'name', 'status'])
+                ->filter(fn ($row) => !$this->isRestrictedPermissionRole((string) ($row->name ?? '')))
+                ->map(fn ($row) => [
+                    'id' => (int) $row->id,
+                    'name' => (string) $row->name,
+                    'status' => $row->status ?? 'active',
+                ])
+                ->values()
+                ->all();
+        } catch (\Throwable $e) {
+            $designations = [];
+        }
+
+        $roles = collect($designations)
+            ->filter(fn ($row) => !$this->isRestrictedPermissionRole((string) ($row['name'] ?? '')))
+            ->map(fn ($row) => [
+                'id' => (string) $row['name'],
+                'name' => (string) $row['name'],
+                'designation_id' => (int) $row['id'],
+            ])
+            ->values()
+            ->all();
+
+        // Same list as web create: Sales Manager users only
+        $managerNames = $this->salesManagerNames();
+        $managers = CrmUser::query()
+            ->whereIn('name', $managerNames)
+            ->orderBy('name')
+            ->get(['id', 'name', 'role'])
+            ->map(fn ($u) => [
+                'id' => (int) $u->id,
+                'name' => (string) $u->name,
+                'role' => $u->role,
+            ])
+            ->values()
+            ->all();
+
+        // Keep order / include names even if id lookup missed
+        if (count($managers) === 0 && count($managerNames) > 0) {
+            $managers = collect($managerNames)->map(fn ($name, $i) => [
+                'id' => $i + 1,
+                'name' => (string) $name,
+                'role' => 'Sales Manager',
+            ])->values()->all();
+        }
+
+        $statuses = [
+            ['id' => 'active', 'name' => 'Active'],
+            ['id' => 'inactive', 'name' => 'Inactive'],
+        ];
+
+        return [
+            'roles' => $roles,
+            'designation' => $designations,
+            'managers' => $managers,
+            'status' => $statuses,
+            'jd_lead_assign' => [
+                ['id' => 'yes', 'name' => 'Yes'],
+                ['id' => 'no', 'name' => 'No'],
+            ],
+        ];
+    }
+
+    protected function matchEmployeeDesignationId(array $options, $name): ?int
+    {
+        $name = trim((string) $name);
+        if ($name === '') {
+            return null;
+        }
+        foreach ($options as $opt) {
+            if (strcasecmp((string) ($opt['name'] ?? ''), $name) === 0) {
+                return isset($opt['id']) ? (int) $opt['id'] : null;
+            }
+        }
+
+        return null;
+    }
+
+    protected function employeePayload($employee): ?array
+    {
+        if (!$employee) {
+            return null;
+        }
+
+        $row = $employee instanceof CrmUser
+            ? $employee->toArray()
+            : (array) $employee;
+
+        unset($row['password'], $row['remember_token'], $row['user_id'], $row['employee_id']);
+
+        if ($employee instanceof CrmUser) {
+            $row['avatar_url'] = $employee->avatar_url;
+            $row['profile_image_url'] = $employee->profile_image_url;
+        }
+
+        return $row;
     }
 
     protected function pages($paginator): array

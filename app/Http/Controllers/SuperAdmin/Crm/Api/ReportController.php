@@ -16,9 +16,9 @@ class ReportController extends WebDashboardController
         ]);
     }
 
-    public function show(string $report)
+    public function show(Request $request, string $report)
     {
-        $page = $this->reportPage($report);
+        $page = $this->reportPage($report, $request);
         if (!$page) {
             return response()->json([
                 'success' => false,
@@ -28,6 +28,20 @@ class ReportController extends WebDashboardController
         }
 
         $rows = collect($page['rows'])->values();
+        $exportRows = collect($page['export_rows'] ?? [])->values();
+        $total = $rows->count();
+
+        $pageNo = max(1, (int) $request->input('page_no', $request->input('page', 1)));
+        $perPage = (int) $request->input('item_per_page', $request->input('per_page', 10));
+        $perPage = max(1, min($perPage, 100));
+        $lastPage = max(1, (int) ceil($total / $perPage));
+        if ($pageNo > $lastPage) {
+            $pageNo = $lastPage;
+        }
+        $offset = ($pageNo - 1) * $perPage;
+
+        $pagedRows = $rows->slice($offset, $perPage)->values();
+        $pagedExport = $exportRows->slice($offset, $perPage)->values();
 
         return response()->json([
             'success' => true,
@@ -35,9 +49,22 @@ class ReportController extends WebDashboardController
             'data' => [
                 'report' => $report,
                 'title' => $page['title'],
+                'subtitle' => $page['subtitle'] ?? 'New business only',
                 'columns' => $page['columns'],
-                'count' => $rows->count(),
-                'rows' => $rows,
+                'kpis' => $page['kpis'] ?? [],
+                'filters' => $page['filters'] ?? [],
+                'filter_options' => $page['filter_options'] ?? [],
+                'count' => $total,
+                'rows' => $pagedRows,
+                'export_rows' => $pagedExport,
+                'pagination' => [
+                    'page_no' => $pageNo,
+                    'item_per_page' => $perPage,
+                    'last_page' => $lastPage,
+                    'total' => $total,
+                    'from' => $total > 0 ? $offset + 1 : null,
+                    'to' => $total > 0 ? min($offset + $perPage, $total) : null,
+                ],
             ],
         ]);
     }

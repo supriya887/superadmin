@@ -19,6 +19,10 @@ class Quotation extends Model
         'partial_upgrade' => 'Partial Upgrade',
     ];
 
+    protected $appends = [
+        'order_type',
+    ];
+
     protected $fillable = [
         'quotation_no',
         'deal_type',
@@ -39,6 +43,14 @@ class Quotation extends Model
         'service_name',
         'valid_date',
         'discount',
+        'requested_discount',
+        'approved_discount',
+        'discount_requested_by',
+        'discount_remark',
+        'discount_approver_id',
+        'discount_approver_name',
+        'discount_decided_by',
+        'discount_decided_at',
         'quotation_period',
         'domain_name',
         'sac',
@@ -57,6 +69,7 @@ class Quotation extends Model
         'sent_at',
         'sent_emails',
         'sent_cc_emails',
+        'sent_by_email',
         'responded_email',
         'responded_at',
         'invoice_sent_at',
@@ -72,6 +85,9 @@ class Quotation extends Model
         'po_amount',
         'po_document_url',
         'po_journey_status',
+        'mobile',
+'mobile_code',
+'quotation_date',
     ];
 
     protected $casts = [
@@ -89,11 +105,22 @@ class Quotation extends Model
         'invoice_sent_emails' => 'array',
         'invoice_sent_cc_emails' => 'array',
         'discount' => 'decimal:2',
+        'requested_discount' => 'decimal:2',
+        'approved_discount' => 'decimal:2',
+        'discount_decided_at' => 'datetime',
         'domain_rate' => 'decimal:2',
         'total_amount' => 'decimal:2',
         'po_date' => 'date',
         'po_amount' => 'decimal:2',
+        'quotation_date' => 'date',
     ];
+
+    public function getOrderTypeAttribute(): string
+    {
+        $type = (string) ($this->attributes['deal_type'] ?? 'new');
+
+        return array_key_exists($type, self::DEAL_TYPES) ? $type : 'new';
+    }
 
     public function lead()
     {
@@ -116,6 +143,34 @@ class Quotation extends Model
     public function dealTypeLabel(): string
     {
         return self::DEAL_TYPES[$this->deal_type ?: 'new'] ?? 'New';
+    }
+
+    public function planDomain(): string
+    {
+        try {
+            $domain = trim((string) ($this->getAttributes()['domain_name'] ?? ''));
+            if ($domain !== '') {
+                return $domain;
+            }
+
+            return trim((string) optional($this->lead)->domain);
+        } catch (\Throwable $e) {
+            return '';
+        }
+    }
+
+    public function domainDateLabel(string $column): string
+    {
+        $raw = $this->getAttributes()[$column] ?? null;
+        if ($raw === null || $raw === '') {
+            return '';
+        }
+
+        try {
+            return \Carbon\Carbon::parse($raw)->format('d-m-Y');
+        } catch (\Throwable $e) {
+            return '';
+        }
     }
 
     public function employeeName(): string

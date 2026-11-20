@@ -5,6 +5,7 @@ use App\Http\Controllers\SuperAdmin\Crm\DashboardController;
 use App\Http\Controllers\SuperAdmin\Crm\EmployeeController;
 use App\Http\Controllers\SuperAdmin\Crm\FollowUpController;
 use App\Http\Controllers\SuperAdmin\Crm\LeadsController;
+use App\Http\Controllers\SuperAdmin\Crm\ProfileController;
 use App\Http\Controllers\SuperAdmin\Crm\QuotationController;
 use App\Http\Controllers\SuperAdmin\Crm\RenewalController;
 use App\Http\Controllers\SuperAdmin\Crm\CrmSetting\LeadSourceController;
@@ -36,11 +37,20 @@ Route::prefix('crm')
         */
         Route::get('/dashboard', [DashboardController::class, 'index'])
             ->name('crm.dashboard');
+
+        Route::get('/profile', [ProfileController::class, 'profile'])->name('crm.profile');
+        Route::post('/profile', [ProfileController::class, 'updateProfile'])->name('crm.profile.update');
+        Route::get('/account-settings', [ProfileController::class, 'settings'])->name('crm.account.settings');
+        Route::post('/account-settings/password', [ProfileController::class, 'updatePassword'])->name('crm.account.password');
+
         Route::get('/reports', [DashboardController::class, 'reports'])
             ->name('crm.reports');
+        Route::get('/reports/{report}/export', [DashboardController::class, 'reportExport'])
+            ->name('crm.reports.export')
+            ->where('report', 'sales|pipeline|won|lost|leads|sources|conversion|unassigned|deals|deals-month|deals-quarter|quotations|sent|discounted|scheduled|overdue|activities');
         Route::get('/reports/{report}', [DashboardController::class, 'reportShow'])
             ->name('crm.reports.show')
-            ->where('report', 'sales|pipeline|won|lost|leads|sources|conversion|unassigned|deals|deals-month|deals-quarter|quotations|sent|discounted|renewals|scheduled|overdue|activities');
+            ->where('report', 'sales|pipeline|won|lost|leads|sources|conversion|unassigned|deals|deals-month|deals-quarter|quotations|sent|discounted|scheduled|overdue|activities');
 
         Route::get('/chat', [ChatController::class, 'index'])->name('crm.chat');
         Route::post('/chat', [ChatController::class, 'store'])->name('crm.chat.store');
@@ -48,6 +58,9 @@ Route::prefix('crm')
         //Leads
         Route::get('/leads', [LeadsController::class, 'index'])
             ->name('crm.leads');
+
+        Route::get('/leads/jd-poll', [LeadsController::class, 'pollJustDial'])
+            ->name('crm.leads.jd-poll');
 
         Route::get('/leads/create', [LeadsController::class, 'create'])
             ->name('crm.leads.create');
@@ -60,6 +73,12 @@ Route::prefix('crm')
 
         Route::get('/leads/uploads', [LeadsController::class, 'uploads'])
             ->name('crm.leads.uploads');
+
+        Route::post('/leads/uploads/preview', [LeadsController::class, 'uploadPreview'])
+            ->name('crm.leads.upload.preview');
+
+        Route::post('/leads/uploads/confirm', [LeadsController::class, 'uploadConfirm'])
+            ->name('crm.leads.upload.confirm');
 
         Route::post('/leads/uploads', [LeadsController::class, 'upload'])
             ->name('crm.leads.upload');
@@ -98,10 +117,12 @@ Route::prefix('crm')
             ->name('crm.leads.show');
         Route::get('/followups', [FollowUpController::class, 'index'])
             ->name('crm.followups');
+        Route::get('/followups/poll', [FollowUpController::class, 'poll'])
+            ->name('crm.followups.poll');
+        Route::post('/followups/add-followup/{lead}', [FollowUpController::class, 'store'])
+            ->name('crm.followups.store');
         Route::get('/followups/{lead}', [FollowUpController::class, 'show'])
             ->name('crm.followups.show');
-        Route::post('/followups/{lead}', [FollowUpController::class, 'store'])
-            ->name('crm.followups.store');
         Route::get('/renewals', [RenewalController::class, 'index'])
             ->name('crm.renewals');
         Route::get('/renewals/{id}', [RenewalController::class, 'show'])
@@ -117,10 +138,10 @@ Route::prefix('crm')
             ->whereNumber('id')
             ->name('crm.deals.order');
         Route::post('/deals/{quotation}/convert', [QuotationController::class, 'convertToOrder'])
-            ->name('crm.deals.convert');        Route::post('/deals/{quotation}/po', [QuotationController::class, 'saveDealPo'])
+            ->name('crm.deals.convert');
+        Route::post('/deals/{quotation}/po', [QuotationController::class, 'saveDealPo'])
             ->name('crm.deals.po.save');
-        Route::get('/deals/{quotation}/po', [QuotationController::class, 'dealPoPdf'])
-            ->name('crm.deals.po');
+        // View PO PDF is public (see route outside this group)
         Route::get('/quotations/create', [QuotationController::class, 'create'])
             ->name('crm.quotations.create');
         Route::post('/quotations', [QuotationController::class, 'store'])
@@ -139,8 +160,6 @@ Route::prefix('crm')
             ->name('crm.quotations.activity');
         Route::get('/quotations/{quotation}', [QuotationController::class, 'show'])
             ->name('crm.quotations.show');
-        Route::get('/quotations/{quotation}/invoice', [QuotationController::class, 'invoice'])
-            ->name('crm.quotations.invoice');
         Route::get('/quotations/{quotation}/invoice/download', [QuotationController::class, 'downloadInvoice'])
             ->name('crm.quotations.invoice.download');
         Route::post('/quotations/send-invoice-mail', [QuotationController::class, 'sendInvoice'])
@@ -206,6 +225,15 @@ Route::prefix('crm')
         Route::post('/designation/{id}/delete', [DesignationController::class, 'destroy'])->whereNumber('id')->name('crm.designation.destroy');
     });
 
+Route::get('/crm/quotations/{quotation}/invoice', [QuotationController::class, 'invoice'])
+    ->name('crm.quotations.invoice');
+Route::get('/crm/quotations/{quotation}/serve', [QuotationController::class, 'serveQuotation'])
+    ->name('crm.quotations.serve');
+
+// Public PO document (no admin login required)
+Route::get('/crm/deals/{quotation}/po', [QuotationController::class, 'dealPoPdf'])
+    ->name('crm.deals.po');
+
 Route::get('/crm/quotation/{quotation}/respond/{action}', [QuotationController::class, 'respond'])
     ->middleware('signed')
     ->where('action', 'approve|reject')
@@ -219,6 +247,10 @@ Route::get('/crm/quotation/{quotation}/invoice-respond/{action}', [QuotationCont
     ->middleware('signed')
     ->where('action', 'approve|reject')
     ->name('crm.quotations.invoice.respond');
+Route::get('/crm/quotation/{quotation}/discount/{action}', [QuotationController::class, 'respondDiscount'])
+    ->middleware('signed')
+    ->where('action', 'approve|reject')
+    ->name('crm.quotations.discount.respond');
 Route::get('/crm/quotation/{quotation}/invoice-respond/{action}/confirm', [QuotationController::class, 'respondInvoiceApply'])
     ->middleware('signed')
     ->where('action', 'approve|reject')

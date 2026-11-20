@@ -12,7 +12,6 @@ use App\Http\Controllers\SuperAdmin\Crm\Api\FollowUpController;
 use App\Http\Controllers\SuperAdmin\Crm\Api\RenewalController;
 use App\Http\Controllers\SuperAdmin\Crm\Api\EmployeeController;
 use App\Http\Controllers\SuperAdmin\Crm\Api\SettingController;
-use App\Http\Controllers\SuperAdmin\Crm\Api\ProviderController;
 use App\Http\Controllers\SuperAdmin\Crm\Api\ReportController;
 use App\Http\Controllers\SuperAdmin\Crm\Api\ChatController;
 
@@ -49,6 +48,10 @@ Route::prefix('crm')->name('crm.')->group(function () {
             ->name('reset-password');
     });
 
+    // Public: view deal PO PDF (no CRM token)
+    Route::get('/deals/{quotation}/po', [QuotationController::class, 'dealsPo'])
+        ->whereNumber('quotation')
+        ->name('api.deals.po.public');
 
     /*
     |--------------------------------------------------------------------------
@@ -71,7 +74,36 @@ Route::prefix('crm')->name('crm.')->group(function () {
 
             Route::get('/profile', [AuthController::class, 'profile'])
                 ->name('profile');
+
+            Route::match(['post', 'put', 'patch'], '/profile/update', [AuthController::class, 'updateProfile'])
+                ->name('profile.update');
+
+            Route::get('/account', [AuthController::class, 'account'])
+                ->name('account');
+
+            Route::match(['post', 'put', 'patch'], '/account/update', [AuthController::class, 'updateAccount'])
+                ->name('account.update');
+
+            Route::post('/change-password', [AuthController::class, 'changePassword'])
+                ->name('change-password');
+
+            Route::post('/profile/change-password', [AuthController::class, 'changePassword'])
+                ->name('profile.change-password');
         });
+
+        // Aliases without /auth prefix (mobile / Postman often call these)
+        Route::get('/profile', [AuthController::class, 'profile'])
+            ->name('profile.show');
+        Route::match(['post', 'put', 'patch'], '/profile/update', [AuthController::class, 'updateProfile'])
+            ->name('profile.update.alias');
+        Route::post('/profile/change-password', [AuthController::class, 'changePassword'])
+            ->name('profile.change-password.alias');
+        Route::get('/account', [AuthController::class, 'account'])
+            ->name('account.show');
+        Route::match(['post', 'put', 'patch'], '/account/update', [AuthController::class, 'updateAccount'])
+            ->name('account.update.alias');
+        Route::post('/change-password', [AuthController::class, 'changePassword'])
+            ->name('change-password.alias');
 
 
         /*
@@ -96,12 +128,17 @@ Route::prefix('crm')->name('crm.')->group(function () {
 
         Route::post('/lead-create', [LeadsController::class, 'store'])->name('lead-create');
         Route::post('/quotation-create', [QuotationController::class, 'store'])->name('quotation-create');
+        Route::post('/add-followup/{lead}', [FollowUpController::class, 'store'])->name('add-followup');
 
         Route::prefix('leads')->name('leads.')->group(function () {
             Route::get('/check-domain', [LeadsController::class, 'checkDomain'])->name('check-domain');
+            Route::get('/assign-options', [LeadsController::class, 'assignOptions'])->name('assign.options');
             Route::post('/assign', [LeadsController::class, 'assignEmployees'])->name('assign');
             Route::get('/create', [LeadsController::class, 'create'])->name('create');
             Route::get('/uploads/sample', [LeadsController::class, 'downloadSample'])->name('uploads.sample');
+            Route::post('/uploads/preview', [LeadsController::class, 'uploadPreview'])->name('uploads.preview');
+            Route::post('/uploads/confirm', [LeadsController::class, 'uploadConfirm'])->name('uploads.confirm');
+            Route::post('/upload', [LeadsController::class, 'upload'])->name('upload.file');
             Route::post('/uploads', [LeadsController::class, 'upload'])->name('upload');
             Route::match(['get', 'post'], '/download', [LeadsController::class, 'download'])->name('download');
             Route::post('/delete', [LeadsController::class, 'bulkDelete'])->name('delete');
@@ -109,6 +146,7 @@ Route::prefix('crm')->name('crm.')->group(function () {
             Route::post('/', [LeadsController::class, 'store'])->name('store');
 
             Route::post('/{lead}/update', [LeadsController::class, 'update'])->name('update');
+            Route::get('/{lead}/timeline', [LeadsController::class, 'timeline'])->whereNumber('lead')->name('timeline');
             Route::post('/{lead}/followup', [LeadsController::class, 'updateFollowUp'])->name('followup');
             Route::post('/{lead}/follow-up', [LeadsController::class, 'updateFollowUp'])->name('follow-up');
             Route::post('/{lead}/contacts', [LeadsController::class, 'storeContact'])->name('contacts.store');
@@ -130,20 +168,40 @@ Route::prefix('crm')->name('crm.')->group(function () {
         |--------------------------------------------------------------------------
         */
 
+        Route::prefix('deals')->name('api.deals.')->group(function () {
+            Route::get('/', [QuotationController::class, 'dealsIndex'])->name('index');
+            Route::get('/{quotation}', [QuotationController::class, 'dealsShow'])->whereNumber('quotation')->name('show');
+            Route::post('/{quotation}/convert', [QuotationController::class, 'dealsConvert'])->whereNumber('quotation')->name('convert');
+            Route::post('/{quotation}/activate', [QuotationController::class, 'dealsActivate'])->whereNumber('quotation')->name('activate');
+            Route::post('/{quotation}/po', [QuotationController::class, 'dealsSavePo'])->whereNumber('quotation')->name('po.save');
+            // GET PO PDF is also available publicly (see route outside auth group)
+        });
+
         Route::prefix('quotations')->name('api.quotations.')->group(function () {
             Route::get('/', [QuotationController::class, 'index'])->name('index');
             Route::get('/create', [QuotationController::class, 'create'])->name('create');
+            Route::get('/check-domain', [LeadsController::class, 'checkDomain'])->name('check-domain');
+            Route::match(['get', 'post'], '/gstin', [QuotationController::class, 'gstin'])->name('gstin');
             Route::post('/', [QuotationController::class, 'store'])->name('store');
             Route::post('/send-mail', [QuotationController::class, 'send'])->name('send');
             Route::post('/send-invoice-mail', [QuotationController::class, 'sendInvoice'])->name('invoice.send');
+            Route::get('/email-suggestions', [QuotationController::class, 'emailSuggestions'])
+                ->name('email-suggestions');
             Route::post('/{quotation}/update', [QuotationController::class, 'update'])->name('update');
+            Route::get('/discount-requests', [QuotationController::class, 'discountRequests'])->name('discount.index');
+            Route::get('/discount-requests/pending', [QuotationController::class, 'discountPending'])->name('discount.pending');
+            Route::get('/{quotation}/discount-request', [QuotationController::class, 'discountRequestShow'])->whereNumber('quotation')->name('discount.show');
+            Route::post('/{quotation}/discount-request', [QuotationController::class, 'discountRequest'])->whereNumber('quotation')->name('discount.request');
+            Route::post('/{quotation}/discount-request/respond', [QuotationController::class, 'discountRespond'])->whereNumber('quotation')->name('discount.respond');
             Route::post('/{quotation}/status', [QuotationController::class, 'updateStatuses'])->name('status');
             Route::get('/{quotation}/activity', [QuotationController::class, 'activity'])->name('activity');
             Route::get('/{quotation}/download', [QuotationController::class, 'download'])->name('download');
             Route::get('/{quotation}/invoice', [QuotationController::class, 'invoice'])->name('invoice');
             Route::get('/{quotation}/invoice/download', [QuotationController::class, 'downloadInvoice'])->name('invoice.download');
-            Route::get('/{quotation}', [QuotationController::class, 'show'])->name('show');
-        });
+            Route::get('/{quotation}', [QuotationController::class, 'show'])->whereNumber('quotation')->name('show');
+            Route::get('{quotation}/serve',[QuotationController::class, 'serveQuotation'])->name('quotations.serve');
+            Route::get('/{quotation}/invoice/file', [QuotationController::class, 'serveInvoice'])->name('invoice.file');
+             });
 
 
         /*
@@ -154,8 +212,8 @@ Route::prefix('crm')->name('crm.')->group(function () {
 
         Route::prefix('followups')->name('api.followups.')->group(function () {
             Route::get('/', [FollowUpController::class, 'index'])->name('index');
+            Route::get('/poll', [FollowUpController::class, 'poll'])->name('poll');
             Route::get('/{lead}', [FollowUpController::class, 'show'])->name('show');
-            Route::post('/{lead}', [FollowUpController::class, 'store'])->name('store');
         });
 
         Route::prefix('renewals')->name('api.renewals.')->group(function () {
@@ -175,8 +233,9 @@ Route::prefix('crm')->name('crm.')->group(function () {
         Route::prefix('reports')->name('api.reports.')->group(function () {
             Route::get('/', [ReportController::class, 'index'])->name('index');
             Route::get('/{report}', [ReportController::class, 'show'])
-                ->where('report', 'sales|pipeline|won|lost|leads|sources|conversion|unassigned|deals|deals-month|deals-quarter|quotations|sent|discounted|renewals|scheduled|overdue|activities')
+                ->where('report', 'sales|pipeline|won|lost|leads|sources|conversion|unassigned|deals|deals-month|deals-quarter|quotations|sent|discounted|scheduled|overdue|activities')
                 ->name('show');
+            // Same filters as web: from, to, date_type, employee, status, source, search
         });
 
 
@@ -188,9 +247,13 @@ Route::prefix('crm')->name('crm.')->group(function () {
 
         Route::prefix('employees')->name('api.employees.')->group(function () {
             Route::get('/', [EmployeeController::class, 'index'])->name('index');
+            // GET = empty create form + options | POST = store employee
+            Route::get('/create', [EmployeeController::class, 'createForm'])->name('create.form');
             Route::post('/create', [EmployeeController::class, 'store'])->name('create');
+            // One API for role + employee permissions
             Route::get('/permissions', [EmployeeController::class, 'permissions'])->name('permissions');
-            Route::post('/permissions/save', [EmployeeController::class, 'savePermissions'])->name('permissions.save');
+            Route::post('/permissions', [EmployeeController::class, 'savePermissions'])->name('permissions.save');
+            // Same as web /crm/employee/att — list + filters + summary in one API
             Route::get('/attendance', [EmployeeController::class, 'attendance'])->name('attendance');
             Route::get('/{id}', [EmployeeController::class, 'show'])->whereNumber('id')->name('show');
             Route::post('/{id}/update', [EmployeeController::class, 'update'])->whereNumber('id')->name('update');
@@ -224,9 +287,12 @@ Route::prefix('crm')->name('crm.')->group(function () {
             Route::post('/designation/{id}/delete', [SettingController::class, 'deleteDesignation'])->whereNumber('id')->name('designations.delete');
         });
 
+        // Same data as web: /crm/providers and /crm/providers/{id}/plans
         Route::prefix('providers')->name('api.providers.')->group(function () {
-            Route::get('/', [ProviderController::class, 'index'])->name('index');
-            Route::get('/{provider}/plans', [ProviderController::class, 'plans'])->name('plans');
+            Route::get('/', [\App\Http\Controllers\SuperAdmin\Crm\Api\ProviderController::class, 'index'])->name('index');
+            Route::get('/{provider}/plans', [\App\Http\Controllers\SuperAdmin\Crm\Api\ProviderController::class, 'plans'])
+                ->whereNumber('provider')
+                ->name('plans');
         });
 
 

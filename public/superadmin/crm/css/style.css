@@ -87,7 +87,6 @@ html {
 body {
     overflow-y: auto;
     -webkit-overflow-scrolling: touch;
-    transition: all .3s ease;
     font-family: "Baloo Bhai 2";
     background: #f4f7fb;
     color: #222
@@ -644,7 +643,7 @@ font-size: var(--font-size-16px);
     width: 84%;
     min-height: calc(100vh - 74px);
     padding: 30px 6%;
-    transition: all 0.2s ease;
+    transition: margin-left 0.2s ease, width 0.2s ease;
 }
 .full-content {
     margin-left: 5%;
@@ -2426,13 +2425,14 @@ button.filter-btn.is-open {
 }
 .form-grid {
     display: grid;
-    grid-template-columns: repeat(2, 1fr);
+    grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 20px 30px;
     width: 100%
 }
 .form-group {
     display: flex;
-    flex-direction: column
+    flex-direction: column;
+    min-width: 0
 }
 .form-group label {
     font-size: var(--font-size-14px);

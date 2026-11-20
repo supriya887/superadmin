@@ -205,6 +205,20 @@
             if (typeof lucide !== 'undefined') {
                 lucide.createIcons();
             }
+
+            document.querySelectorAll('#addModal form, #editModal form').forEach(function(form) {
+                form.setAttribute('novalidate', 'novalidate');
+                form.addEventListener('submit', function(e) {
+                    var miss = Array.from(form.querySelectorAll('[required]')).find(function(el) {
+                        if (el.type === 'file') return !(el.files && el.files.length);
+                        return !String(el.value || '').trim();
+                    });
+                    if (miss) {
+                        e.preventDefault();
+                        alert('Please fill all required fields.');
+                    }
+                });
+            });
         });
     </script>
 @endsection

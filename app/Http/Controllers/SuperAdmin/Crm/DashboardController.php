@@ -13,10 +13,11 @@ use Illuminate\Support\Facades\Schema;
 
 class DashboardController extends Controller
 {
-    public function index()
+    public function index(Request $request)
     {
         $today = Carbon::today();
 
+        // Account summary / approvals / activities — full data (no period filter)
         $totalLeads = Lead::count();
 
         $pendingFollowUps = Lead::query()
@@ -34,29 +35,55 @@ class DashboardController extends Controller
             ->whereNotNull('follow_up_date')
             ->whereDate('follow_up_date', '<', $today)
             ->count();
+
+        // TEAM PERFORMANCE only — Today / Last 7 days / Last Month (previous calendar month)
+        $teamPeriod = strtolower(trim((string) $request->query('period', $request->input('period', '7d'))));
+        if (!in_array($teamPeriod, ['today', '7d', 'month'], true)) {
+            $teamPeriod = '7d';
+        }
+        [$teamFrom, $teamTo] = match ($teamPeriod) {
+            'today' => [$today->copy()->startOfDay(), $today->copy()->endOfDay()],
+            'month' => [
+                $today->copy()->subMonthNoOverflow()->startOfMonth()->startOfDay(),
+                $today->copy()->subMonthNoOverflow()->endOfMonth()->endOfDay(),
+            ],
+            default => [$today->copy()->subDays(6)->startOfDay(), $today->copy()->endOfDay()],
+        };
+
         $team = CrmUser::query()
-            ->where('status', 'active')
+            ->where(function ($q) {
+                $q->whereNull('status')
+                    ->orWhereIn('status', ['active', 'Active', '1', 1]);
+            })
             ->orderBy('name')
             ->get(['id', 'name', 'role'])
-            ->map(function ($member) {
-                $leads = Lead::query()->forEmployee($member);
-                $leadIds = (clone $leads)->pluck('id');
+            ->map(function ($member) use ($teamFrom, $teamTo) {
+                $from = $teamFrom->toDateTimeString();
+                $to = $teamTo->toDateTimeString();
+
+                $leadsQuery = Lead::query()
+                    ->forEmployee($member)
+                    ->where('created_at', '>=', $from)
+                    ->where('created_at', '<=', $to);
+
+                $leadCount = (clone $leadsQuery)->count();
+                $calling = (clone $leadsQuery)->whereNotNull('follow_up_date')->count();
+
                 $deals = Quotation::query()
-                    ->where(function ($query) use ($member, $leadIds) {
+                    ->where(function ($query) use ($member) {
                         $query->whereIn('assigned_to', Lead::assigneeKeys($member));
-                        if ($leadIds->isNotEmpty()) {
-                            $query->orWhereIn('lead_id', $leadIds);
-                        }
                     })
+                    ->where('created_at', '>=', $from)
+                    ->where('created_at', '<=', $to)
                     ->count();
 
                 return (object) [
                     'name' => $member->name,
                     'role' => ucfirst(str_replace('_', ' ', $member->role ?? '')),
-                    'leads' => $leadIds->count(),
-                    'calling' => (clone $leads)->whereNotNull('follow_up_date')->count(),
+                    'leads' => $leadCount,
+                    'calling' => $calling,
                     'deals' => $deals,
-                    'conv' => $leadIds->isNotEmpty() ? round(($deals / $leadIds->count()) * 100) : 0,
+                    'conv' => $leadCount > 0 ? round(($deals / $leadCount) * 100) : 0,
                 ];
             });
         $discountApprovals = Quotation::where('discount_status', 'pending')->count();
@@ -87,6 +114,7 @@ class DashboardController extends Controller
             'meetingsScheduled',
             'overdueTasks',
             'team',
+            'teamPeriod',
             'discountApprovals',
             'quotationApprovals',
             'newLeadAssignments',
@@ -99,7 +127,14 @@ class DashboardController extends Controller
     {
         $today = Carbon::today();
         $leads = Lead::query()->get(['id', 'assigned_to', 'lead_source', 'lead_status', 'follow_up_date', 'company_name', 'name']);
-        $quotes = Quotation::query()->get([
+        // Reports = new business only (renewals stay in Renewals module)
+        $quotes = Quotation::query()
+            ->where(function ($q) {
+                $q->whereNull('deal_type')
+                    ->orWhere('deal_type', '')
+                    ->orWhere('deal_type', 'new');
+            })
+            ->get([
             'id', 'lead_id', 'assigned_to', 'company_name', 'total_amount', 'discount',
             'quotation_status', 'invoice_status', 'sent_at', 'created_at',
             'valid_date', 'follow_up_date', 'responded_at', 'deal_type',
@@ -201,7 +236,6 @@ class DashboardController extends Controller
         $biggestWon = $won->sortByDesc(fn ($quote) => (float) $quote->total_amount)->first();
         $overdue = $leads->filter(fn ($lead) => $lead->follow_up_date && Carbon::parse($lead->follow_up_date)->lt($today))->count();
         $unassigned = $leads->filter(fn ($lead) => trim((string) $lead->assigned_to) === '')->count();
-        $renewalsDue = $open->filter(fn ($quote) => ($quote->deal_type ?: 'new') === 'renewal')->count();
         $discounted = $quotes->filter(fn ($quote) => (float) $quote->discount > 0)->count();
 
         $thisMonth = $open->filter(function ($quote) use ($today) {
@@ -234,20 +268,15 @@ class DashboardController extends Controller
                 ['text' => 'Conversion (' . $winRate . '%)', 'href' => route('crm.reports.show', 'conversion')],
                 ['text' => 'Unassigned (' . $unassigned . ')', 'href' => route('crm.reports.show', 'unassigned')],
             ]],
-            ['icon' => 'briefcase', 'title' => 'Deal / Opportunity', 'desc' => 'Open quotations still in the pipeline.', 'tone' => 'orange', 'href' => route('crm.reports.show', 'deals'), 'links' => [
+            ['icon' => 'briefcase', 'title' => 'Deal / Opportunity', 'desc' => 'Open new-business quotations in the pipeline.', 'tone' => 'orange', 'href' => route('crm.reports.show', 'deals'), 'links' => [
                 ['text' => 'By stage (' . $open->count() . ')', 'href' => route('crm.reports.show', 'deals')],
                 ['text' => 'This month (' . $thisMonth->count() . ')', 'href' => route('crm.reports.show', 'deals-month')],
                 ['text' => 'This quarter (' . $thisQuarter->count() . ')', 'href' => route('crm.reports.show', 'deals-quarter')],
             ]],
-            ['icon' => 'file-text', 'title' => 'Quotations', 'desc' => 'Shared, approved and discounted quotations.', 'tone' => 'yellow', 'href' => route('crm.reports.show', 'quotations'), 'links' => [
+            ['icon' => 'file-text', 'title' => 'Quotations', 'desc' => 'New quotations — sent, approved and discounted.', 'tone' => 'yellow', 'href' => route('crm.reports.show', 'quotations'), 'links' => [
                 ['text' => 'Sent (' . $sent->count() . ')', 'href' => route('crm.reports.show', 'sent')],
                 ['text' => 'Approved (' . $won->count() . ')', 'href' => route('crm.reports.show', 'won')],
                 ['text' => 'Discounted (' . $discounted . ')', 'href' => route('crm.reports.show', 'discounted')],
-            ]],
-            ['icon' => 'refresh-cw', 'title' => 'Renewals', 'desc' => 'Open renewal quotations still to close.', 'tone' => 'blue', 'href' => route('crm.reports.show', 'renewals'), 'links' => [
-                ['text' => 'Renewal quotes (' . $renewalsDue . ')', 'href' => route('crm.reports.show', 'renewals')],
-                ['text' => 'Overdue follow-ups (' . $overdue . ')', 'href' => route('crm.reports.show', 'overdue')],
-                ['text' => 'Follow-ups', 'href' => route('crm.reports.show', 'scheduled')],
             ]],
             ['icon' => 'activity', 'title' => 'Activities', 'desc' => 'Follow-ups logged against leads.', 'tone' => 'purple', 'href' => route('crm.reports.show', 'activities'), 'links' => [
                 ['text' => 'Logged (' . (int) $followups->sum() . ')', 'href' => route('crm.reports.show', 'activities')],
@@ -278,118 +307,420 @@ class DashboardController extends Controller
             'categories' => $categories,
             'insights' => $insights,
             'forecast' => $forecast,
+            'scopeLabel' => 'New business only',
         ]);
     }
 
-    public function reportShow(string $report)
+    public function reportShow(Request $request, string $report)
     {
-        $page = $this->reportPage($report);
+        $page = $this->reportPage($report, $request);
         abort_unless($page, 404);
 
         return view('superadmin.crm.reports.show', $page);
     }
 
-    protected function reportPage(string $report): ?array
+    public function reportExport(Request $request, string $report)
     {
-        $today = Carbon::today();
-        $leads = Lead::query()->get(['id', 'name', 'company_name', 'email', 'lead_source', 'lead_status', 'assigned_to', 'follow_up_date']);
-        $quotes = Quotation::query()->get([
-            'id', 'quotation_no', 'lead_id', 'company_name', 'name', 'total_amount', 'discount',
-            'quotation_status', 'invoice_status', 'sent_at', 'created_at', 'valid_date',
-            'follow_up_date', 'deal_type',
+        $page = $this->reportPage($report, $request);
+        abort_unless($page, 404);
+
+        $filename = 'crm-' . $report . '-' . now()->format('Y-m-d') . '.csv';
+        $columns = $page['columns'];
+        $exportRows = $page['export_rows'] ?? collect();
+
+        return response()->streamDownload(function () use ($columns, $exportRows) {
+            $out = fopen('php://output', 'w');
+            fprintf($out, chr(0xEF) . chr(0xBB) . chr(0xBF));
+            fputcsv($out, $columns);
+            foreach ($exportRows as $row) {
+                fputcsv($out, $row);
+            }
+            fclose($out);
+        }, $filename, [
+            'Content-Type' => 'text/csv; charset=UTF-8',
         ]);
+    }
+
+    protected function reportPage(string $report, ?Request $request = null): ?array
+    {
+        $request = $request ?: request();
+        $today = Carbon::today();
+        $from = $request->filled('from') ? $request->input('from') : null;
+        $to = $request->filled('to') ? $request->input('to') : null;
+        $employee = trim((string) $request->input('employee', $request->input('assigned_to', '')));
+        $status = trim((string) $request->input('status', ''));
+        $source = trim((string) $request->input('source', ''));
+        $search = trim((string) $request->input('search', $request->input('name', '')));
+        $dateType = trim((string) $request->input('date_type', 'created'));
+        if (!in_array($dateType, ['created', 'follow_up', 'updated', 'valid'], true)) {
+            $dateType = 'created';
+        }
+
+        $leads = Lead::query()->get([
+            'id', 'name', 'company_name', 'email', 'mobile', 'lead_source', 'lead_status',
+            'assigned_to', 'follow_up_date', 'created_at', 'updated_at',
+        ]);
+
+        $quotes = Quotation::query()
+            ->where(function ($q) {
+                $q->whereNull('deal_type')
+                    ->orWhere('deal_type', '')
+                    ->orWhere('deal_type', 'new');
+            })
+            ->get([
+                'id', 'quotation_no', 'lead_id', 'company_name', 'name', 'total_amount', 'discount',
+                'quotation_status', 'invoice_status', 'sent_at', 'created_at', 'updated_at', 'valid_date',
+                'follow_up_date', 'deal_type', 'assigned_to',
+            ]);
+
+        $quoteDateCol = match ($dateType) {
+            'follow_up' => 'follow_up_date',
+            'updated' => 'updated_at',
+            'valid' => 'valid_date',
+            default => 'created_at',
+        };
+        $leadDateCol = match ($dateType) {
+            'follow_up' => 'follow_up_date',
+            'updated' => 'updated_at',
+            default => 'created_at',
+        };
+
+        $quotes = $quotes->filter(function ($quote) use ($from, $to, $employee, $status, $search, $quoteDateCol) {
+            if ($from || $to) {
+                $raw = $quote->{$quoteDateCol} ?? null;
+                if (!$raw) {
+                    return false;
+                }
+                $d = Carbon::parse($raw)->toDateString();
+                if ($from && $d < $from) {
+                    return false;
+                }
+                if ($to && $d > $to) {
+                    return false;
+                }
+            }
+            if ($employee !== '') {
+                if (strcasecmp(trim((string) $quote->assigned_to), $employee) !== 0) {
+                    return false;
+                }
+            }
+            if ($status !== '') {
+                $label = $this->quoteStatusLabel($quote);
+                if (strcasecmp($label, $status) !== 0) {
+                    return false;
+                }
+            }
+            if ($search !== '') {
+                $hay = strtolower(($quote->company_name ?? '') . ' ' . ($quote->name ?? '') . ' ' . ($quote->quotation_no ?? ''));
+                if (!str_contains($hay, strtolower($search))) {
+                    return false;
+                }
+            }
+
+            return true;
+        })->values();
+
+        $leads = $leads->filter(function ($lead) use ($from, $to, $employee, $status, $source, $search, $leadDateCol) {
+            if ($from || $to) {
+                $raw = $lead->{$leadDateCol} ?? null;
+                if (!$raw) {
+                    return false;
+                }
+                $d = Carbon::parse($raw)->toDateString();
+                if ($from && $d < $from) {
+                    return false;
+                }
+                if ($to && $d > $to) {
+                    return false;
+                }
+            }
+            if ($employee !== '' && strcasecmp(trim((string) $lead->assigned_to), $employee) !== 0) {
+                return false;
+            }
+            if ($status !== '' && strcasecmp(trim((string) ($lead->lead_status ?: 'New')), $status) !== 0) {
+                return false;
+            }
+            if ($source !== '' && strcasecmp(trim((string) ($lead->lead_source ?: '')), $source) !== 0) {
+                return false;
+            }
+            if ($search !== '') {
+                $hay = strtolower(($lead->company_name ?? '') . ' ' . ($lead->name ?? '') . ' ' . ($lead->email ?? '') . ' ' . ($lead->mobile ?? ''));
+                if (!str_contains($hay, strtolower($search))) {
+                    return false;
+                }
+            }
+
+            return true;
+        })->values();
+
         $wonIds = $quotes->filter(fn ($quote) => $this->quoteWon($quote))->pluck('lead_id')->filter();
 
         $quoteRows = function ($items) {
             return $items->sortByDesc('id')->values()->map(function ($quote) {
-                $status = $this->quoteWon($quote) ? 'Won' : (strtolower(trim((string) $quote->quotation_status)) === 'rejected' ? 'Lost' : ($quote->sent_at ? 'Sent' : 'Open'));
+                $status = $this->quoteStatusLabel($quote);
 
                 return [
-                    ['text' => $quote->quotation_no ?: ('#' . $quote->id), 'href' => route('crm.quotations.show', $quote->id)],
-                    ['text' => $quote->company_name ?: ($quote->name ?: '—')],
-                    ['text' => $status],
-                    ['text' => $this->money($quote->total_amount)],
-                    ['text' => optional($quote->created_at)->format('d M Y') ?: '—'],
+                    'cells' => [
+                        ['text' => $quote->quotation_no ?: ('#' . $quote->id), 'href' => route('crm.quotations.show', $quote->id)],
+                        ['text' => $quote->company_name ?: ($quote->name ?: '—')],
+                        ['text' => $quote->assigned_to ?: 'Unassigned'],
+                        ['text' => $status],
+                        ['text' => $this->money($quote->total_amount)],
+                        ['text' => (float) $quote->discount > 0 ? $this->money($quote->discount) : '—'],
+                        ['text' => optional($quote->created_at)->format('d M Y') ?: '—'],
+                        ['text' => $quote->valid_date ? Carbon::parse($quote->valid_date)->format('d M Y') : '—'],
+                    ],
+                    'export' => [
+                        $quote->quotation_no ?: ('#' . $quote->id),
+                        $quote->company_name ?: ($quote->name ?: ''),
+                        $quote->assigned_to ?: 'Unassigned',
+                        $status,
+                        (string) ((float) $quote->total_amount),
+                        (string) ((float) $quote->discount),
+                        optional($quote->created_at)->format('Y-m-d') ?: '',
+                        $quote->valid_date ? Carbon::parse($quote->valid_date)->format('Y-m-d') : '',
+                    ],
                 ];
             });
         };
+
         $leadRows = function ($items) {
             return $items->sortByDesc('id')->values()->map(function ($lead) {
                 return [
-                    ['text' => $lead->company_name ?: ($lead->name ?: 'Lead'), 'href' => route('crm.leads.show', $lead->id)],
-                    ['text' => $lead->lead_source ?: '—'],
-                    ['text' => $lead->lead_status ?: 'New'],
-                    ['text' => $lead->assigned_to ?: 'Unassigned'],
-                    ['text' => $lead->follow_up_date ? Carbon::parse($lead->follow_up_date)->format('d M Y') : '—'],
+                    'cells' => [
+                        ['text' => $lead->company_name ?: ($lead->name ?: 'Lead'), 'href' => route('crm.leads.show', $lead->id)],
+                        ['text' => $lead->email ?: '—'],
+                        ['text' => $lead->mobile ?: '—'],
+                        ['text' => $lead->lead_source ?: '—'],
+                        ['text' => $lead->lead_status ?: 'New'],
+                        ['text' => $lead->assigned_to ?: 'Unassigned'],
+                        ['text' => $lead->follow_up_date ? Carbon::parse($lead->follow_up_date)->format('d M Y') : '—'],
+                        ['text' => optional($lead->created_at)->format('d M Y') ?: '—'],
+                    ],
+                    'export' => [
+                        $lead->company_name ?: ($lead->name ?: 'Lead'),
+                        $lead->email ?: '',
+                        $lead->mobile ?: '',
+                        $lead->lead_source ?: '',
+                        $lead->lead_status ?: 'New',
+                        $lead->assigned_to ?: 'Unassigned',
+                        $lead->follow_up_date ? Carbon::parse($lead->follow_up_date)->format('Y-m-d') : '',
+                        optional($lead->created_at)->format('Y-m-d') ?: '',
+                    ],
                 ];
             });
         };
 
         $open = $quotes->reject(fn ($quote) => $this->quoteWon($quote) || strtolower(trim((string) $quote->quotation_status)) === 'rejected');
-        $quoteColumns = ['Quotation', 'Customer', 'Status', 'Amount', 'Created'];
-        $leadColumns = ['Customer', 'Source', 'Status', 'Assigned', 'Follow-up'];
+        $quoteColumns = ['Quotation', 'Customer', 'Assigned', 'Status', 'Amount', 'Discount', 'Created', 'Valid Until'];
+        $leadColumns = ['Customer', 'Email', 'Mobile', 'Source', 'Status', 'Assigned', 'Follow-up', 'Created'];
+
+        $wrap = function (string $title, array $columns, $mapped, array $kpis = []) use ($request, $dateType, $from, $to, $employee, $status, $source, $search, $report) {
+            $mapped = collect($mapped);
+            $rows = $mapped->map(fn ($row) => $row['cells'])->values();
+            $exportRows = $mapped->map(fn ($row) => $row['export'])->values();
+
+            return [
+                'key' => $report,
+                'title' => $title,
+                'subtitle' => 'New business only · Detailed report',
+                'columns' => $columns,
+                'rows' => $rows,
+                'export_rows' => $exportRows,
+                'kpis' => $kpis,
+                'filters' => [
+                    'date_type' => $dateType,
+                    'from' => $from,
+                    'to' => $to,
+                    'employee' => $employee !== '' ? $employee : null,
+                    'status' => $status !== '' ? $status : null,
+                    'source' => $source !== '' ? $source : null,
+                    'search' => $search !== '' ? $search : null,
+                ],
+                'filter_options' => [
+                    'employees' => CrmUser::query()->orderBy('name')->pluck('name')->filter()->values()->all(),
+                    'quote_statuses' => ['Open', 'Sent', 'Won', 'Lost'],
+                    'lead_statuses' => Lead::query()->whereNotNull('lead_status')->distinct()->orderBy('lead_status')->pluck('lead_status')->filter()->values()->all()
+                        ?: ['New', 'Contacted', 'Qualified', 'Negotiation', 'Quote Send', 'Won', 'Lost', 'Nurturing'],
+                    'sources' => Lead::query()->whereNotNull('lead_source')->distinct()->orderBy('lead_source')->pluck('lead_source')->filter()->values()->all(),
+                    'date_types' => [
+                        ['key' => 'created', 'label' => 'Created Date'],
+                        ['key' => 'follow_up', 'label' => 'Follow Up Date'],
+                        ['key' => 'updated', 'label' => 'Updated Date'],
+                        ['key' => 'valid', 'label' => 'Valid Date'],
+                    ],
+                ],
+                'export_url' => route('crm.reports.export', array_filter([
+                    'report' => $report,
+                    'date_type' => $dateType,
+                    'from' => $from,
+                    'to' => $to,
+                    'employee' => $employee ?: null,
+                    'status' => $status ?: null,
+                    'source' => $source ?: null,
+                    'search' => $search ?: null,
+                ])),
+                'query' => $request->query(),
+            ];
+        };
+
+        $quoteKpis = function ($items) {
+            $items = collect($items);
+            $won = $items->filter(fn ($q) => $this->quoteWon($q));
+            $lost = $items->filter(fn ($q) => strtolower(trim((string) $q->quotation_status)) === 'rejected');
+            $open = $items->reject(fn ($q) => $this->quoteWon($q) || strtolower(trim((string) $q->quotation_status)) === 'rejected');
+
+            return [
+                ['label' => 'Records', 'value' => (string) $items->count(), 'tone' => 'blue'],
+                ['label' => 'Total Value', 'value' => $this->money($items->sum('total_amount')), 'tone' => 'teal'],
+                ['label' => 'Won', 'value' => (string) $won->count(), 'tone' => 'green'],
+                ['label' => 'Pipeline', 'value' => $this->money($open->sum('total_amount')), 'tone' => 'purple'],
+                ['label' => 'Lost', 'value' => (string) $lost->count(), 'tone' => 'orange'],
+            ];
+        };
+
+        $leadKpis = function ($items) {
+            $items = collect($items);
+
+            return [
+                ['label' => 'Leads', 'value' => (string) $items->count(), 'tone' => 'blue'],
+                ['label' => 'Assigned', 'value' => (string) $items->filter(fn ($l) => trim((string) $l->assigned_to) !== '')->count(), 'tone' => 'teal'],
+                ['label' => 'Unassigned', 'value' => (string) $items->filter(fn ($l) => trim((string) $l->assigned_to) === '')->count(), 'tone' => 'orange'],
+                ['label' => 'With Follow-up', 'value' => (string) $items->whereNotNull('follow_up_date')->count(), 'tone' => 'purple'],
+            ];
+        };
 
         return match ($report) {
-            'sales', 'quotations' => ['title' => $report === 'sales' ? 'Sales Performance' : 'Quotations', 'columns' => $quoteColumns, 'rows' => $quoteRows($quotes)],
-            'pipeline', 'deals' => ['title' => 'Open Pipeline', 'columns' => $quoteColumns, 'rows' => $quoteRows($open)],
-            'won' => ['title' => 'Won Deals', 'columns' => $quoteColumns, 'rows' => $quoteRows($quotes->filter(fn ($quote) => $this->quoteWon($quote)))],
-            'lost' => ['title' => 'Lost Deals', 'columns' => $quoteColumns, 'rows' => $quoteRows($quotes->filter(fn ($quote) => strtolower(trim((string) $quote->quotation_status)) === 'rejected'))],
-            'sent' => ['title' => 'Sent Quotations', 'columns' => $quoteColumns, 'rows' => $quoteRows($quotes->filter(fn ($quote) => $quote->sent_at && !$this->quoteWon($quote)))],
-            'discounted' => ['title' => 'Discounted Quotations', 'columns' => $quoteColumns, 'rows' => $quoteRows($quotes->filter(fn ($quote) => (float) $quote->discount > 0))],
-            'renewals' => ['title' => 'Renewal Quotations', 'columns' => $quoteColumns, 'rows' => $quoteRows($quotes->filter(fn ($quote) => ($quote->deal_type ?: 'new') === 'renewal'))],
-            'deals-month' => ['title' => 'Closing This Month', 'columns' => $quoteColumns, 'rows' => $quoteRows($open->filter(function ($quote) use ($today) {
+            'sales', 'quotations' => $wrap(
+                $report === 'sales' ? 'Sales Performance' : 'Quotations',
+                $quoteColumns,
+                $quoteRows($quotes),
+                $quoteKpis($quotes)
+            ),
+            'pipeline', 'deals' => $wrap('Open Pipeline', $quoteColumns, $quoteRows($open), $quoteKpis($open)),
+            'won' => $wrap('Won Deals', $quoteColumns, $quoteRows($quotes->filter(fn ($q) => $this->quoteWon($q))), $quoteKpis($quotes->filter(fn ($q) => $this->quoteWon($q)))),
+            'lost' => $wrap('Lost Deals', $quoteColumns, $quoteRows($quotes->filter(fn ($q) => strtolower(trim((string) $q->quotation_status)) === 'rejected')), $quoteKpis($quotes->filter(fn ($q) => strtolower(trim((string) $q->quotation_status)) === 'rejected'))),
+            'sent' => $wrap('Sent Quotations', $quoteColumns, $quoteRows($quotes->filter(fn ($q) => $q->sent_at && !$this->quoteWon($q))), $quoteKpis($quotes->filter(fn ($q) => $q->sent_at && !$this->quoteWon($q)))),
+            'discounted' => $wrap('Discounted Quotations', $quoteColumns, $quoteRows($quotes->filter(fn ($q) => (float) $q->discount > 0)), $quoteKpis($quotes->filter(fn ($q) => (float) $q->discount > 0))),
+            'deals-month' => $wrap('Closing This Month', $quoteColumns, $quoteRows($open->filter(function ($quote) use ($today) {
                 $date = $quote->follow_up_date ?: $quote->valid_date;
 
                 return $date && Carbon::parse($date)->isSameMonth($today);
-            }))],
-            'deals-quarter' => ['title' => 'Closing This Quarter', 'columns' => $quoteColumns, 'rows' => $quoteRows($open->filter(function ($quote) use ($today) {
+            })), $quoteKpis($open->filter(function ($quote) use ($today) {
+                $date = $quote->follow_up_date ?: $quote->valid_date;
+
+                return $date && Carbon::parse($date)->isSameMonth($today);
+            }))),
+            'deals-quarter' => $wrap('Closing This Quarter', $quoteColumns, $quoteRows($open->filter(function ($quote) use ($today) {
                 $date = $quote->follow_up_date ?: $quote->valid_date;
 
                 return $date && Carbon::parse($date)->isSameQuarter($today);
-            }))],
-            'leads' => ['title' => 'Lead Performance', 'columns' => $leadColumns, 'rows' => $leadRows($leads)],
-            'sources' => ['title' => 'Lead Sources', 'columns' => ['Source', 'Leads', 'Share'], 'rows' => $leads->groupBy(fn ($lead) => trim((string) $lead->lead_source) ?: 'Unknown')->map(function ($group, $source) use ($leads) {
+            })), $quoteKpis($open->filter(function ($quote) use ($today) {
+                $date = $quote->follow_up_date ?: $quote->valid_date;
+
+                return $date && Carbon::parse($date)->isSameQuarter($today);
+            }))),
+            'leads' => $wrap('Lead Performance', $leadColumns, $leadRows($leads), $leadKpis($leads)),
+            'sources' => $wrap('Lead Sources', ['Source', 'Leads', 'Share'], $leads->groupBy(fn ($lead) => trim((string) $lead->lead_source) ?: 'Unknown')->map(function ($group, $src) use ($leads) {
                 $share = $leads->count() > 0 ? round(($group->count() / $leads->count()) * 100) . '%' : '0%';
 
                 return [
-                    ['text' => $source],
-                    ['text' => (string) $group->count()],
-                    ['text' => $share],
+                    'cells' => [
+                        ['text' => $src],
+                        ['text' => (string) $group->count()],
+                        ['text' => $share],
+                    ],
+                    'export' => [$src, (string) $group->count(), $share],
                 ];
-            })->sortByDesc(fn ($row) => (int) $row[1]['text'])->values()],
-            'conversion' => ['title' => 'Converted Leads', 'columns' => $leadColumns, 'rows' => $leadRows($leads->filter(fn ($lead) => $wonIds->contains($lead->id)))],
-            'unassigned' => ['title' => 'Unassigned Leads', 'columns' => $leadColumns, 'rows' => $leadRows($leads->filter(fn ($lead) => trim((string) $lead->assigned_to) === ''))],
-            'scheduled' => ['title' => 'Scheduled Follow-ups', 'columns' => $leadColumns, 'rows' => $leadRows($leads->filter(fn ($lead) => $lead->follow_up_date))],
-            'overdue' => ['title' => 'Overdue Follow-ups', 'columns' => $leadColumns, 'rows' => $leadRows($leads->filter(fn ($lead) => $lead->follow_up_date && Carbon::parse($lead->follow_up_date)->lt($today)))],
-            'activities' => $this->activityReport($leads),
+            })->sortByDesc(fn ($row) => (int) $row['export'][1])->values(), [
+                ['label' => 'Sources', 'value' => (string) $leads->groupBy(fn ($l) => trim((string) $l->lead_source) ?: 'Unknown')->count(), 'tone' => 'blue'],
+                ['label' => 'Total Leads', 'value' => (string) $leads->count(), 'tone' => 'teal'],
+            ]),
+            'conversion' => $wrap('Converted Leads', $leadColumns, $leadRows($leads->filter(fn ($lead) => $wonIds->contains($lead->id))), $leadKpis($leads->filter(fn ($lead) => $wonIds->contains($lead->id)))),
+            'unassigned' => $wrap('Unassigned Leads', $leadColumns, $leadRows($leads->filter(fn ($lead) => trim((string) $lead->assigned_to) === '')), $leadKpis($leads->filter(fn ($lead) => trim((string) $lead->assigned_to) === ''))),
+            'scheduled' => $wrap('Scheduled Follow-ups', $leadColumns, $leadRows($leads->filter(fn ($lead) => $lead->follow_up_date)), $leadKpis($leads->filter(fn ($lead) => $lead->follow_up_date))),
+            'overdue' => $wrap('Overdue Follow-ups', $leadColumns, $leadRows($leads->filter(fn ($lead) => $lead->follow_up_date && Carbon::parse($lead->follow_up_date)->lt($today))), $leadKpis($leads->filter(fn ($lead) => $lead->follow_up_date && Carbon::parse($lead->follow_up_date)->lt($today)))),
+            'activities' => $this->activityReport($leads, $wrap, $from, $to, $employee, $search),
             default => null,
         };
     }
 
-    protected function activityReport($leads): array
+    protected function activityReport($leads, $wrap = null, $from = null, $to = null, $employee = '', $search = ''): array
     {
-        $columns = ['Customer', 'Status', 'Note', 'Added'];
+        $columns = ['Customer', 'Assigned', 'Status', 'Note', 'Added'];
+        $emptyMapped = collect();
+        $build = $wrap ?: function ($title, $columns, $mapped, $kpis = []) {
+            $mapped = collect($mapped);
+
+            return [
+                'title' => $title,
+                'columns' => $columns,
+                'rows' => $mapped->map(fn ($r) => $r['cells'])->values(),
+                'export_rows' => $mapped->map(fn ($r) => $r['export'])->values(),
+                'kpis' => $kpis,
+            ];
+        };
+
         if (!Schema::connection('pgsql_crm')->hasTable('lead_followups')) {
-            return ['title' => 'Activities', 'columns' => $columns, 'rows' => collect()];
+            return $build('Activities', $columns, $emptyMapped, [
+                ['label' => 'Activities', 'value' => '0', 'tone' => 'blue'],
+            ]);
         }
 
         $byLead = $leads->keyBy('id');
-        $rows = DB::connection('pgsql_crm')->table('lead_followups')
-            ->orderByDesc('id')
-            ->limit(200)
-            ->get()
-            ->map(function ($row) use ($byLead) {
-                $lead = $byLead->get($row->lead_id);
+        $query = DB::connection('pgsql_crm')->table('lead_followups')->orderByDesc('id')->limit(500);
+        if ($from) {
+            $query->whereDate('created_at', '>=', $from);
+        }
+        if ($to) {
+            $query->whereDate('created_at', '<=', $to);
+        }
 
-                return [
-                    ['text' => $lead ? ($lead->company_name ?: $lead->name ?: 'Lead') : ('Lead #' . $row->lead_id), 'href' => $lead ? route('crm.followups.show', $lead->id) : null],
+        $mapped = $query->get()->map(function ($row) use ($byLead, $employee, $search) {
+            $lead = $byLead->get($row->lead_id);
+            $assigned = $lead ? (string) ($lead->assigned_to ?: '') : '';
+            if ($employee !== '' && strcasecmp($assigned, $employee) !== 0) {
+                return null;
+            }
+            $customer = $lead ? ($lead->company_name ?: $lead->name ?: 'Lead') : ('Lead #' . $row->lead_id);
+            if ($search !== '' && !str_contains(strtolower($customer . ' ' . ($row->note ?? '')), strtolower($search))) {
+                return null;
+            }
+
+            return [
+                'cells' => [
+                    ['text' => $customer, 'href' => $lead ? route('crm.followups.show', $lead->id) : null],
+                    ['text' => $assigned !== '' ? $assigned : 'Unassigned'],
                     ['text' => $row->lead_status ?: '—'],
                     ['text' => $row->note ?: '—'],
                     ['text' => $row->created_at ? Carbon::parse($row->created_at)->format('d M Y') : '—'],
-                ];
-            });
+                ],
+                'export' => [
+                    $customer,
+                    $assigned !== '' ? $assigned : 'Unassigned',
+                    $row->lead_status ?: '',
+                    $row->note ?: '',
+                    $row->created_at ? Carbon::parse($row->created_at)->format('Y-m-d') : '',
+                ],
+            ];
+        })->filter()->values();
 
-        return ['title' => 'Activities', 'columns' => $columns, 'rows' => $rows];
+        return $build('Activities', $columns, $mapped, [
+            ['label' => 'Activities', 'value' => (string) $mapped->count(), 'tone' => 'blue'],
+            ['label' => 'Leads touched', 'value' => (string) $mapped->pluck('export.0')->unique()->count(), 'tone' => 'teal'],
+        ]);
+    }
+
+    protected function quoteStatusLabel($quote): string
+    {
+        if ($this->quoteWon($quote)) {
+            return 'Won';
+        }
+        if (strtolower(trim((string) $quote->quotation_status)) === 'rejected') {
+            return 'Lost';
+        }
+
+        return $quote->sent_at ? 'Sent' : 'Open';
     }
 
     protected function quoteWon($quote): bool

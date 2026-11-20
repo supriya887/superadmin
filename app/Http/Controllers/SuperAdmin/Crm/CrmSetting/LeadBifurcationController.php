@@ -72,7 +72,7 @@ class LeadBifurcationController extends Controller
 
         $request->validate([
             'name' => 'required|string|max:255',
-            'description' => 'nullable|string',
+            'description' => 'required|string',
         ]);
 
         $bifurcation = new CrmLeadBifurcation();
@@ -99,7 +99,7 @@ class LeadBifurcationController extends Controller
 
         $request->validate([
             'name' => 'required|string|max:255',
-            'description' => 'nullable|string',
+            'description' => 'required|string',
         ]);
 
         $bifurcation = CrmLeadBifurcation::find($id);

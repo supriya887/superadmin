@@ -18,6 +18,9 @@ class ChatController extends Controller
     {
         $this->ensureTables();
         $chatId = (int) $request->query('chat');
+        if ($chatId > 0 && $this->canSee($chatId)) {
+            $this->markRead($chatId);
+        }
 
         return view('superadmin.crm.chat.index', [
             'chats' => $this->chatList(),
@@ -39,11 +42,10 @@ class ChatController extends Controller
 
     public function message(Request $request, int $id)
     {
-        $request->validate(['message' => 'required|string|max:5000']);
         if (!$this->canSee($id)) {
             abort(404);
         }
-        $this->addMessage($id, trim($request->input('message')));
+        $this->saveChatMessage($request, $id);
 
         return redirect()->route('crm.chat', ['chat' => $id]);
     }
@@ -58,9 +60,26 @@ class ChatController extends Controller
             ? collect()
             : Lead::query()->whereIn('id', $leadIds)->get(['id', 'name', 'company_name'])->keyBy('id');
         $previews = $this->latestMessages($chats->pluck('id'));
+        $reads = $this->db()->table('crm_chat_reads')
+            ->where('reader_type', $actor['type'])
+            ->where('reader_id', $actor['id'])
+            ->whereIn('chat_id', $chats->pluck('id'))
+            ->get()
+            ->keyBy('chat_id');
 
-        return $chats->map(function ($chat) use ($actor, $leads, $previews) {
+        return $chats->map(function ($chat) use ($actor, $leads, $previews, $reads) {
             $preview = $previews->get($chat->id);
+            $previewText = $preview ? trim((string) $preview->message) : '';
+            if ($preview && $previewText === '' && !empty($preview->attachment_name)) {
+                $previewText = (string) $preview->attachment_name;
+            }
+            $mine = $preview
+                && $preview->sender_type === $actor['type']
+                && (int) $preview->sender_id === (int) $actor['id'];
+            $read = $reads->get($chat->id);
+            $unread = $preview && !$mine && (
+                !$read || Carbon::parse($read->read_at)->lt(Carbon::parse($preview->created_at))
+            );
 
             $title = $this->title($chat, $actor, $leads);
 
@@ -71,8 +90,9 @@ class ChatController extends Controller
                 'employee_id' => $this->otherEmployeeId($chat, $actor),
                 'initials' => $this->initials($title),
                 'color' => $this->avatarColor($title),
-                'preview' => $preview ? Str::limit($preview->message, 80) : 'No messages yet',
+                'preview' => $previewText !== '' ? Str::limit($previewText, 80) : 'No messages yet',
                 'time' => $preview ? $this->whenLabel($preview->created_at) : '',
+                'unread' => (bool) $unread,
             ];
         })->all();
     }
@@ -105,6 +125,9 @@ class ChatController extends Controller
                     'sender_id' => (int) $row->sender_id,
                     'name' => $row->sender_name,
                     'message' => $row->message,
+                    'attachment_url' => $row->attachment_path ? asset('storage/' . $row->attachment_path) : null,
+                    'attachment_name' => $row->attachment_name,
+                    'attachment_image' => $row->attachment_path && preg_match('/\.(jpe?g|png|gif|webp)$/i', (string) $row->attachment_path),
                     'time' => $at->format('d M, h:i A'),
                     'day' => $at->isToday() ? 'Today' : ($at->isYesterday() ? 'Yesterday' : $at->format('d M Y')),
                     'clock' => $at->format('h:i A'),
@@ -162,7 +185,7 @@ class ChatController extends Controller
         return $this->visibleQuery($this->actor())->where('crm_chats.id', $id)->exists();
     }
 
-    public function addMessage(int $id, string $message): void
+    public function addMessage(int $id, string $message, ?array $file = null): void
     {
         $actor = $this->actor();
         $now = now();
@@ -172,10 +195,67 @@ class ChatController extends Controller
             'sender_id' => $actor['id'],
             'sender_name' => $actor['name'],
             'message' => $message,
+            'attachment_path' => $file['path'] ?? null,
+            'attachment_name' => $file['name'] ?? null,
             'created_at' => $now,
             'updated_at' => $now,
         ]);
         $this->db()->table('crm_chats')->where('id', $id)->update(['updated_at' => $now]);
+    }
+
+    public function saveChatMessage(Request $request, int $id): void
+    {
+        $this->ensureTables();
+        $request->validate([
+            'message' => 'nullable|string|max:5000|required_without:attachment',
+            'attachment' => 'nullable|file|max:1024',
+        ]);
+
+        $file = null;
+        $upload = $request->file('attachment');
+        if ($upload && $upload->isValid()) {
+            $safe = 'chat_' . time() . '_' . uniqid() . '.' . strtolower($upload->getClientOriginalExtension() ?: 'bin');
+            $path = $upload->storeAs('crm/chat', $safe, 'public');
+            $destDir = public_path('storage/crm/chat');
+            if (!is_dir($destDir)) {
+                @mkdir($destDir, 0777, true);
+            }
+            if ($upload->getRealPath() && !is_file($destDir . '/' . $safe)) {
+                @copy($upload->getRealPath(), $destDir . '/' . $safe);
+            }
+            $file = [
+                'path' => $path,
+                'name' => $upload->getClientOriginalName(),
+            ];
+        }
+
+        $this->addMessage($id, trim((string) $request->input('message', '')), $file);
+    }
+
+    public function markRead(int $id): void
+    {
+        $this->ensureTables();
+        $actor = $this->actor();
+        $now = now();
+        $existing = $this->db()->table('crm_chat_reads')
+            ->where('chat_id', $id)
+            ->where('reader_type', $actor['type'])
+            ->where('reader_id', $actor['id']);
+
+        if ($existing->exists()) {
+            $existing->update(['read_at' => $now, 'updated_at' => $now]);
+
+            return;
+        }
+
+        $this->db()->table('crm_chat_reads')->insert([
+            'chat_id' => $id,
+            'reader_type' => $actor['type'],
+            'reader_id' => $actor['id'],
+            'read_at' => $now,
+            'created_at' => $now,
+            'updated_at' => $now,
+        ]);
     }
 
     protected function otherEmployeeId(object $chat, array $actor): ?int
@@ -380,7 +460,29 @@ class ChatController extends Controller
                 $table->unsignedBigInteger('sender_id')->default(0);
                 $table->string('sender_name');
                 $table->text('message');
+                $table->string('attachment_path')->nullable();
+                $table->string('attachment_name')->nullable();
                 $table->timestamps();
+            });
+        }
+
+        $schema = Schema::connection('pgsql_crm');
+        if ($schema->hasTable('crm_chat_messages') && !$schema->hasColumn('crm_chat_messages', 'attachment_path')) {
+            $schema->table('crm_chat_messages', function ($table) {
+                $table->string('attachment_path')->nullable();
+                $table->string('attachment_name')->nullable();
+            });
+        }
+
+        if (!$schema->hasTable('crm_chat_reads')) {
+            $schema->create('crm_chat_reads', function ($table) {
+                $table->id();
+                $table->unsignedBigInteger('chat_id')->index();
+                $table->string('reader_type', 20);
+                $table->unsignedBigInteger('reader_id')->default(0);
+                $table->timestamp('read_at')->nullable();
+                $table->timestamps();
+                $table->unique(['chat_id', 'reader_type', 'reader_id'], 'crm_chat_reads_unique');
             });
         }
     }

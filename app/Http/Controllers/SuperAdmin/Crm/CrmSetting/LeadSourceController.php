@@ -22,8 +22,11 @@ class LeadSourceController extends Controller
     {
         $data = $request->validate([
             'name' => 'required|string|max:255',
-            'logo' => 'nullable|image|max:2048',
-            'status' => 'nullable|string',
+            'logo' => 'required|image|max:2048',
+            'status' => 'required|string|in:active,inactive',
+        ], [
+            'logo.required' => 'Logo is required.',
+            'status.required' => 'Status is required.',
         ]);
 
         if ($request->hasFile('logo')) {
@@ -47,7 +50,9 @@ class LeadSourceController extends Controller
         $data = $request->validate([
             'name' => 'required|string|max:255',
             'logo' => 'nullable|image|max:2048',
-            'status' => 'nullable|string',
+            'status' => 'required|string|in:active,inactive',
+        ], [
+            'status.required' => 'Status is required.',
         ]);
 
         if ($request->hasFile('logo')) {

@@ -9,14 +9,15 @@
         : 'bg-warning text-dark';
     $statusLabel = $converted
         ? ($statusOk ? 'Active' : ucfirst($status ?: 'Pending'))
-        : 'Not converted';
+        : 'Pending';
     $lead = optional($quotation)->lead;
     $mobile = $lead->mobile ?? null;
     $gstin = optional($quotation)->gstin;
     $hasPoData = !empty($order->po_mode ?? null) || !empty($order->po_number ?? null) || !empty($order->po_document_url ?? null);
     $modeLabel = strtolower((string) ($order->po_mode ?? ''));
     $poDone = $hasPoData;
-    $placedDone = $statusOk;
+    // Flow: 1) Generate/Upload PO → 2) Activate (Placed)
+    $placedDone = $converted && $statusOk;
     $poSteps = [
         ['label' => 'PO', 'done' => $poDone],
         ['label' => 'Placed', 'done' => $placedDone],
@@ -28,6 +29,8 @@
         optional($quotation)->pincode,
         optional($quotation)->country,
     ])->filter()->implode(', ');
+    $totals = is_array($totals ?? null) ? $totals : [];
+    $grandTotal = (float) ($totals['grand_total'] ?? $order->total_amount ?? 0);
 @endphp
 
 @push('styles')
@@ -66,6 +69,11 @@
             <div class="alert alert-success">{{ session('success') }}</div>
         </div>
     @endif
+    @if (session('error'))
+        <div class="col-12">
+            <div class="alert alert-danger">{{ session('error') }}</div>
+        </div>
+    @endif
     @if ($errors->any())
         <div class="col-12">
             <div class="alert alert-danger">{{ $errors->first() }}</div>
@@ -93,28 +101,36 @@
                         </div>
                     </div>
                     <div class="d-flex flex-wrap gap-2">
-                        @if(!$converted && $quotation)
-                            <form method="POST" action="{{ route('crm.deals.convert', $quotation) }}" class="d-flex align-items-center gap-2"
-                                  onsubmit="return confirm('Convert this deal to a CRM order?');">
-                                @csrf
-                                <label class="small text-muted mb-0" for="start_date">Start Date</label>
-                                <input type="date" name="start_date" id="start_date" class="form-control form-control-sm" value="{{ \Illuminate\Support\Carbon::parse(($quotation->plans[0]['billing_start_date'] ?? null) ?: now())->format('Y-m-d') }}" required style="width:150px;">
-                                <label class="small text-muted mb-0" for="billing_cycle">Billing Cycle</label>
-                                <select name="billing_cycle" id="billing_cycle" class="form-select form-select-sm" style="width:140px;">
-                                    @foreach (['Monthly', 'Quarterly', 'Half Yearly', 'Yearly', '3 Yearly'] as $cycle)
-                                        <option value="{{ $cycle }}" {{ ($order->period ?: 'Yearly') === $cycle ? 'selected' : '' }}>{{ $cycle }}</option>
-                                    @endforeach
-                                </select>
-                                <button type="submit" class="btn btn-sm btn-success">
-                                    <i class="ti ti-transform me-1"></i> Convert to order
+                        @if(!$placedDone && $quotation)
+                            @if(!$hasPoData)
+                                <button type="button" class="btn btn-sm btn-success" disabled title="Generate or upload PO first">
+                                    <i class="ti ti-check me-1"></i> Activate
                                 </button>
-                            </form>
+                                <span class="align-self-center small text-muted">Step 1: Generate / upload PO below</span>
+                            @else
+                                <form method="POST" action="{{ route('crm.deals.convert', $quotation) }}" class="d-flex align-items-center gap-2"
+                                      onsubmit="return confirm('Activate this deal as a CRM order?');">
+                                    @csrf
+                                    <label class="small text-muted mb-0" for="start_date">Start Date</label>
+                                    <input type="date" name="start_date" id="start_date" class="form-control form-control-sm" value="{{ \Illuminate\Support\Carbon::parse(($quotation->plans[0]['billing_start_date'] ?? null) ?: now())->format('Y-m-d') }}" required style="width:150px;">
+                                    <label class="small text-muted mb-0" for="billing_cycle">Billing Cycle</label>
+                                    <select name="billing_cycle" id="billing_cycle" class="form-select form-select-sm" style="width:140px;">
+                                        @foreach (['Monthly', 'Quarterly', 'Half Yearly', 'Yearly', '3 Yearly'] as $cycle)
+                                            <option value="{{ $cycle }}" {{ ($order->period ?: 'Yearly') === $cycle ? 'selected' : '' }}>{{ $cycle }}</option>
+                                        @endforeach
+                                    </select>
+                                    <button type="submit" class="btn btn-sm btn-success">
+                                        <i class="ti ti-check me-1"></i> Activate
+                                    </button>
+                                </form>
+                            @endif
                         @endif
                         @if($quotation)
-                            <a href="{{ route('crm.quotations.show', $quotation) }}" class="btn btn-sm btn-outline-primary">
+                            {{-- Public links (no login required) --}}
+                            <a href="{{ route('crm.quotations.serve', $quotation) }}" target="_blank" rel="noopener" class="btn btn-sm btn-outline-primary">
                                 <i class="ti ti-file-text me-1"></i> View Quotation
                             </a>
-                            <a href="{{ route('crm.quotations.invoice', $quotation) }}" target="_blank" class="btn btn-sm btn-primary">
+                            <a href="{{ route('crm.quotations.invoice', $quotation) }}" target="_blank" rel="noopener" class="btn btn-sm btn-primary">
                                 <i class="ti ti-file-invoice me-1"></i> View Invoice
                             </a>
                         @endif
@@ -162,7 +178,7 @@
                     </div>
                     <div class="col-6 col-md-4 col-xl-2">
                         <div class="od-label">Amount</div>
-                        <div class="od-value">₹{{ number_format((float) ($order->total_amount ?? 0), 2) }}</div>
+                        <div class="od-value">₹{{ number_format($grandTotal, 2) }}</div>
                     </div>
                     <div class="col-6 col-md-4 col-xl-2">
                         <div class="od-label">Employee</div>
@@ -238,9 +254,40 @@
                     </table>
                 </div>
                 <div class="d-flex justify-content-end mt-3">
-                    <div class="text-end">
-                        <div class="od-label">Grand total</div>
-                        <div class="fs-5 fw-semibold">₹{{ number_format((float) ($order->total_amount ?? 0), 2) }}</div>
+                    <div class="text-end" style="min-width:220px;">
+                        <div class="d-flex justify-content-between gap-3 small mb-1">
+                            <span class="text-muted">Subtotal</span>
+                            <span>₹{{ number_format((float) ($totals['sub_total'] ?? 0), 2) }}</span>
+                        </div>
+                        @if (($totals['discount_amount'] ?? 0) > 0)
+                            <div class="d-flex justify-content-between gap-3 small mb-1">
+                                <span class="text-muted">Discount {{ $totals['discount_percent'] ?? 0 }}%</span>
+                                <span>- ₹{{ number_format((float) $totals['discount_amount'], 2) }}</span>
+                            </div>
+                        @endif
+                        <div class="d-flex justify-content-between gap-3 small mb-1">
+                            <span class="text-muted">Taxable</span>
+                            <span>₹{{ number_format((float) ($totals['taxable_amount'] ?? 0), 2) }}</span>
+                        </div>
+                        @if (($totals['tax_type'] ?? 'cgst') === 'igst')
+                            <div class="d-flex justify-content-between gap-3 small mb-1">
+                                <span class="text-muted">IGST 18%</span>
+                                <span>₹{{ number_format((float) ($totals['igst_total'] ?? 0), 2) }}</span>
+                            </div>
+                        @else
+                            <div class="d-flex justify-content-between gap-3 small mb-1">
+                                <span class="text-muted">CGST 9%</span>
+                                <span>₹{{ number_format((float) ($totals['cgst_total'] ?? 0), 2) }}</span>
+                            </div>
+                            <div class="d-flex justify-content-between gap-3 small mb-1">
+                                <span class="text-muted">SGST 9%</span>
+                                <span>₹{{ number_format((float) ($totals['sgst_total'] ?? 0), 2) }}</span>
+                            </div>
+                        @endif
+                        <div class="d-flex justify-content-between gap-3 mt-2 pt-2 border-top">
+                            <span class="od-label mb-0">Grand total</span>
+                            <span class="fs-5 fw-semibold">₹{{ number_format($grandTotal, 2) }}</span>
+                        </div>
                     </div>
                 </div>
             </div>
@@ -251,7 +298,10 @@
         <div class="card border-0 shadow-sm">
             <div class="card-body">
                 <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
-                    <h6 class="mb-0">PO Journey</h6>
+                    <div>
+                        <h6 class="mb-0">PO Journey</h6>
+                        <small class="text-muted">1) Generate or upload PO · 2) Activate order</small>
+                    </div>
                     @if($hasPoData)
                         <a href="{{ route('crm.deals.po', $quotation) }}" target="_blank" rel="noopener" class="btn btn-sm btn-outline-primary">
                             <i class="ti ti-file-text me-1"></i> View PO Document
@@ -317,16 +367,16 @@
                             </div>
                             <small class="text-muted">Companies using their own CRM/SAP PO can upload a PDF instead of our format.</small>
                         </div>
-                        <div class="row g-2 d-none" id="po_upload_fields">
+                        <div class="row g-2 mb-2">
                             <div class="col-md-4">
-                                <label class="form-label">External PO Number</label>
-                                <input type="text" name="po_number" class="form-control form-control-sm" placeholder="From CRM / SAP">
+                                <label class="form-label">PO Number <span class="text-muted" id="po_number_hint">(optional)</span></label>
+                                <input type="text" name="po_number" id="po_number_input" class="form-control form-control-sm" placeholder="Leave blank if not available" value="">
                             </div>
                             <div class="col-md-4">
                                 <label class="form-label">PO Date</label>
                                 <input type="date" name="po_date" class="form-control form-control-sm" value="{{ now()->format('Y-m-d') }}">
                             </div>
-                            <div class="col-md-4">
+                            <div class="col-md-4 d-none" id="po_upload_fields">
                                 <label class="form-label">Upload PO PDF</label>
                                 <input type="file" name="po_document" class="form-control form-control-sm" accept="application/pdf,.pdf">
                             </div>
@@ -351,10 +401,19 @@
         var uploaded = document.getElementById('po_mode_uploaded');
         var fields = document.getElementById('po_upload_fields');
         var btn = document.getElementById('po_submit_btn');
+        var poInput = document.getElementById('po_number_input');
+        var poHint = document.getElementById('po_number_hint');
         if (!generated || !uploaded || !fields || !btn) return;
         function sync() {
             var isUpload = uploaded.checked;
             fields.classList.toggle('d-none', !isUpload);
+            if (poInput) {
+                poInput.required = isUpload;
+                poInput.placeholder = isUpload ? 'From CRM / SAP' : 'Leave blank if not available';
+            }
+            if (poHint) {
+                poHint.textContent = isUpload ? '(required)' : '(optional)';
+            }
             btn.innerHTML = isUpload
                 ? '<i class="ti ti-upload me-1"></i> Upload PO'
                 : '<i class="ti ti-file-plus me-1"></i> Generate PO';

@@ -42,11 +42,12 @@ Notification
                 <button
                     type="button"
                     class="icon-btn notification"
-                    id="notificationBtn">
+                    id="notificationBtn"
+                    aria-label="Follow-up notifications">
 
                     <i data-lucide="bell"></i>
 
-                    <span class="notification-count">5</span>
+                    <span class="notification-count" id="notificationCount" hidden>0</span>
 
                 </button>
 
@@ -76,8 +77,8 @@ Notification Sidebar
                 <div class="notification-sidebar-header">
 
                     <div>
-                        <h3>Notifications</h3>
-                        <p>5 new notifications</p>
+                        <h3>Follow-ups</h3>
+                        <p id="notificationSubtitle">Loading…</p>
                     </div>
 
                     <button
@@ -92,142 +93,17 @@ Notification Sidebar
                 </div>
 
 
-                <!-- Notification List -->
+                <!-- Notification List (filled by follow-up poll) -->
 
-                <div class="notification-sidebar-body">
-
-
-                    <!-- Notification 1 -->
-
-                    <a href="#" class="side-notification unread">
-
+                <div class="notification-sidebar-body" id="notificationList">
+                    <div class="side-notification" id="notificationEmpty">
                         <div class="side-notification-content">
-
                             <div class="side-notification-top">
-
-                                <h4>New Support Ticket</h4>
-
-                                <span class="notification-dot"></span>
-
+                                <h4>No due follow-ups</h4>
                             </div>
-
-                            <p>
-                                A new support ticket has been created.
-                            </p>
-
-                            <small>
-                                5 minutes ago
-                            </small>
-
+                            <p>You’re all caught up for now.</p>
                         </div>
-
-                    </a>
-
-
-                    <!-- Notification 2 -->
-
-                    <a href="#" class="side-notification unread">
-
-                        <div class="side-notification-content">
-
-                            <div class="side-notification-top">
-
-                                <h4>Payment Received</h4>
-
-                                <span class="notification-dot"></span>
-
-                            </div>
-
-                            <p>
-                                Payment of ₹12,500 received successfully.
-                            </p>
-
-                            <small>
-                                20 minutes ago
-                            </small>
-
-                        </div>
-
-                    </a>
-
-
-                    <!-- Notification 3 -->
-
-                    <a href="#" class="side-notification unread">
-
-                        <div class="side-notification-content">
-
-                            <div class="side-notification-top">
-
-                                <h4>Invoice Pending</h4>
-
-                                <span class="notification-dot"></span>
-
-                            </div>
-
-                            <p>
-                                Invoice #INV1025 is pending payment.
-                            </p>
-
-                            <small>
-                                1 hour ago
-                            </small>
-
-                        </div>
-
-                    </a>
-
-
-                    <!-- Notification 4 -->
-
-                    <a href="#" class="side-notification">
-
-                        <div class="side-notification-content">
-
-                            <div class="side-notification-top">
-
-                                <h4>New Customer</h4>
-
-                            </div>
-
-                            <p>
-                                A new customer has been registered.
-                            </p>
-
-                            <small>
-                                2 hours ago
-                            </small>
-
-                        </div>
-
-                    </a>
-
-
-                    <!-- Notification 5 -->
-
-                    <a href="#" class="side-notification">
-
-                        <div class="side-notification-content">
-
-                            <div class="side-notification-top">
-
-                                <h4>Ticket Escalated</h4>
-
-                            </div>
-
-                            <p>
-                                Support ticket SUP0011 has been escalated.
-                            </p>
-
-                            <small>
-                                3 hours ago
-                            </small>
-
-                        </div>
-
-                    </a>
-
-
+                    </div>
                 </div>
 
 
@@ -235,12 +111,12 @@ Notification Sidebar
 
                 <div class="notification-sidebar-footer">
 
-                    <button type="button" class="mark-read">
-                        Mark all as read
+                    <button type="button" class="mark-read" id="notificationMarkRead">
+                        Dismiss alerts
                     </button>
 
-                    <a href="notifications.php">
-                        View All Notifications
+                    <a href="{{ route('crm.followups') }}">
+                        View All Follow-ups
                     </a>
 
                 </div>

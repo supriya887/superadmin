@@ -112,7 +112,7 @@
                         </span>
 
                         <span>
-                            Business :
+                            Customer Type :
                             <div class="status-interested">
                                 @if(($lead->business_type ?? '') === 'existing')
                                     Existing 
@@ -403,7 +403,7 @@
                             </form>
                         </div>
                     @empty
-                        <p class="lead-empty-note">No current vendor service yet. Add it here for Existing Business.</p>
+                        <p class="lead-empty-note">No current vendor service yet. Add it here for an Existing Customer.</p>
                     @endforelse
                 </div>
             </section>
@@ -883,10 +883,10 @@
                 </div>
                 <div class="form-group"><label>Company Name</label><input type="text" name="company_name" value="{{ $lead->company_name }}"></div>
                 <div class="form-group">
-                    <label>Business</label>
+                    <label>Customer Type</label>
                     <select name="business_type">
-                        <option value="new" {{ ($lead->business_type ?? 'new') === 'new' ? 'selected' : '' }}>New Business</option>
-                        <option value="existing" {{ ($lead->business_type ?? '') === 'existing' ? 'selected' : '' }}>Existing Business</option>
+                        <option value="new" {{ ($lead->business_type ?? 'new') === 'new' ? 'selected' : '' }}>New Customer</option>
+                        <option value="existing" {{ ($lead->business_type ?? '') === 'existing' ? 'selected' : '' }}>Existing Customer</option>
                     </select>
                 </div>
                 <div class="form-group"><label>Industry</label><input type="text" name="industry" value="{{ $lead->industry }}" placeholder="Filled from GSTIN"></div>
@@ -971,10 +971,7 @@
                 </div>
                 <div class="form-group edit-domain-name domain-check-group" style="{{ $lead->domain_type ? '' : 'display:none;' }}">
                     <label>Domain Name</label>
-                    <div class="domain-check-row">
-                        <input type="text" name="domain" id="editDomainName" value="{{ old('domain', $lead->domain) }}" placeholder="example.com">
-                        <button type="button" class="add-plan-btn domain-check-btn edit-domain-check" id="editCheckDomainBtn" style="{{ $lead->domain_type === 'new' ? '' : 'display:none;' }}">Check Availability</button>
-                    </div>
+                    <input type="text" name="domain" id="editDomainName" value="{{ old('domain', $lead->domain) }}" placeholder="example.com">
                     @error('domain')<div class="form-error">{{ $message }}</div>@enderror
                     <div id="editDomainCheckStatus" class="form-hint domain-check-status"></div>
                     <div id="editDomainHaveHint" class="form-hint"></div>
@@ -1126,8 +1123,14 @@ document.addEventListener('DOMContentLoaded', function () {
     const editDomainType = document.getElementById('editDomainType');
     const editDomainHaveHint = document.getElementById('editDomainHaveHint');
     const editDomainCheckStatus = document.getElementById('editDomainCheckStatus');
-    const editCheckDomainBtn = document.getElementById('editCheckDomainBtn');
     const editDomainName = document.getElementById('editDomainName');
+    let editDomainTimer;
+
+    function lockEditNeedNew(locked) {
+        if (!editDomainType) return;
+        const opt = editDomainType.querySelector('option[value="new"]');
+        if (opt) opt.disabled = !!locked;
+    }
 
     function toggleEditDomain() {
         const type = editDomainType ? editDomainType.value : '';
@@ -1143,10 +1146,10 @@ document.addEventListener('DOMContentLoaded', function () {
         document.querySelectorAll('.edit-domain-have').forEach(function (el) {
             el.style.display = type === 'existing' ? 'flex' : 'none';
         });
-        if (type !== 'new' && editDomainCheckStatus) {
+        if (!type && editDomainCheckStatus) {
             editDomainCheckStatus.textContent = '';
         }
-        if (type !== 'existing' && editDomainHaveHint) {
+        if (!type && editDomainHaveHint) {
             editDomainHaveHint.textContent = '';
         }
     }
@@ -1155,37 +1158,52 @@ document.addEventListener('DOMContentLoaded', function () {
         toggleEditDomain();
     }
 
-    if (editCheckDomainBtn) {
-        editCheckDomainBtn.addEventListener('click', function () {
-            if (!editDomainType || editDomainType.value !== 'new') {
-                return;
+    function checkEditDomain() {
+        clearTimeout(editDomainTimer);
+        if (!editDomainType || !editDomainCheckStatus) {
+            return;
+        }
+        if (editDomainType.value !== 'new' && editDomainType.value !== 'existing') {
+            return;
+        }
+        const domain = ((editDomainName || {}).value || '').trim();
+        if (!domain || domain.indexOf('.') === -1) {
+            editDomainCheckStatus.textContent = '';
+            if (editDomainHaveHint) {
+                editDomainHaveHint.textContent = '';
             }
-            const domain = ((editDomainName || {}).value || '').trim();
-            if (!editDomainCheckStatus) {
-                return;
-            }
+            lockEditNeedNew(false);
+            return;
+        }
+        editDomainTimer = setTimeout(function () {
             editDomainCheckStatus.style.color = '#6c757d';
             editDomainCheckStatus.textContent = 'Checking...';
             fetch("{{ route('crm.leads.check-domain') }}?domain=" + encodeURIComponent(domain) + "&ignore_id={{ $lead->id }}")
                 .then(function (res) { return res.json(); })
                 .then(function (data) {
                     if (data.invalid) {
+                        lockEditNeedNew(false);
                         editDomainCheckStatus.style.color = '#b91c1c';
                         editDomainCheckStatus.textContent = data.message || 'Enter a valid domain (example.com)';
                         return;
                     }
                     if (data.available) {
+                        lockEditNeedNew(false);
+                        if (editDomainHaveHint) editDomainHaveHint.textContent = '';
                         editDomainCheckStatus.style.color = '#15803d';
                         editDomainCheckStatus.textContent = data.message || 'This domain is available to register.';
                         return;
                     }
                     if (!data.registered) {
+                        lockEditNeedNew(false);
                         editDomainCheckStatus.style.color = '#b91c1c';
                         editDomainCheckStatus.textContent = data.message || 'Could not check domain.';
                         return;
                     }
+                    lockEditNeedNew(true);
                     editDomainType.value = 'existing';
                     toggleEditDomain();
+                    editDomainCheckStatus.textContent = '';
                     if (editDomainHaveHint) {
                         editDomainHaveHint.style.color = '#b45309';
                         editDomainHaveHint.textContent = 'This domain is already registered, so Already have domain was selected. You can save the lead.';
@@ -1195,7 +1213,11 @@ document.addEventListener('DOMContentLoaded', function () {
                     editDomainCheckStatus.style.color = '#b91c1c';
                     editDomainCheckStatus.textContent = 'Could not check domain.';
                 });
-        });
+        }, 400);
+    }
+
+    if (editDomainName) {
+        editDomainName.addEventListener('keyup', checkEditDomain);
     }
 
     const leadDetailsForm = document.getElementById('leadDetailsForm');

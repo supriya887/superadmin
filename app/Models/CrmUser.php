@@ -51,16 +51,37 @@ class CrmUser extends Authenticatable implements CanResetPasswordContract
         'last_login_at' => 'datetime',
     ];
 
+    protected $appends = [
+        'avatar_url',
+        'profile_image_url',
+    ];
+
     public function getAvatarUrlAttribute(): ?string
     {
-        $img = $this->avatar ?: $this->profile_image;
-        if (!$img) {
+        return $this->publicStorageUrl($this->avatar ?: $this->profile_image);
+    }
+
+    public function getProfileImageUrlAttribute(): ?string
+    {
+        return $this->publicStorageUrl($this->profile_image ?: $this->avatar);
+    }
+
+    protected function publicStorageUrl(?string $path): ?string
+    {
+        $img = trim((string) ($path ?? ''));
+        if ($img === '') {
             return null;
         }
         if (str_starts_with($img, 'http://') || str_starts_with($img, 'https://')) {
             return $img;
         }
-        return asset('storage/' . ltrim($img, '/'));
+
+        $relative = ltrim(str_replace('\\', '/', $img), '/');
+        if (str_starts_with($relative, 'storage/')) {
+            $relative = ltrim(substr($relative, strlen('storage/')), '/');
+        }
+
+        return rtrim((string) config('app.url'), '/') . '/storage/' . $relative;
     }
 
     public function tokens(): MorphMany

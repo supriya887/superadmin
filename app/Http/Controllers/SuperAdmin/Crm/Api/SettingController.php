@@ -13,13 +13,57 @@ use App\Models\CrmLeadBifurcation;
 use App\Models\CrmLeadPriority;
 use App\Models\CrmLeadSource;
 use App\Models\CrmLeadStatus;
+use App\Models\Lead;
+use App\Models\Quotation;
+use Carbon\Carbon;
 use Illuminate\Http\Request;
 
 class SettingController extends Controller
 {
     public function sources()
     {
-        return $this->list('Lead sources fetched successfully.', app(LeadSourceController::class)->index()->getData()['sources']);
+        $sources = CrmLeadSource::orderBy('id')->get();
+        $leadCounts = Lead::query()
+            ->selectRaw("COALESCE(NULLIF(TRIM(lead_source), ''), 'Unknown') as source_name, COUNT(*) as total")
+            ->groupBy('source_name')
+            ->pluck('total', 'source_name');
+
+        $items = $sources->map(function ($source) use ($leadCounts) {
+            $row = $source->toArray();
+            $row['logo_url'] = $source->logo_url;
+            $row['leads_count'] = (int) ($leadCounts[$source->name] ?? 0);
+
+            return $row;
+        })->values();
+
+        $totalLeads = (int) Lead::count();
+        $topSource = $leadCounts->sortDesc()->keys()->first() ?: optional($sources->first())->name ?: '—';
+        $monthLeads = (int) Lead::where('created_at', '>=', Carbon::now()->startOfMonth())->count();
+        $wonLeads = (int) Quotation::query()
+            ->whereRaw("LOWER(TRIM(COALESCE(quotation_status, ''))) = 'approved'")
+            ->whereRaw("LOWER(TRIM(COALESCE(invoice_status, ''))) = 'approved'")
+            ->whereNotNull('lead_id')
+            ->pluck('lead_id')
+            ->unique()
+            ->count();
+        $conversion = $totalLeads > 0
+            ? rtrim(rtrim(number_format(($wonLeads / $totalLeads) * 100, 1, '.', ''), '0'), '.') . '%'
+            : '0%';
+
+        return response()->json([
+            'success' => true,
+            'message' => 'Lead sources fetched successfully.',
+            'data' => [
+                'items' => $items,
+                'summary' => [
+                    'total_sources' => $items->count(),
+                    'total_leads' => $totalLeads,
+                    'top_lead_source' => $topSource,
+                    'conversion_rate' => $conversion,
+                    'new_leads_this_month' => $monthLeads,
+                ],
+            ],
+        ]);
     }
 
     public function storeSource(Request $request)
@@ -163,10 +207,14 @@ class SettingController extends Controller
 
     protected function list(string $message, $items)
     {
+        $rows = collect($items)->values();
+
         return response()->json([
             'success' => true,
             'message' => $message,
-            'data' => ['items' => $items],
+            'data' => [
+                'items' => $rows,
+            ],
         ]);
     }
 

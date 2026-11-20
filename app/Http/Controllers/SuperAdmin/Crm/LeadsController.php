@@ -17,11 +17,13 @@ use App\Models\Provider;
 use App\Models\PvSetting;
 use App\Models\Quotation;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\Storage;
+use Illuminate\Support\Str;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
 
@@ -158,6 +160,47 @@ class LeadsController extends Controller
     }
 
     /**
+     * Lightweight poll for new JustDial leads (CRM toast popup).
+     */
+    public function pollJustDial(Request $request)
+    {
+        $sinceRaw = trim((string) $request->query('since', ''));
+        try {
+            $since = $sinceRaw !== '' ? \Carbon\Carbon::parse($sinceRaw) : now()->subSeconds(25);
+        } catch (\Throwable $e) {
+            $since = now()->subSeconds(25);
+        }
+
+        if ($since->gt(now())) {
+            $since = now()->subSeconds(25);
+        }
+
+        $leads = Lead::query()
+            ->whereIn('lead_source', ['JustDial', 'JD', 'Just Dial'])
+            ->where('created_at', '>', $since)
+            ->orderByDesc('created_at')
+            ->limit(10)
+            ->get(['id', 'name', 'company_name', 'mobile', 'assigned_to', 'created_at'])
+            ->map(function (Lead $lead) {
+                return [
+                    'id' => $lead->id,
+                    'name' => $lead->name,
+                    'company_name' => $lead->company_name,
+                    'mobile' => $lead->mobile,
+                    'assigned_to' => $lead->assigned_to,
+                    'created_at' => optional($lead->created_at)->toIso8601String(),
+                    'url' => route('crm.leads.show', $lead),
+                ];
+            })
+            ->values();
+
+        return response()->json([
+            'leads' => $leads,
+            'server_time' => now()->toIso8601String(),
+        ]);
+    }
+
+    /**
      * Add Lead Page
      */
     public function create()
@@ -244,7 +287,7 @@ class LeadsController extends Controller
 
     public function checkDomain(Request $request)
     {
-        $domain = $this->normalizeDomain($request->query('domain'));
+        $domain = $this->normalizeDomain($request->query('domain', $request->query('domain_name')));
         $ignoreId = $request->query('ignore_id');
 
         if (!$domain || !str_contains($domain, '.')) {
@@ -617,7 +660,7 @@ class LeadsController extends Controller
             'mobile.unique' => 'A lead with this mobile number already exists.',
             'contacts.*.mobile.regex' => 'Enter a valid contact mobile number.',
             'lead_status.required' => 'Lead Status is required.',
-            'gstin.unique' => 'This GSTIN is already used. Choose Existing Business to add another contact.',
+            'gstin.unique' => 'This GSTIN is already used. Choose Existing Customer to add another contact.',
         ]);
 
         if ($request->input('business_type') !== 'existing') {
@@ -711,7 +754,13 @@ class LeadsController extends Controller
         }
 
         $this->checkPlans($request->input('plans', []));
+        // DDL must NOT run inside the create transaction (Postgres auto-commits ALTER).
         $this->ensureLeadColumn('lead_bifurcation', 'varchar(100) NULL');
+        $this->ensureLeadColumn('business_type', 'varchar(20) NULL');
+        $this->ensureLeadColumn('domain_renewal_date', 'date NULL');
+        $this->ensureLeadColumn('salutation', 'varchar(10) NULL');
+        $this->ensureLeadColumn('mobile_code', 'varchar(8) NULL');
+        $this->ensureLeadServiceColumns();
 
         DB::connection('pgsql_crm')->transaction(
             function () use (
@@ -736,10 +785,6 @@ class LeadsController extends Controller
                 $leadData['lead_bifurcation'] = $request->filled('lead_bifurcation')
                     ? trim((string) $request->input('lead_bifurcation'))
                     : null;
-                $this->ensureLeadColumn('business_type', 'varchar(20) NULL');
-                $this->ensureLeadColumn('domain_renewal_date', 'date NULL');
-                $this->ensureLeadColumn('salutation', 'varchar(10) NULL');
-                $this->ensureLeadColumn('mobile_code', 'varchar(8) NULL');
 
                 if (($leadData['domain_type'] ?? '') !== 'new') {
                     $leadData['domain_rate'] = null;
@@ -858,7 +903,6 @@ class LeadsController extends Controller
                 /*
                  * Plans / Services
                  */
-                $this->ensureLeadServiceColumns();
                 $isExistingBusiness = $request->input('business_type') === 'existing';
 
                 if ($isExistingBusiness) {
@@ -940,39 +984,12 @@ class LeadsController extends Controller
 
         $providerPlans = $this->providerPlansFor($providers);
 
-        $quotations = Quotation::where('lead_id', $lead->id)->latest()->get();
-
-        $history = collect();
-        $history->push([
-            'at' => $lead->created_at,
-            'text' => 'Lead created' . ($lead->lead_source ? ' from ' . $lead->lead_source : ''),
-        ]);
-        foreach ($lead->contacts as $contact) {
-            $history->push([
-                'at' => $contact->created_at,
-                'text' => 'Contact added: ' . ($contact->name ?: 'Unnamed'),
-            ]);
-        }
-        foreach ($lead->services as $service) {
-            $planName = $service->plan->name ?? $service->plan->title ?? 'Service';
-            $history->push([
-                'at' => $service->created_at,
-                'text' => 'Service added: ' . $planName,
-            ]);
-        }
-        foreach ($quotations as $quotation) {
-            $history->push([
-                'at' => $quotation->created_at,
-                'text' => 'Quotation created: ' . $quotation->quotation_no,
-            ]);
-        }
-        if ($lead->follow_up_date) {
-            $history->push([
-                'at' => $lead->updated_at,
-                'text' => 'Follow-up set for ' . $lead->follow_up_date->format('d M Y, g:i A'),
-            ]);
-        }
-        $history = $history->filter(fn ($row) => !empty($row['at']))->sortByDesc('at')->values();
+        $history = $this->buildLeadTimeline($lead)
+            ->map(fn ($row) => [
+                'at' => isset($row['at']) ? \Carbon\Carbon::parse($row['at']) : null,
+                'text' => $row['text'] ?? '',
+            ])
+            ->values();
 
         $assignees = $this->crmAssigneeNames();
         extract($this->crmLeadFormOptions($lead));
@@ -981,6 +998,162 @@ class LeadsController extends Controller
             'superadmin.crm.leads.show',
             compact('lead', 'providers', 'providerPlans', 'history', 'assignees', 'leadSources', 'leadStatuses', 'leadPriorities', 'leadCategories', 'leadBifurcations', 'designations')
         );
+    }
+
+    /**
+     * Lead activity timeline (created, contacts, services, quotations, follow-ups).
+     */
+    public function buildLeadTimeline(Lead $lead): \Illuminate\Support\Collection
+    {
+        $lead->loadMissing(['contacts', 'services.plan', 'services.provider']);
+
+        $events = collect();
+
+        $events->push([
+            'type' => 'created',
+            'tone' => 'purple',
+            'icon' => 'user-round-plus',
+            'title' => 'Lead created',
+            'text' => 'Lead created' . ($lead->lead_source ? ' from ' . $lead->lead_source : ''),
+            'meta' => [
+                'lead_source' => $lead->lead_source,
+                'lead_status' => $lead->lead_status,
+                'assigned_to' => $lead->assigned_to,
+            ],
+            'at' => optional($lead->created_at)?->toIso8601String(),
+        ]);
+
+        foreach ($lead->contacts as $contact) {
+            $events->push([
+                'type' => 'contact',
+                'tone' => 'purple',
+                'icon' => 'user-round-plus',
+                'title' => 'Contact added',
+                'text' => 'Contact added ' . ($contact->name ?: 'Unnamed'),
+                'meta' => [
+                    'contact_id' => $contact->id,
+                    'name' => $contact->name,
+                    'email' => $contact->email,
+                    'mobile' => $contact->mobile,
+                ],
+                'at' => optional($contact->created_at)?->toIso8601String(),
+            ]);
+        }
+
+        foreach ($lead->services as $service) {
+            $planName = $service->plan->name ?? $service->plan->title ?? 'Service';
+            $events->push([
+                'type' => $service->isCompetitorInfo() ? 'competitor_service' : 'service',
+                'tone' => 'teal',
+                'icon' => 'check',
+                'title' => $service->isCompetitorInfo() ? 'Current service added' : 'Service added',
+                'text' => 'Service added ' . $planName,
+                'meta' => [
+                    'service_id' => $service->id,
+                    'plan_name' => $planName,
+                    'provider' => optional($service->provider)->name,
+                ],
+                'at' => optional($service->created_at)?->toIso8601String(),
+            ]);
+        }
+
+        $quotations = Quotation::where('lead_id', $lead->id)->latest('id')->get();
+        foreach ($quotations as $quotation) {
+            $events->push([
+                'type' => 'quotation',
+                'tone' => 'orange',
+                'icon' => 'file-text',
+                'title' => 'Quotation created',
+                'text' => 'Quotation created: ' . ($quotation->quotation_no ?: ('#' . $quotation->id)),
+                'meta' => [
+                    'quotation_id' => $quotation->id,
+                    'quotation_no' => $quotation->quotation_no,
+                    'quotation_status' => $quotation->quotation_status,
+                    'invoice_status' => $quotation->invoice_status,
+                ],
+                'at' => optional($quotation->created_at)?->toIso8601String(),
+            ]);
+        }
+
+        // Follow-up history rows
+        try {
+            if (\Illuminate\Support\Facades\Schema::connection('pgsql_crm')->hasTable('lead_followups')) {
+                $followups = DB::connection('pgsql_crm')
+                    ->table('lead_followups')
+                    ->where('lead_id', $lead->id)
+                    ->orderByDesc('id')
+                    ->get();
+
+                foreach ($followups as $fu) {
+                    $when = $fu->follow_up_date
+                        ? \Carbon\Carbon::parse($fu->follow_up_date)->format('d M Y, g:i A')
+                        : null;
+                    $note = trim((string) ($fu->note ?? ''));
+                    $text = $when
+                        ? ('Follow-up set for ' . $when)
+                        : 'Follow-up recorded';
+                    if ($note !== '') {
+                        $text .= ' — ' . $note;
+                    }
+
+                    $events->push([
+                        'type' => 'follow_up',
+                        'tone' => 'blue',
+                        'icon' => 'phone-call',
+                        'title' => 'Follow-up',
+                        'text' => $text,
+                        'meta' => [
+                            'follow_up_id' => $fu->id ?? null,
+                            'follow_up_date' => $fu->follow_up_date ?? null,
+                            'note' => $note !== '' ? $note : null,
+                            'lead_status' => $fu->lead_status ?? null,
+                            'assigned_to' => $fu->assigned_to ?? null,
+                        ],
+                        'at' => optional($fu->created_at ? \Carbon\Carbon::parse($fu->created_at) : null)?->toIso8601String()
+                            ?: ($fu->follow_up_date ? \Carbon\Carbon::parse($fu->follow_up_date)->toIso8601String() : null),
+                    ]);
+                }
+            }
+        } catch (\Throwable $e) {
+            // ignore missing follow-up table
+        }
+
+        // Fallback if no follow-up rows but lead has a date
+        $hasFollowUpEvent = $events->contains(fn ($e) => ($e['type'] ?? '') === 'follow_up');
+        if (!$hasFollowUpEvent && $lead->follow_up_date) {
+            $events->push([
+                'type' => 'follow_up',
+                'tone' => 'blue',
+                'icon' => 'phone-call',
+                'title' => 'Follow-up',
+                'text' => 'Follow-up set for ' . $lead->follow_up_date->format('d M Y, g:i A')
+                    . ($lead->follow_up_note ? (' — ' . $lead->follow_up_note) : ''),
+                'meta' => [
+                    'follow_up_date' => optional($lead->follow_up_date)?->toDateTimeString(),
+                    'note' => $lead->follow_up_note,
+                    'lead_status' => $lead->lead_status,
+                    'assigned_to' => $lead->assigned_to,
+                ],
+                'at' => optional($lead->updated_at)?->toIso8601String(),
+            ]);
+        }
+
+        if ($lead->assigned_to) {
+            $events->push([
+                'type' => 'assigned',
+                'tone' => 'teal',
+                'icon' => 'user',
+                'title' => 'Assigned',
+                'text' => 'Assigned to ' . $lead->assigned_to,
+                'meta' => ['assigned_to' => $lead->assigned_to],
+                'at' => optional($lead->updated_at)?->toIso8601String(),
+            ]);
+        }
+
+        return $events
+            ->filter(fn ($row) => !empty($row['at']))
+            ->sortByDesc('at')
+            ->values();
     }
 
     public function assignEmployees(Request $request)
@@ -1424,9 +1597,81 @@ class LeadsController extends Controller
         })->toArray();
     }
 
-    public function uploads()
+    public function uploads(Request $request)
     {
-        return view('superadmin.crm.leads.uploads');
+        if ($request->boolean('reset')) {
+            session()->forget('lead_import_preview');
+        }
+
+        $preview = session('lead_import_preview');
+
+        return view('superadmin.crm.leads.uploads', [
+            'preview' => is_array($preview) ? $preview : null,
+        ]);
+    }
+
+    public function uploadPreview(Request $request)
+    {
+        $result = $this->buildLeadUploadPreview($request);
+
+        if (!empty($result['error'])) {
+            if ($request->expectsJson() || $request->is('api/*')) {
+                return response()->json([
+                    'success' => false,
+                    'message' => $result['error'],
+                ], 422);
+            }
+
+            return back()->with('error', $result['error']);
+        }
+
+        if ($request->expectsJson() || $request->is('api/*')) {
+            return response()->json([
+                'success' => true,
+                'message' => 'Map your file columns to CRM fields, then confirm import.',
+                'data' => $result,
+            ]);
+        }
+
+        session(['lead_import_preview' => $result]);
+
+        return redirect()->route('crm.leads.uploads');
+    }
+
+    public function uploadConfirm(Request $request)
+    {
+        $result = $this->confirmLeadUpload($request);
+
+        if ($request->expectsJson() || $request->is('api/*')) {
+            $status = empty($result['error']) && ($result['imported'] ?? 0) > 0 ? 200 : 422;
+
+            return response()->json([
+                'success' => $status === 200,
+                'message' => $result['message'] ?? ($result['error'] ?? 'Import failed.'),
+                'data' => [
+                    'imported' => (int) ($result['imported'] ?? 0),
+                    'skipped' => (int) ($result['skipped'] ?? 0),
+                    'errors' => $result['errors'] ?? [],
+                ],
+            ], $status);
+        }
+
+        if (!empty($result['error']) && ($result['imported'] ?? 0) === 0) {
+            return redirect()
+                ->route('crm.leads.uploads')
+                ->with('error', $result['error'])
+                ->with('success_count', 0)
+                ->with('skipped_count', $result['skipped'] ?? 0)
+                ->with('import_errors', $result['errors'] ?? [])
+                ->with('lead_import_preview', session('lead_import_preview'));
+        }
+
+        return redirect()
+            ->route('crm.leads')
+            ->with('success', $result['message'])
+            ->with('success_count', $result['imported'] ?? 0)
+            ->with('skipped_count', $result['skipped'] ?? 0)
+            ->with('import_errors', $result['errors'] ?? []);
     }
 
     public function downloadSample()
@@ -1887,6 +2132,454 @@ class LeadsController extends Controller
             ->with('import_errors', $errors);
     }
 
+    protected function importableLeadFields(): array
+    {
+        return [
+            'name' => ['label' => 'Name', 'required' => true],
+            'salutation' => ['label' => 'Salutation', 'required' => false],
+            'email' => ['label' => 'Email', 'required' => true],
+            'mobile' => ['label' => 'Mobile', 'required' => true],
+            'mobile_code' => ['label' => 'Mobile Code', 'required' => false],
+            'company_name' => ['label' => 'Company Name', 'required' => false],
+            'designation' => ['label' => 'Designation', 'required' => false],
+            'industry' => ['label' => 'Industry', 'required' => false],
+            'no_of_employees' => ['label' => 'No of Employees', 'required' => false],
+            'gstin' => ['label' => 'GSTIN', 'required' => false],
+            'mailing_address' => ['label' => 'Mailing Address', 'required' => false],
+            'country' => ['label' => 'Country', 'required' => false],
+            'state' => ['label' => 'State', 'required' => false],
+            'city' => ['label' => 'City', 'required' => false],
+            'pincode' => ['label' => 'Pincode', 'required' => false],
+            'provider' => ['label' => 'Provider', 'required' => false],
+            'sku' => ['label' => 'SKU', 'required' => false],
+            'quote_period' => ['label' => 'Quote Period', 'required' => false],
+            'quantity' => ['label' => 'Quantity', 'required' => false],
+            'rate' => ['label' => 'Rate', 'required' => false],
+            'contact_name' => ['label' => 'Contact Name', 'required' => false],
+            'contact_designation' => ['label' => 'Contact Designation', 'required' => false],
+            'contact_email' => ['label' => 'Contact Email', 'required' => false],
+            'contact_mobile' => ['label' => 'Contact Mobile', 'required' => false],
+            'follow_up_date' => ['label' => 'Follow Up Date', 'required' => false],
+            'follow_up_note' => ['label' => 'Follow Up Note', 'required' => false],
+            'lead_category' => ['label' => 'Lead Priority', 'required' => false],
+            'lead_status' => ['label' => 'Lead Status', 'required' => false],
+            'lead_source' => ['label' => 'Lead Source', 'required' => false],
+            'lead_bifurcation' => ['label' => 'Lead Bifurcation', 'required' => false],
+            'assigned_to' => ['label' => 'Assigned To', 'required' => false],
+        ];
+    }
+
+    protected function leadFieldAliases(): array
+    {
+        return [
+            'name' => ['name', 'customer name', 'lead name', 'full name', 'client name', 'contact person'],
+            'salutation' => ['salutation', 'title', 'prefix'],
+            'email' => ['email', 'email address', 'email id', 'customer email'],
+            'mobile' => ['mobile', 'mobile no', 'mobile number', 'phone', 'phone number', 'contact no', 'contact number', 'mobile phone', 'cell'],
+            'mobile_code' => ['mobile code', 'country code', 'dial code', 'std code'],
+            'company_name' => ['company name', 'company', 'organization', 'org name', 'business name', 'firm name'],
+            'designation' => ['designation', 'job title', 'role', 'position'],
+            'industry' => ['industry', 'sector', 'business type'],
+            'no_of_employees' => ['no of employees', 'number of employees', 'employees', 'employee count', 'staff count'],
+            'gstin' => ['gstin', 'gst', 'gst no', 'gst number'],
+            'lead_category' => ['lead category', 'lead priority', 'category', 'priority'],
+            'lead_status' => ['lead status', 'status', 'stage'],
+            'lead_source' => ['lead source', 'source', 'channel'],
+            'lead_bifurcation' => ['lead bifurcation', 'bifurcation'],
+            'assigned_to' => ['assigned to', 'assignee', 'assigned employee', 'employee', 'owner'],
+            'mailing_address' => ['mailing address', 'address', 'street address', 'office address'],
+            'country' => ['country'],
+            'state' => ['state', 'province'],
+            'city' => ['city'],
+            'pincode' => ['pincode', 'pin code', 'zip', 'zipcode', 'postal code'],
+            'follow_up_date' => ['follow up date', 'followup date', 'next follow up', 'follow up'],
+            'follow_up_note' => ['follow up note', 'followup note', 'add note', 'note', 'remarks', 'remark', 'comments'],
+            'contact_name' => ['contact name', 'name1', 'secondary contact name', 'alternate contact', 'contact person 2'],
+            'contact_designation' => ['contact designation', 'designation1', 'secondary designation'],
+            'contact_email' => ['contact email', 'email1', 'secondary email'],
+            'contact_mobile' => ['contact mobile', 'mobile1', 'mobile no1', 'contact mobile no', 'secondary mobile', 'alternate mobile'],
+            'provider' => ['provider', 'service provider', 'vendor'],
+            'sku' => ['sku', 'plan sku', 'plan code', 'plan'],
+            'quote_period' => ['quote period', 'billing cycle', 'period', 'duration'],
+            'quantity' => ['quantity', 'qty', 'units', 'licenses'],
+            'rate' => ['rate', 'price', 'unit price', 'cost'],
+        ];
+    }
+
+    protected function suggestLeadMapping(array $headers): array
+    {
+        $mapping = [];
+        $used = [];
+
+        foreach ($this->leadFieldAliases() as $field => $aliases) {
+            $index = $this->findColumnIndex($headers, $aliases);
+            if ($index === null || isset($used[$index])) {
+                $mapping[$field] = null;
+                continue;
+            }
+            $mapping[$field] = $index;
+            $used[$index] = true;
+        }
+
+        return $mapping;
+    }
+
+    protected function resolveLeadMapping(array $headers, array $input): array
+    {
+        $mapping = [];
+        foreach (array_keys($this->importableLeadFields()) as $field) {
+            if (!array_key_exists($field, $input) || $input[$field] === '' || $input[$field] === null) {
+                $mapping[$field] = null;
+                continue;
+            }
+
+            $value = $input[$field];
+            if (is_numeric($value)) {
+                $index = (int) $value;
+                $mapping[$field] = array_key_exists($index, $headers) ? $index : null;
+                continue;
+            }
+
+            $index = $this->findColumnIndex($headers, [(string) $value]);
+            $mapping[$field] = $index;
+        }
+
+        return $mapping;
+    }
+
+    protected function cleanLeadHeaders(array $rawHeaders): array
+    {
+        $headers = [];
+        foreach ($rawHeaders as $i => $h) {
+            $clean = preg_replace('/^\xEF\xBB\xBF/', '', (string) $h);
+            $headers[$i] = trim($clean);
+        }
+
+        return $headers;
+    }
+
+    protected function buildLeadUploadPreview(Request $request): array
+    {
+        $request->validate([
+            'file' => 'required|file|max:10240',
+        ]);
+
+        $file = $request->file('file');
+        $ext = strtolower((string) $file->getClientOriginalExtension());
+        if (!in_array($ext, ['csv', 'txt', 'xls', 'xlsx'], true)) {
+            return ['error' => 'The file must be a CSV or Excel file (.csv, .xls, .xlsx).'];
+        }
+
+        try {
+            $data = $this->uploadedFileToRows($file);
+        } catch (\Throwable $e) {
+            return ['error' => 'Could not read the uploaded file: ' . $e->getMessage()];
+        }
+
+        if (count($data) < 2) {
+            return ['error' => 'The uploaded file is empty or missing data rows.'];
+        }
+
+        $headers = $this->cleanLeadHeaders(array_shift($data));
+        $token = (string) Str::uuid();
+        $stored = $file->storeAs('crm-imports', $token . '.' . $ext, 'local');
+
+        Cache::put('crm_lead_import_' . $token, [
+            'path' => $stored,
+            'headers' => $headers,
+            'original_name' => $file->getClientOriginalName(),
+            'ext' => $ext,
+        ], now()->addHours(2));
+
+        $previewRows = [];
+        foreach (array_slice($data, 0, 5) as $row) {
+            $previewRows[] = array_map(fn ($v) => trim((string) $v), array_values($row));
+        }
+
+        $fields = [];
+        foreach ($this->importableLeadFields() as $key => $meta) {
+            $fields[] = [
+                'key' => $key,
+                'label' => $meta['label'],
+                'required' => $meta['required'],
+            ];
+        }
+
+        return [
+            'import_token' => $token,
+            'file_name' => $file->getClientOriginalName(),
+            'headers' => array_values($headers),
+            'fields' => $fields,
+            'suggested_mapping' => $this->suggestLeadMapping($headers),
+            'preview_rows' => $previewRows,
+            'total_rows' => count($data),
+        ];
+    }
+
+    protected function confirmLeadUpload(Request $request): array
+    {
+        $request->validate([
+            'import_token' => 'required|string',
+            'mapping' => 'required|array',
+        ]);
+
+        $token = trim((string) $request->input('import_token'));
+        $cached = Cache::get('crm_lead_import_' . $token);
+        if (!is_array($cached) || empty($cached['path'])) {
+            return ['error' => 'Import session expired. Please upload the file again.', 'imported' => 0, 'skipped' => 0, 'errors' => []];
+        }
+
+        $fullPath = Storage::disk('local')->path($cached['path']);
+        if (!is_file($fullPath)) {
+            return ['error' => 'Uploaded file not found. Please upload again.', 'imported' => 0, 'skipped' => 0, 'errors' => []];
+        }
+
+        try {
+            $ext = strtolower((string) ($cached['ext'] ?? pathinfo($fullPath, PATHINFO_EXTENSION)));
+            $data = $ext === 'xlsx'
+                ? $this->xlsxToRows($fullPath)
+                : $this->csvPathToRows($fullPath);
+        } catch (\Throwable $e) {
+            return ['error' => 'Could not read the uploaded file: ' . $e->getMessage(), 'imported' => 0, 'skipped' => 0, 'errors' => []];
+        }
+
+        if (count($data) < 2) {
+            return ['error' => 'The uploaded file is empty or missing data rows.', 'imported' => 0, 'skipped' => 0, 'errors' => []];
+        }
+
+        $headers = $this->cleanLeadHeaders(array_shift($data));
+        $mapping = $this->resolveLeadMapping($headers, (array) $request->input('mapping', []));
+
+        foreach (['name', 'email', 'mobile'] as $required) {
+            if ($mapping[$required] === null) {
+                return [
+                    'error' => 'Please map the required field: ' . ($this->importableLeadFields()[$required]['label'] ?? $required) . '.',
+                    'imported' => 0,
+                    'skipped' => 0,
+                    'errors' => [],
+                ];
+            }
+        }
+
+        $result = $this->importLeadsFromMappedRows($data, $mapping);
+        Cache::forget('crm_lead_import_' . $token);
+        Storage::disk('local')->delete($cached['path']);
+        session()->forget('lead_import_preview');
+
+        return $result;
+    }
+
+    protected function importLeadsFromMappedRows(array $data, array $cols): array
+    {
+        $successCount = 0;
+        $errors = [];
+        $seenEmails = [];
+        $seenMobiles = [];
+
+        $val = function (array $row, $index) {
+            if ($index === null) {
+                return '';
+            }
+
+            return trim((string) ($row[$index] ?? ''));
+        };
+
+        foreach ($data as $index => $row) {
+            $rowNum = $index + 2;
+            $nonEmptyCells = array_filter($row, fn ($v) => trim((string) $v) !== '');
+            if (empty($nonEmptyCells)) {
+                continue;
+            }
+
+            $name = $val($row, $cols['name'] ?? null);
+            $email = strtolower($val($row, $cols['email'] ?? null));
+            $rawMobile = $val($row, $cols['mobile'] ?? null);
+            if (stripos($rawMobile, 'e') !== false || strpos($rawMobile, '.') !== false) {
+                if (is_numeric($rawMobile)) {
+                    $rawMobile = sprintf('%.0f', (float) $rawMobile);
+                }
+            }
+            $mobile = preg_replace('/[^0-9]/', '', $rawMobile);
+            $company = $val($row, $cols['company_name'] ?? null);
+            $identifier = $company !== '' ? ($company . ($name !== '' ? ' (' . $name . ')' : '')) : ($name !== '' ? $name : 'Row ' . $rowNum);
+
+            if ($name === '') {
+                $errors[] = ['row' => $rowNum, 'lead' => $identifier, 'reason' => 'Customer Name is required and was empty.'];
+                continue;
+            }
+            if ($email === '') {
+                $errors[] = ['row' => $rowNum, 'lead' => $identifier, 'reason' => 'Email address is required and was empty.'];
+                continue;
+            }
+            if (!filter_var($email, FILTER_VALIDATE_EMAIL)) {
+                $errors[] = ['row' => $rowNum, 'lead' => $identifier, 'reason' => "Invalid email format '{$email}'."];
+                continue;
+            }
+            if ($mobile === '') {
+                $errors[] = ['row' => $rowNum, 'lead' => $identifier, 'reason' => 'Mobile number is required and was empty.'];
+                continue;
+            }
+            if (strlen($mobile) < 6 || strlen($mobile) > 15) {
+                $errors[] = ['row' => $rowNum, 'lead' => $identifier, 'reason' => "Invalid mobile number '{$rawMobile}' (must be 6 to 15 digits)."];
+                continue;
+            }
+            if (isset($seenEmails[$email])) {
+                $errors[] = ['row' => $rowNum, 'lead' => $identifier, 'reason' => "Duplicate email '{$email}' in uploaded file (already in Row {$seenEmails[$email]})."];
+                continue;
+            }
+            if (isset($seenMobiles[$mobile])) {
+                $errors[] = ['row' => $rowNum, 'lead' => $identifier, 'reason' => "Duplicate mobile '{$mobile}' in uploaded file (already in Row {$seenMobiles[$mobile]})."];
+                continue;
+            }
+
+            $existingEmail = Lead::whereRaw('LOWER(email) = ?', [$email])->first();
+            if ($existingEmail) {
+                $errors[] = ['row' => $rowNum, 'lead' => $identifier, 'reason' => "Email '{$email}' already exists on Lead #{$existingEmail->id} (" . ($existingEmail->company_name ?: $existingEmail->name) . ")."];
+                continue;
+            }
+            $existingMobile = Lead::where('mobile', $mobile)->first();
+            if ($existingMobile) {
+                $errors[] = ['row' => $rowNum, 'lead' => $identifier, 'reason' => "Mobile '{$mobile}' already exists on Lead #{$existingMobile->id} (" . ($existingMobile->company_name ?: $existingMobile->name) . ")."];
+                continue;
+            }
+
+            $seenEmails[$email] = $rowNum;
+            $seenMobiles[$mobile] = $rowNum;
+
+            $salutation = $val($row, $cols['salutation'] ?? null);
+            if (!in_array($salutation, ['Mr', 'Mrs', 'Ms'], true)) {
+                $salutation = 'Mr';
+            }
+            $mobileCode = preg_replace('/[^0-9]/', '', $val($row, $cols['mobile_code'] ?? null));
+            if ($mobileCode === '') {
+                $mobileCode = '91';
+            }
+
+            $leadCategory = $val($row, $cols['lead_category'] ?? null) ?: 'Normal';
+            $leadStatus = $val($row, $cols['lead_status'] ?? null) ?: 'New';
+            $country = $val($row, $cols['country'] ?? null) ?: 'India';
+            $followUpDate = null;
+            $followUpRaw = $val($row, $cols['follow_up_date'] ?? null);
+            if ($followUpRaw !== '') {
+                try {
+                    $followUpDate = \Carbon\Carbon::parse($followUpRaw)->format('Y-m-d H:i:s');
+                } catch (\Throwable $e) {
+                    $followUpDate = null;
+                }
+            }
+
+            try {
+                $this->ensureLeadColumn('salutation', 'varchar(10) NULL');
+                $this->ensureLeadColumn('mobile_code', 'varchar(8) NULL');
+                $this->ensureLeadColumn('business_type', 'varchar(20) NULL');
+                $this->ensureLeadColumn('lead_bifurcation', 'varchar(100) NULL');
+
+                $lead = Lead::create([
+                    'name' => $name,
+                    'salutation' => $salutation,
+                    'email' => $email,
+                    'mobile' => $mobile,
+                    'mobile_code' => $mobileCode,
+                    'company_name' => $company !== '' ? $company : $name,
+                    'designation' => $val($row, $cols['designation'] ?? null) ?: null,
+                    'industry' => $val($row, $cols['industry'] ?? null) ?: null,
+                    'no_of_employees' => ($n = $val($row, $cols['no_of_employees'] ?? null)) !== '' ? (int) $n : null,
+                    'gstin' => $val($row, $cols['gstin'] ?? null) ?: null,
+                    'lead_category' => $leadCategory,
+                    'lead_status' => $leadStatus,
+                    'lead_source' => $val($row, $cols['lead_source'] ?? null) ?: null,
+                    'lead_bifurcation' => $val($row, $cols['lead_bifurcation'] ?? null) ?: null,
+                    'assigned_to' => $val($row, $cols['assigned_to'] ?? null) ?: null,
+                    'business_type' => 'new',
+                    'mailing_address' => $val($row, $cols['mailing_address'] ?? null) ?: null,
+                    'country' => $country,
+                    'state' => $val($row, $cols['state'] ?? null) ?: null,
+                    'city' => $val($row, $cols['city'] ?? null) ?: null,
+                    'pincode' => $val($row, $cols['pincode'] ?? null) ?: null,
+                    'follow_up_date' => $followUpDate,
+                    'follow_up_note' => $val($row, $cols['follow_up_note'] ?? null) ?: null,
+                ]);
+
+                $contactName = $val($row, $cols['contact_name'] ?? null);
+                if ($contactName !== '') {
+                    $contactMobileRaw = $val($row, $cols['contact_mobile'] ?? null);
+                    if (stripos($contactMobileRaw, 'e') !== false || strpos($contactMobileRaw, '.') !== false) {
+                        if (is_numeric($contactMobileRaw)) {
+                            $contactMobileRaw = sprintf('%.0f', (float) $contactMobileRaw);
+                        }
+                    }
+                    LeadContact::create([
+                        'lead_id' => $lead->id,
+                        'name' => $contactName,
+                        'designation' => $val($row, $cols['contact_designation'] ?? null) ?: null,
+                        'email' => $val($row, $cols['contact_email'] ?? null) ?: null,
+                        'mobile' => preg_replace('/[^0-9]/', '', $contactMobileRaw) ?: null,
+                    ]);
+                }
+
+                $providerName = $val($row, $cols['provider'] ?? null);
+                $sku = $val($row, $cols['sku'] ?? null);
+                if ($providerName !== '' && $sku !== '') {
+                    $provider = Provider::whereRaw('LOWER(name) = ?', [strtolower($providerName)])->first();
+                    if ($provider) {
+                        $plan = Plan::where('provider_id', $provider->id)
+                            ->where(function ($q) use ($sku) {
+                                $q->where('slug', $sku)
+                                    ->orWhereRaw('LOWER(name) = ?', [strtolower($sku)])
+                                    ->orWhereRaw('LOWER(title) = ?', [strtolower($sku)]);
+                            })->first();
+                        if ($plan) {
+                            $qty = (int) ($val($row, $cols['quantity'] ?? null) ?: 1);
+                            if ($qty < 1) {
+                                $qty = 1;
+                            }
+                            $rateRaw = $val($row, $cols['rate'] ?? null);
+                            $rate = $rateRaw !== '' ? (float) $rateRaw : ($plan->actual_price > 0 ? (float) $plan->actual_price : (float) $plan->price);
+                            $quotePeriod = $val($row, $cols['quote_period'] ?? null) ?: 'Yearly';
+                            $this->storeLeadServiceRow($lead, [
+                                'provider_id' => $provider->id,
+                                'plan_id' => $plan->id,
+                                'quote_period' => $quotePeriod,
+                                'sku' => $plan->slug,
+                                'quantity' => $qty,
+                                'rate' => $rate,
+                                'provider' => $provider->name,
+                                'plan' => $plan->name ?: $plan->title,
+                            ]);
+                        }
+                    }
+                }
+
+                $successCount++;
+            } catch (\Throwable $e) {
+                $errors[] = ['row' => $rowNum, 'lead' => $identifier, 'reason' => 'Database error: ' . $e->getMessage()];
+            }
+        }
+
+        $skippedCount = count($errors);
+        if ($successCount > 0) {
+            $msg = "Import completed: {$successCount} lead" . ($successCount === 1 ? '' : 's') . ' imported successfully.';
+            if ($skippedCount > 0) {
+                $msg .= " {$skippedCount} row" . ($skippedCount === 1 ? '' : 's') . ' skipped.';
+            }
+
+            return [
+                'message' => $msg,
+                'imported' => $successCount,
+                'skipped' => $skippedCount,
+                'errors' => $errors,
+            ];
+        }
+
+        return [
+            'error' => "Import failed. All {$skippedCount} row" . ($skippedCount === 1 ? '' : 's') . ' were skipped.',
+            'message' => "Import failed. All {$skippedCount} row" . ($skippedCount === 1 ? '' : 's') . ' were skipped.',
+            'imported' => 0,
+            'skipped' => $skippedCount,
+            'errors' => $errors,
+        ];
+    }
+
     protected function findColumnIndex(array $headers, array $aliases): ?int
     {
         $normalize = function ($value) {
@@ -1967,6 +2660,8 @@ class LeadsController extends Controller
             ->orderBy('name')
             ->get(['id', 'name']);
 
+        // Main keys = plain strings (safe to render in React).
+        // *_options = {id, name, status} when FE needs setting IDs.
         return [
             'salutation' => ['Mr', 'Mrs', 'Ms'],
             'business_type' => ['new', 'existing'],
@@ -1978,6 +2673,11 @@ class LeadsController extends Controller
             'lead_source' => $form['leadSources'] ?? [],
             'lead_bifurcation' => $form['leadBifurcations'] ?? [],
             'designation' => $form['designations'] ?? [],
+            'lead_priority_options' => $form['leadPriorityOptions'] ?? [],
+            'lead_status_options' => $form['leadStatusOptions'] ?? [],
+            'lead_source_options' => $form['leadSourceOptions'] ?? [],
+            'lead_bifurcation_options' => $form['leadBifurcationOptions'] ?? [],
+            'designation_options' => $form['designationOptions'] ?? [],
             'assignees' => $this->crmAssigneeNames()->values()->all(),
             'providers' => $providers,
             'plans' => $this->providerPlansFor($providers),
@@ -1986,24 +2686,41 @@ class LeadsController extends Controller
 
     protected function crmLeadFormOptions($lead = null): array
     {
-        $leadSources = $this->crmSettingNamesFrom(CrmLeadSource::class);
-        $leadStatuses = $this->crmSettingNamesFrom(CrmLeadStatus::class);
+        $leadSourceOptions = $this->crmSettingOptionsFrom(CrmLeadSource::class);
+        $leadStatusOptions = $this->crmSettingOptionsFrom(CrmLeadStatus::class);
         $this->ensureCrmLeadPrioritiesTable();
-        $leadPriorities = $this->crmSettingNamesFrom(CrmLeadPriority::class);
-        $leadBifurcations = $this->crmSettingNamesFrom(CrmLeadBifurcation::class);
-        $designations = $this->crmSettingNamesFrom(CrmDesignation::class);
+        $leadPriorityOptions = $this->crmSettingOptionsFrom(CrmLeadPriority::class);
+        $leadBifurcationOptions = $this->crmSettingOptionsFrom(CrmLeadBifurcation::class);
+        $designationOptions = $this->crmSettingOptionsFrom(CrmDesignation::class);
 
         if ($lead) {
-            $leadSources = $this->appendCurrentOption($leadSources, $lead->lead_source ?? null);
-            $leadStatuses = $this->appendCurrentOption($leadStatuses, $lead->lead_status ?? null);
-            $leadPriorities = $this->appendCurrentOption($leadPriorities, $lead->lead_category ?? null);
-            $leadBifurcations = $this->appendCurrentOption($leadBifurcations, $lead->lead_bifurcation ?? null);
-            $designations = $this->appendCurrentOption($designations, $lead->designation ?? null);
+            $leadSourceOptions = $this->appendCurrentSettingOption($leadSourceOptions, $lead->lead_source ?? null);
+            $leadStatusOptions = $this->appendCurrentSettingOption($leadStatusOptions, $lead->lead_status ?? null);
+            $leadPriorityOptions = $this->appendCurrentSettingOption($leadPriorityOptions, $lead->lead_category ?? null);
+            $leadBifurcationOptions = $this->appendCurrentSettingOption($leadBifurcationOptions, $lead->lead_bifurcation ?? null);
+            $designationOptions = $this->appendCurrentSettingOption($designationOptions, $lead->designation ?? null);
         }
 
+        $leadSources = array_values(array_map(fn ($o) => $o['name'], $leadSourceOptions));
+        $leadStatuses = array_values(array_map(fn ($o) => $o['name'], $leadStatusOptions));
+        $leadPriorities = array_values(array_map(fn ($o) => $o['name'], $leadPriorityOptions));
+        $leadBifurcations = array_values(array_map(fn ($o) => $o['name'], $leadBifurcationOptions));
+        $designations = array_values(array_map(fn ($o) => $o['name'], $designationOptions));
         $leadCategories = $leadPriorities;
 
-        return compact('leadSources', 'leadStatuses', 'leadPriorities', 'leadCategories', 'leadBifurcations', 'designations');
+        return compact(
+            'leadSources',
+            'leadStatuses',
+            'leadPriorities',
+            'leadCategories',
+            'leadBifurcations',
+            'designations',
+            'leadSourceOptions',
+            'leadStatusOptions',
+            'leadPriorityOptions',
+            'leadBifurcationOptions',
+            'designationOptions'
+        );
     }
 
     protected function appendCurrentOption(array $names, $current): array
@@ -2016,7 +2733,40 @@ class LeadsController extends Controller
         return $names;
     }
 
+    /**
+     * @param  array<int, array{id:?int,name:string,status:?string}>  $options
+     * @return array<int, array{id:?int,name:string,status:?string}>
+     */
+    protected function appendCurrentSettingOption(array $options, $current): array
+    {
+        $current = trim((string) $current);
+        if ($current === '') {
+            return $options;
+        }
+        foreach ($options as $opt) {
+            if (strcasecmp((string) ($opt['name'] ?? ''), $current) === 0) {
+                return $options;
+            }
+        }
+        $options[] = ['id' => null, 'name' => $current, 'status' => 'active'];
+
+        return $options;
+    }
+
     protected function crmSettingNamesFrom(string $model): array
+    {
+        return array_values(array_map(
+            fn ($o) => $o['name'],
+            $this->crmSettingOptionsFrom($model)
+        ));
+    }
+
+    /**
+     * Active CRM setting rows as {id, name, status} for API dropdowns.
+     *
+     * @return array<int, array{id:int,name:string,status:?string}>
+     */
+    protected function crmSettingOptionsFrom(string $model): array
     {
         try {
             $query = $model::query()->orderBy('name');
@@ -2028,10 +2778,34 @@ class LeadsController extends Controller
                 });
             }
 
-            return $query->pluck('name')->filter()->unique()->values()->all();
+            return $query->get(['id', 'name', 'status'])
+                ->map(fn ($row) => [
+                    'id' => (int) $row->id,
+                    'name' => (string) $row->name,
+                    'status' => $row->status ?? 'active',
+                ])
+                ->filter(fn ($row) => trim($row['name']) !== '')
+                ->unique('name')
+                ->values()
+                ->all();
         } catch (\Throwable $e) {
             return [];
         }
+    }
+
+    protected function matchCrmSettingId(array $options, $name): ?int
+    {
+        $name = trim((string) $name);
+        if ($name === '') {
+            return null;
+        }
+        foreach ($options as $opt) {
+            if (strcasecmp((string) ($opt['name'] ?? ''), $name) === 0) {
+                return isset($opt['id']) ? (int) $opt['id'] : null;
+            }
+        }
+
+        return null;
     }
 
     protected function uploadedFileToRows($file): array
@@ -2047,6 +2821,11 @@ class LeadsController extends Controller
             throw new \RuntimeException('Please save the Excel file as .xlsx or .csv and upload again.');
         }
 
+        return $this->csvPathToRows($path);
+    }
+
+    protected function csvPathToRows(string $path): array
+    {
         $rows = [];
         $handle = fopen($path, 'r');
         if ($handle === false) {

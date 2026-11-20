@@ -1,0 +1,128 @@
+{
+  "info": {
+    "_postman_id": "a1b2c3d4-tally-tizzy-001",
+    "name": "Tizzy ↔ Tally API",
+    "description": "Tally integration with Tizzy SuperAdmin.\n\nAuth: use environment variable `tally_api_key` (from Tizzy `.env` → TALLY_API_KEY).\nDo NOT use CRM employee login tokens.\n\nFlow:\n1. GET pending orders\n2. GET one order\n3. POST ack (optional)\n4. POST invoice",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "auth": {
+    "type": "bearer",
+    "bearer": [
+      {
+        "key": "token",
+        "value": "{{tally_api_key}}",
+        "type": "string"
+      }
+    ]
+  },
+  "variable": [
+    {
+      "key": "base_url",
+      "value": "https://stagingsuperadmin.tizzygroup.com/api/tally"
+    },
+    {
+      "key": "order_id",
+      "value": "392"
+    }
+  ],
+  "item": [
+    {
+      "name": "1. Get pending orders",
+      "request": {
+        "method": "GET",
+        "header": [
+          {
+            "key": "Accept",
+            "value": "application/json"
+          }
+        ],
+        "url": {
+          "raw": "{{base_url}}/orders/pending?limit=50",
+          "host": ["{{base_url}}"],
+          "path": ["orders", "pending"],
+          "query": [
+            {
+              "key": "limit",
+              "value": "50"
+            }
+          ]
+        },
+        "description": "Pull orders waiting for Tally sync."
+      },
+      "response": []
+    },
+    {
+      "name": "2. Get one order",
+      "request": {
+        "method": "GET",
+        "header": [
+          {
+            "key": "Accept",
+            "value": "application/json"
+          }
+        ],
+        "url": {
+          "raw": "{{base_url}}/orders/{{order_id}}",
+          "host": ["{{base_url}}"],
+          "path": ["orders", "{{order_id}}"]
+        },
+        "description": "Fetch a single order by id. Set `order_id` collection/env variable."
+      },
+      "response": []
+    },
+    {
+      "name": "3. Acknowledge order",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Accept",
+            "value": "application/json"
+          },
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"tally_ref\": \"TV-001\",\n  \"status\": \"received\"\n}"
+        },
+        "url": {
+          "raw": "{{base_url}}/orders/{{order_id}}/ack",
+          "host": ["{{base_url}}"],
+          "path": ["orders", "{{order_id}}", "ack"]
+        },
+        "description": "Mark order as received/synced in Tally (optional)."
+      },
+      "response": []
+    },
+    {
+      "name": "4. Post invoice",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Accept",
+            "value": "application/json"
+          },
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"order_id\": {{order_id}},\n  \"order_no\": \"ORD00284\",\n  \"invoice_no\": \"TI/2026/001\",\n  \"invoice_date\": \"2026-11-17\",\n  \"tally_ref\": \"TV-001\",\n  \"irn\": null,\n  \"pdf_url\": null,\n  \"amounts\": {\n    \"subtotal\": 1716,\n    \"gst_amount\": 308.88,\n    \"total_amount\": 2024.88\n  }\n}"
+        },
+        "url": {
+          "raw": "{{base_url}}/invoices",
+          "host": ["{{base_url}}"],
+          "path": ["invoices"]
+        },
+        "description": "Push Tally invoice back to Tizzy. `invoice_no` required. Provide `order_id` or `order_no`."
+      },
+      "response": []
+    }
+  ]
+}

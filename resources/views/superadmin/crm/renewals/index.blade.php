@@ -38,7 +38,7 @@
                 @if ($dateTo)
                     <input type="hidden" name="to" value="{{ $dateTo }}">
                 @endif
-                <input type="text" name="search" value="{{ $searchQuery }}" placeholder="Search Customers" autocomplete="off">
+                <input type="text" id="partnerSearch" name="search" value="{{ $searchQuery }}" placeholder="Search Customers" autocomplete="off">
                 <i data-lucide="search"></i>
             </form>
         </div>
@@ -95,6 +95,7 @@
                     <td>Customer Information</td>
                     <td>Contact Information</td>
                     <td>Plan</td>
+                    <td>Domain</td>
                     <td>Status</td>
                 </tr>
             </thead>
@@ -139,6 +140,7 @@
                                 </p>
                             </div>
                         </td>
+                        <td data-label="Domain">{{ $row['domain'] ?: '—' }}</td>
                         <td class="renewal-status" data-label="Status">
                             <div>
                                 <span class="badge {{ $row['status'] === 'active' ? 'renewal-active' : 'expiring' }}">{{ $row['status_label'] }}</span>
@@ -151,7 +153,7 @@
                     </tr>
                 @empty
                     <tr class="crm-quo-row crm-renewal-row crm-renewal-empty table-row">
-                        <td colspan="5">No CRM orders with a renewal date.</td>
+                        <td colspan="6">No CRM orders with a renewal date.</td>
                     </tr>
                 @endforelse
             </tbody>
@@ -179,14 +181,109 @@
 
 <script>
 document.addEventListener('DOMContentLoaded', function () {
-    document.querySelectorAll('tr.table-row[data-href]').forEach(function (row) {
-        row.addEventListener('click', function (e) {
-            if (e.target.closest('a, button, input, label, select')) {
-                return;
-            }
-            window.location.href = row.getAttribute('data-href');
+    function bindRowClicks() {
+        document.querySelectorAll('tr.table-row[data-href]').forEach(function (row) {
+            row.onclick = function (e) {
+                if (e.target.closest('a, button, input, label, select')) {
+                    return;
+                }
+                var href = row.getAttribute('data-href');
+                if (href) {
+                    window.location.href = href;
+                }
+            };
         });
-    });
+    }
+
+    bindRowClicks();
+
+    var searchInput = document.getElementById('partnerSearch');
+    var searchForm = document.querySelector('form.table-search');
+    var searchTimer = null;
+    var searchAbortCtrl = null;
+
+    function doLiveSearch() {
+        if (!searchForm) return;
+
+        if (searchAbortCtrl) {
+            searchAbortCtrl.abort();
+        }
+        searchAbortCtrl = new AbortController();
+
+        var formData = new FormData(searchForm);
+        var params = new URLSearchParams(formData);
+        var url = searchForm.action + '?' + params.toString();
+        var tbody = document.querySelector('tbody.table-body, .common-table-card tbody');
+        if (tbody) {
+            tbody.style.opacity = '0.55';
+            tbody.style.transition = 'opacity 0.2s';
+        }
+
+        fetch(url, {
+            signal: searchAbortCtrl.signal,
+            headers: { 'X-Requested-With': 'XMLHttpRequest' }
+        })
+            .then(function (res) { return res.text(); })
+            .then(function (html) {
+                var parser = new DOMParser();
+                var doc = parser.parseFromString(html, 'text/html');
+
+                var newTitle = doc.querySelector('.crm-quo-title');
+                var curTitle = document.querySelector('.crm-quo-title');
+                if (newTitle && curTitle) {
+                    curTitle.innerHTML = newTitle.innerHTML;
+                }
+
+                var newTbody = doc.querySelector('tbody.table-body, .common-table-card tbody');
+                if (newTbody && tbody) {
+                    tbody.innerHTML = newTbody.innerHTML;
+                    tbody.style.opacity = '1';
+                }
+
+                var newPagination = doc.querySelector('.table-pagination');
+                var curPagination = document.querySelector('.table-pagination');
+                if (newPagination && curPagination) {
+                    curPagination.innerHTML = newPagination.innerHTML;
+                } else if (!newPagination && curPagination) {
+                    curPagination.innerHTML = '';
+                }
+
+                var filterPanelSearch = document.querySelector('#filterPanel input[name="search"]');
+                if (filterPanelSearch && searchInput) {
+                    filterPanelSearch.value = searchInput.value;
+                }
+
+                window.history.replaceState({}, '', url);
+                if (window.lucide) {
+                    lucide.createIcons();
+                }
+                bindRowClicks();
+            })
+            .catch(function (err) {
+                if (err.name !== 'AbortError' && tbody) {
+                    tbody.style.opacity = '1';
+                }
+            });
+    }
+
+    if (searchInput && searchForm) {
+        searchInput.addEventListener('input', function () {
+            clearTimeout(searchTimer);
+            searchTimer = setTimeout(doLiveSearch, 250);
+        });
+        searchInput.addEventListener('keyup', function (e) {
+            if (e.key === 'Enter') {
+                e.preventDefault();
+                clearTimeout(searchTimer);
+                doLiveSearch();
+            }
+        });
+        searchForm.addEventListener('submit', function (e) {
+            e.preventDefault();
+            clearTimeout(searchTimer);
+            doLiveSearch();
+        });
+    }
 });
 </script>
 @endsection

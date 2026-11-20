@@ -36,6 +36,9 @@ class ChatController extends WebChatController
 
     public function show(int $id)
     {
+        if ($this->canSee($id)) {
+            $this->markRead($id);
+        }
         $chat = $this->chatDetail($id);
         if (!$chat) {
             return response()->json([
@@ -54,7 +57,6 @@ class ChatController extends WebChatController
 
     public function message(Request $request, int $id)
     {
-        $request->validate(['message' => 'required|string|max:5000']);
         if (!$this->canSee($id)) {
             return response()->json([
                 'success' => false,
@@ -63,7 +65,7 @@ class ChatController extends WebChatController
             ], 404);
         }
 
-        $this->addMessage($id, trim($request->input('message')));
+        $this->saveChatMessage($request, $id);
 
         return response()->json([
             'success' => true,
