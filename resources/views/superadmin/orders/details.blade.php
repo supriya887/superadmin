@@ -1,430 +1,532 @@
 @extends('superadmin.layouts.app')
 
+@section('content')
 @php
-    $detailStatus = strtolower(trim((string) ($order->resolved_status ?? $order->status ?? 'pending')));
-    if ($detailStatus === '') {
-        $detailStatus = 'pending';
+    $custName = $order->customer_company_name ?: ($order->customer_name ?? '—');
+    $custInitial = strtoupper(substr(trim((string) $custName), 0, 1)) ?: 'C';
+    $partnerName = $order->partner_company_name ?? $order->partner_name ?? '—';
+    $partnerInitial = strtoupper(substr(trim((string) $partnerName), 0, 1)) ?: 'P';
+    $orderNoDisplay = trim((string) ($order->order_no ?? '')) !== ''
+        ? (string) $order->order_no
+        : ('ORD' . str_pad((string) $order->id, 5, '0', STR_PAD_LEFT));
+    $enrollmentLabel = $enrollmentType ?? 'New Service';
+    $einvoice = $einvoice ?? [];
+    $statusClass = $detailStatusOk ? 'approved' : ($detailStatusRejected ? 'inactive' : 'pending');
+    $paymentStatusLabel = $detailStatusOk ? 'Paid' : $detailStatusLabel;
+    $txnId = trim((string) ($order->transaction_id ?? $order->payment_txn_id ?? $order->txn_id ?? ''));
+    if ($txnId === '') {
+        $txnId = 'TXN' . str_pad((string) $order->id, 5, '0', STR_PAD_LEFT);
     }
-    $detailStatusOk = in_array($detailStatus, ['completed', 'paid', 'success', 'active'], true);
-    $detailStatusRejected = in_array($detailStatus, ['rejected', 'cancelled', 'failed'], true);
-    $detailStatusBadge = $detailStatusOk
-        ? 'bg-success'
-        : ($detailStatusRejected ? 'bg-danger' : 'bg-warning text-dark');
-    $detailRejectionReason = '';
-    if ($detailStatusRejected) {
-        $detailRejectionReason = method_exists($order, 'displayCancellationReason')
-            ? trim((string) $order->displayCancellationReason())
-            : trim((string) preg_replace('/<!--\s*PAYMENT_RETRY:.*$/is', '', (string) ($order->order_note ?? '')));
-    }
-    $detailStatusLabel = $detailStatusOk
-        ? 'Active'
-        : ($detailStatusRejected
-            ? 'Cancelled'
-            : ($detailStatus === 'processing' ? 'Processing' : ucfirst($detailStatus)));
-
-    $hasPoData = !empty($order->po_mode ?? null) || !empty($order->po_number ?? null) || !empty($order->po_document_url ?? null) || !empty($order->po_journey_status ?? null);
-    $journey = strtolower((string) ($order->po_journey_status ?? ''));
-    $isB2bOrder = strtolower((string) ($order->resolved_order_type ?? $order->order_type ?? 'b2c')) === 'b2b';
-    $creditNote = $creditNote ?? null;
-    $creditNoteSkipReason = $creditNoteSkipReason ?? null;
-    $orderTypeLabel = strtoupper((string) ($order->resolved_order_type ?? 'b2c'));
-
-    $orderActionUrl = \Illuminate\Support\Facades\Route::has('superadmin.orders.action')
-        ? route('superadmin.orders.action', $order->id)
-        : url('/superadmin/orders-action/' . $order->id);
-    $canActivate = in_array($detailStatus, ['pending', 'processing'], true);
-    $canCancel = $detailStatusOk && !empty($orderCanBeCancelled);
-
-    $forcePlaced = $detailStatusOk;
-    $poDone = $forcePlaced || in_array($journey, ['po_done', 'aadhar_done', 'otp_done', 'placed'], true);
-    $placedDone = $forcePlaced || $journey === 'placed';
-    $poSteps = [
-        ['label' => 'PO', 'done' => $poDone],
-        ['label' => 'Placed', 'done' => $placedDone],
-    ];
-    $modeLabel = strtolower((string) ($order->po_mode ?? ''));
 @endphp
 
-@push('styles')
-<style>
-    .od-label { font-size: .75rem; color: #6c757d; margin-bottom: .15rem; }
-    .od-value { font-weight: 500; word-break: break-word; }
-    .od-step-dot {
-        width: 26px; height: 26px; border-radius: 50%;
-        display: inline-flex; align-items: center; justify-content: center;
-        font-size: .75rem; font-weight: 700;
-        background: #ced4da; color: #6c757d;
-    }
-    .od-step-dot.done { background: #1e58b4; color: #fff; }
-</style>
-@endpush
-
-@section('content')
-<div class="row">
-    <div class="col-12 mt-2">
-        <div class="page-title-box d-flex flex-wrap align-items-center justify-content-between gap-2">
-            <div>
-                <h4 class="mb-1">Order Details</h4>
-                <ol class="breadcrumb m-0">
-                    <li class="breadcrumb-item"><a href="{{ route('superadmin.orders.index') }}">Orders</a></li>
-                    <li class="breadcrumb-item active">#{{ $order->order_no }}</li>
-                </ol>
-            </div>
-            <a href="{{ route('superadmin.orders.index') }}" class="btn btn-sm btn-outline-secondary">
-                <i class="ti ti-arrow-left me-1"></i> Back
-            </a>
+<div class="page-header">
+    <div>
+        <div class="breadcrumb welcome-text">
+            <p>
+                <a href="{{ route('superadmin.dashboard') }}">Dashboard</a>
+                <span>/</span>
+                <a href="{{ route('superadmin.orders.index') }}">{{ $orderTypeLabel ?? 'Orders' }}</a>
+                <span>/</span>
+                <span>Order</span>
+            </p>
         </div>
+        <h2>Order Detail</h2>
     </div>
 
-    @if (session('success'))
-        <div class="col-12">
-            <div class="alert alert-success">{{ session('success') }}</div>
-        </div>
-    @endif
-    @if (session('error'))
-        <div class="col-12">
-            <div class="alert alert-danger">{{ session('error') }}</div>
-        </div>
-    @endif
+    <div class="back">
+        <div class="approval-btn">
+            @if ($canActivate)
+                <a href="javascript:void(0)"
+                   class="approved js-detail-order-action"
+                   data-action="active"
+                   @if(!empty($isDomainSelectable)) style="opacity:0.6;pointer-events:auto;" title="Please confirm domain before activating" @endif>
+                    Approve
+                </a>
+                @if(!empty($isDomainSelectable))
+                    <span class="badge pending small" id="domainWarnBadge">Confirm domain required</span>
+                @endif
+            @endif
 
-    <div class="col-12 mb-3">
-        <div class="card border-0 shadow-sm">
-            <div class="card-body">
-                <div class="d-flex flex-wrap justify-content-between align-items-start gap-3">
-                    <div>
-                        <div class="d-flex flex-wrap align-items-center gap-2 mb-2">
-                            <h5 class="mb-0">Order #{{ $order->order_no }}</h5>
-                            <span id="detail_status_badge" class="badge {{ $detailStatusBadge }}">{{ $detailStatusLabel }}</span>
-                            <span class="badge bg-light text-dark border">{{ $orderTypeLabel }}</span>
-                        </div>
-                        <div class="small text-muted">
-                            Created {{ !empty($order->created_at) ? \Illuminate\Support\Carbon::parse($order->created_at)->format('d M Y') : '—' }}
-                            <span class="mx-1">·</span>
-                            Updated {{ !empty($order->updated_at) ? \Illuminate\Support\Carbon::parse($order->updated_at)->format('d M Y') : '—' }}
-                        </div>
-                        @if ($detailRejectionReason !== '')
-                            <div id="detail_rejection_display" class="alert alert-danger py-2 px-3 mt-3 mb-0 small">
-                                <strong>Cancellation reason:</strong>
-                                <span id="detail_rejection_text">{{ $detailRejectionReason }}</span>
-                            </div>
-                        @else
-                            <div id="detail_rejection_display" class="alert alert-danger py-2 px-3 mt-3 mb-0 small d-none">
-                                <strong>Cancellation reason:</strong>
-                                <span id="detail_rejection_text"></span>
-                            </div>
-                        @endif
-                    </div>
-                    <div class="d-flex flex-wrap gap-2">
-                        @if ($canActivate)
-                            <button type="button" class="btn btn-sm btn-success js-detail-order-action" data-action="active">
-                                <i class="ti ti-circle-check me-1"></i> Set Active
-                            </button>
-                        @endif
-                        @if ($canCancel)
-                            <button type="button" class="btn btn-sm btn-danger js-detail-order-action" data-action="cancel">
-                                <i class="ti ti-circle-x me-1"></i> Cancel Order
-                            </button>
-                        @endif
-                        @if ($detailStatusOk)
-                            <a href="{{ url('/superadmin/orders-invoice/' . $order->id) }}" target="_blank" class="btn btn-sm btn-primary">
-                                <i class="ti ti-file-invoice me-1"></i> View Invoice
-                            </a>
-                        @endif
-                    </div>
-                </div>
-            </div>
+            @if ($orderCanBeCancelled)
+                <a href="javascript:void(0)" class="inactive js-detail-order-action" data-action="cancel">
+                    Reject
+                </a>
+            @endif
         </div>
-    </div>
 
-    <div class="col-12 mb-3">
-        <div class="card border-0 shadow-sm">
-            <div class="card-body">
-                <div class="row g-3">
-                    <div class="col-6 col-md-4 col-xl-2">
-                        <div class="od-label">Plan</div>
-                        <div class="od-value">{{ $order->resolved_plan_name ?? '—' }}</div>
-                    </div>
-                    <div class="col-6 col-md-4 col-xl-2">
-                        <div class="od-label">Domain</div>
-                        <div class="od-value">{{ $order->domain_name ?? '—' }}</div>
-                    </div>
-                    <div class="col-6 col-md-4 col-xl-2">
-                        <div class="od-label">Order</div>
-                        <div class="od-value">#{{ $order->order_no }}</div>
-                    </div>
-                    <div class="col-6 col-md-4 col-xl-2">
-                        <div class="od-label">Type</div>
-                        <div class="od-value">{{ $orderTypeLabel }}</div>
-                    </div>
-                    <div class="col-6 col-md-4 col-xl-2">
-                        <div class="od-label">Amount</div>
-                        <div class="od-value">₹{{ number_format((float) ($order->resolved_amount ?? 0), 2) }}</div>
-                    </div>
-                    <div class="col-6 col-md-4 col-xl-2">
-                        <div class="od-label">Credit Used</div>
-                        <div class="od-value">₹{{ number_format((float) ($order->resolved_credit_used ?? 0), 2) }}</div>
-                    </div>
-                </div>
-            </div>
-        </div>
-    </div>
-
-    <div class="col-lg-5 mb-3">
-        <div class="card border-0 shadow-sm h-100">
-            <div class="card-body">
-                <h6 class="mb-3">Customer</h6>
-                <div class="fw-semibold fs-5 mb-1">{{ $order->customer_name ?? '—' }}</div>
-                <div class="small text-muted mb-3">ID {{ str_pad((string) ($order->user_id ?? 0), 5, '0', STR_PAD_LEFT) }}</div>
-                <div class="row g-3">
-                    <div class="col-sm-6">
-                        <div class="od-label">Email</div>
-                        <div class="od-value">{{ $order->customer_email ?? '—' }}</div>
-                    </div>
-                    <div class="col-sm-6">
-                        <div class="od-label">Mobile</div>
-                        <div class="od-value">{{ $order->customer_mobile ?? '—' }}</div>
-                    </div>
-                    <div class="col-sm-6">
-                        <div class="od-label">Company</div>
-                        <div class="od-value">{{ $order->customer_company_name ?? '—' }}</div>
-                    </div>
-                    <div class="col-sm-6">
-                        <div class="od-label">PAN</div>
-                        <div class="od-value">{{ $order->customer_pan ?? '—' }}</div>
-                    </div>
-                    <div class="col-sm-6">
-                        <div class="od-label">GSTIN</div>
-                        <div class="od-value">{{ $order->customer_gstin ?? '—' }}</div>
-                    </div>
-                    <div class="col-12">
-                        <div class="od-label">Billing address</div>
-                        <div class="od-value">{{ $order->customer_billing_address ?? '—' }}</div>
-                    </div>
-                </div>
-            </div>
-        </div>
-    </div>
-
-    <div class="col-lg-7 mb-3">
-        <div class="card border-0 shadow-sm h-100">
-            <div class="card-body">
-                <h6 class="mb-3">Order Items</h6>
-                <div class="table-responsive">
-                    <table class="table table-sm table-hover align-middle mb-0">
-                        <thead class="table-light">
-                            <tr>
-                                <th>Subscription ID</th>
-                                <th>Item</th>
-                                <th>Description</th>
-                                <th class="text-end">Qty</th>
-                                <th class="text-end">Unit Price</th>
-                                <th class="text-end">Total</th>
-                            </tr>
-                        </thead>
-                        <tbody>
-                            @forelse ($invoiceItems as $item)
-                                <tr>
-                                    <td class="text-muted">{{ $item['subscription_id'] ?? '—' }}</td>
-                                    <td>{{ $item['name'] ?? '—' }}</td>
-                                    <td class="text-muted">{{ $item['description'] ?: '—' }}</td>
-                                    <td class="text-end">{{ (int) ($item['quantity'] ?? 1) }}</td>
-                                    <td class="text-end">₹{{ number_format((float) ($item['unit_price'] ?? 0), 2) }}</td>
-                                    <td class="text-end">₹{{ number_format((float) ($item['total'] ?? 0), 2) }}</td>
-                                </tr>
-                            @empty
-                                <tr>
-                                    <td colspan="6" class="text-center text-muted py-3">No line items</td>
-                                </tr>
-                            @endforelse
-                        </tbody>
-                    </table>
-                </div>
-            </div>
-        </div>
-    </div>
-
-    @if (!empty($creditNote))
-        <div class="col-12 mb-3">
-            <div class="card border-0 shadow-sm">
-                <div class="card-body">
-                    <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
-                        <h6 class="mb-0">Credit Note</h6>
-                        <div class="d-flex flex-wrap gap-2">
-                            @if (!empty($creditNote['credit_note_link']))
-                                <a href="{{ $creditNote['credit_note_link'] }}" target="_blank" rel="noopener" class="btn btn-sm btn-outline-primary">
-                                    View Credit Note
-                                </a>
-                            @endif
-                            <form method="post" action="{{ route('superadmin.orders.regenerate_credit_note', ['id' => $order->id]) }}" class="d-inline">
-                                @csrf
-                                <button type="submit" class="btn btn-sm btn-outline-secondary" onclick="return confirm('Regenerate credit note PDF with correct license quantity?');">
-                                    Regenerate PDF
-                                </button>
-                            </form>
-                        </div>
-                    </div>
-                    <div class="row g-3">
-                        <div class="col-md-4">
-                            <div class="od-label">CN No</div>
-                            <div class="od-value">{{ $creditNote['credit_note_no'] ?? '—' }}</div>
-                        </div>
-                        <div class="col-md-4">
-                            <div class="od-label">Amount</div>
-                            <div class="od-value">₹{{ number_format((float) ($creditNote['credit_note_amount'] ?? 0), 2) }}</div>
-                        </div>
-                        <div class="col-md-4">
-                            <div class="od-label">Status</div>
-                            <div class="od-value">
-                                @php
-                                    $cnStatus = strtolower(trim((string) ($creditNote['credit_note_status'] ?? 'pending')));
-                                    $cnStatusLabel = match ($cnStatus) {
-                                        'credited', 'paid' => 'Credited',
-                                        'issued' => 'Issued',
-                                        'cancelled', 'canceled' => 'Issued',
-                                        default => ucfirst($cnStatus),
-                                    };
-                                @endphp
-                                {{ $cnStatusLabel }}
-                            </div>
-                        </div>
-                    </div>
-                </div>
-            </div>
-        </div>
-    @elseif ($detailStatusRejected)
-        <div class="col-12 mb-3">
-            <div class="card border-0 shadow-sm">
-                <div class="card-body">
-                    <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-2">
-                        <h6 class="mb-0">Credit Note</h6>
-                        <form method="post" action="{{ route('superadmin.orders.generate_credit_note', ['id' => $order->id]) }}" class="d-inline">
-                            @csrf
-                            <button type="submit" class="btn btn-sm btn-primary" onclick="return confirm('Generate a credit note for this cancelled order?');">
-                                Generate Credit Note
-                            </button>
-                        </form>
-                    </div>
-                    <div class="alert alert-warning py-2 px-3 mb-0 small">
-                        {{ $creditNoteSkipReason ?: 'Credit note was not generated for this cancelled order.' }}
-                    </div>
-                </div>
-            </div>
-        </div>
-    @endif
-
-    @if ($isB2bOrder || $hasPoData)
-        <div class="col-12 mb-3">
-            <div class="card border-0 shadow-sm">
-                <div class="card-body">
-                    <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
-                        <h6 class="mb-0">PO Journey</h6>
-                        @if (!empty($order->po_document_url) && $modeLabel === 'uploaded')
-                            <a href="{{ $order->po_document_url }}" target="_blank" rel="noopener" class="btn btn-sm btn-outline-primary">
-                                <i class="ti ti-file-text me-1"></i> View PO Document
-                            </a>
-                        @elseif ($hasPoData || !empty($order->po_number))
-                            <a href="{{ route('superadmin.orders.po_pdf', ['id' => $order->id]) }}" target="_blank" rel="noopener" class="btn btn-sm btn-outline-primary">
-                                <i class="ti ti-file-text me-1"></i> View PO Document
-                            </a>
-                        @endif
-                    </div>
-
-                    <div class="d-flex justify-content-center mb-4">
-                        <div class="position-relative w-100" style="max-width:320px;">
-                            <div class="position-absolute start-0 end-0" style="top:12px;height:2px;background:#dee2e6;"></div>
-                            <div class="d-flex justify-content-between position-relative">
-                                @foreach ($poSteps as $step)
-                                    <div class="text-center" style="width:90px;">
-                                        <span class="od-step-dot {{ $step['done'] ? 'done' : '' }}">{{ $step['done'] ? '✓' : '' }}</span>
-                                        <div class="small mt-2 {{ $step['done'] ? 'fw-semibold' : 'text-muted' }}">{{ $step['label'] }}</div>
-                                    </div>
-                                @endforeach
-                            </div>
-                        </div>
-                    </div>
-
-                    <div class="row g-3">
-                        <div class="col-6 col-md-3">
-                            <div class="od-label">PO Mode</div>
-                            <div class="od-value">
-                                @if ($modeLabel === 'uploaded')
-                                    <span class="badge bg-info text-dark">Uploaded</span>
-                                @elseif ($modeLabel === 'generated')
-                                    <span class="badge bg-secondary">Generated</span>
-                                @else
-                                    {{ ucfirst((string) ($order->po_mode ?? '—')) }}
-                                @endif
-                            </div>
-                        </div>
-                        <div class="col-6 col-md-3">
-                            <div class="od-label">PO Number</div>
-                            <div class="od-value">{{ $order->po_number ?? '—' }}</div>
-                        </div>
-                        <div class="col-6 col-md-3">
-                            <div class="od-label">PO Date</div>
-                            <div class="od-value">{{ !empty($order->po_date) ? \Illuminate\Support\Carbon::parse($order->po_date)->format('d M Y') : '—' }}</div>
-                        </div>
-                        <div class="col-6 col-md-3">
-                            <div class="od-label">PO Amount</div>
-                            <div class="od-value">₹{{ number_format((float) ($order->po_amount ?? 0), 2) }}</div>
-                        </div>
-                        <div class="col-6 col-md-3">
-                            <div class="od-label">Status</div>
-                            <div class="od-value">{{ $placedDone ? 'Placed' : ucwords(str_replace('_', ' ', (string) ($order->po_journey_status ?? 'po_pending'))) }}</div>
-                        </div>
-                    </div>
-                </div>
-            </div>
-        </div>
-    @endif
-
-    <div class="col-12 mb-4">
-        <div class="card border-0 shadow-sm">
-            <div class="card-body">
-                <div class="d-flex flex-wrap align-items-center justify-content-between gap-2 mb-2">
-                    <h6 class="mb-0">Status actions</h6>
-                    <span class="badge {{ $detailStatusBadge }}">{{ $detailStatusLabel }}</span>
-                </div>
-                <div class="d-flex flex-wrap gap-2 align-items-center">
-                    @if ($canActivate)
-                        <button type="button" class="btn btn-sm btn-success js-detail-order-action" data-action="active">
-                            <i class="ti ti-circle-check me-1"></i> Set Active
-                        </button>
-                    @endif
-                    @if ($canCancel)
-                        <button type="button" class="btn btn-sm btn-danger js-detail-order-action" data-action="cancel">
-                            <i class="ti ti-circle-x me-1"></i> Cancel Order
-                        </button>
-                    @elseif ($detailStatusOk && empty($orderCanBeCancelled) && !empty($orderCancellationBlockReason))
-                        <div class="alert alert-danger py-2 px-3 mb-0 small">{{ $orderCancellationBlockReason }}</div>
-                    @elseif ($detailStatusRejected)
-                        <div class="alert alert-secondary py-2 px-3 mb-0 small">Order is cancelled.</div>
-                    @endif
-                    @if ($detailStatusOk)
-                        <a href="{{ url('/superadmin/orders-invoice/' . $order->id) }}" target="_blank" class="btn btn-sm btn-primary">
-                            <i class="ti ti-file-invoice me-1"></i> View Invoice
-                        </a>
-                    @endif
-                </div>
-            </div>
-        </div>
+        <a href="{{ route('superadmin.orders.index') }}" class="back-btn">
+            <i data-lucide="arrow-left"></i>
+            <span>Back</span>
+        </a>
     </div>
 </div>
 
-<div class="modal fade" id="detailActionConfirmModal" tabindex="-1" aria-hidden="true">
-    <div class="modal-dialog modal-dialog-centered">
-        <div class="modal-content">
-            <div class="modal-header">
-                <h5 class="modal-title" id="detailConfirmTitle">Confirm</h5>
-                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
-            </div>
-            <div class="modal-body">
-                <p id="detailConfirmMessage" class="mb-0">Are you sure?</p>
-            </div>
-            <div class="modal-footer">
-                <button type="button" class="btn btn-light" data-bs-dismiss="modal">No</button>
-                <button type="button" class="btn btn-primary" id="detailConfirmActionBtn">Yes</button>
-            </div>
+@if (session('success'))
+    <div class="alert alert-success alert-dismissible fade show mb-3">
+        {{ session('success') }}
+        <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Close"></button>
+    </div>
+@endif
+
+@if (session('error'))
+    <div class="alert alert-danger alert-dismissible fade show mb-3">
+        {{ session('error') }}
+        <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Close"></button>
+    </div>
+@endif
+
+@if ($detailRejectionReason !== '')
+    <div class="alert alert-danger py-2 px-3 mb-3 small">
+        <strong>Cancellation reason:</strong> <span>{{ $detailRejectionReason }}</span>
+    </div>
+@endif
+
+<div class="customer-dashboard">
+    <div class="order-dashboard-grid">
+
+        <!-- LEFT CONTENT -->
+        <main class="customer-content">
+
+            @if ($isB2bOrder)
+            <section class="common-table-section">
+                <div class="common-table-card p-16">
+                    <div class="card-header">
+                        <h3>
+                            <i data-lucide="users-round"></i>
+                            Partner Information
+                        </h3>
+                        <span class="approve-btn">Active</span>
+                    </div>
+
+                    <div class="order-flex">
+                        <div class="customer">
+                            <div class="avatar purple">{{ $partnerInitial }}</div>
+                            <div class="partner-info">
+                                <div class="partner-head">
+                                    <h5>{{ $partnerName }}</h5>
+                                </div>
+                                <div class="partner-meta">
+                                    <span class="partner-id">
+                                        Partners ID : {{ $order->partner_code ?? $order->partner_id ?? '—' }}
+                                    </span>
+                                    @if(!empty($order->partner_contact_name) && $order->partner_contact_name !== '-')
+                                    <span class="partner-user">
+                                        <i data-lucide="user"></i>
+                                        {{ $order->partner_contact_name }}
+                                    </span>
+                                    @endif
+                                </div>
+                            </div>
+                        </div>
+
+                        <div class="partner-contact">
+                            <div class="contact-item">
+                                <label>Email</label>
+                                <p>{{ $order->partner_email ?? '—' }}</p>
+                            </div>
+                            <div class="contact-item">
+                                <label>Contact No.</label>
+                                <p>{{ $order->partner_mobile ?? '—' }}</p>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </section>
+            @endif
+
+            <section class="common-table-section">
+                <div class="common-table-card p-16">
+                    <div class="card-header">
+                        <h3>
+                            <i data-lucide="circle-user"></i>
+                            Customer Information
+                        </h3>
+                        <span class="approve-btn {{ $statusClass }}">{{ $detailStatusLabel }}</span>
+                    </div>
+
+                    <div class="customer">
+                        <div class="avatar blue">{{ $custInitial }}</div>
+                        <div>
+                            <h5>{{ $custName }}</h5>
+                            <div class="order-id">
+                                <span>Customer Id : {{ str_pad((string) ($order->user_id ?? 0), 5, '0', STR_PAD_LEFT) }}</span>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="order-info-list">
+                        <div class="info-item">
+                            <label>Full Name</label>
+                            <p>{{ $order->customer_name ?? '—' }}</p>
+                        </div>
+                        <div class="info-item">
+                            <label>Email</label>
+                            <p>{{ $order->customer_email ?? '—' }}</p>
+                        </div>
+                        <div class="info-item">
+                            <label>Contact No.</label>
+                            <p>{{ $order->customer_mobile ?? '—' }}</p>
+                        </div>
+                        <div class="info-item">
+                            <label>GSTIN</label>
+                            <p>{{ $order->customer_gstin ?? '—' }}</p>
+                        </div>
+                        <div class="info-item">
+                            <label>PAN No.</label>
+                            <p>{{ $order->customer_pan ?? '—' }}</p>
+                        </div>
+                        <div class="info-item">
+                            <label>Create On</label>
+                            <p>{{ !empty($order->created_at) ? \Carbon\Carbon::parse($order->created_at)->format('d M Y') : '—' }}</p>
+                        </div>
+                        <div class="info-item address-item">
+                            <label>Address</label>
+                            <p>{{ $order->customer_billing_address ?? '—' }}</p>
+                        </div>
+                    </div>
+                </div>
+            </section>
+
+            @if(!empty($isDomainSelectable))
+            <section class="common-table-section" id="domainSelectionCard">
+                <div class="common-table-card p-16">
+                    <div class="card-header">
+                        <h3>
+                            <i data-lucide="globe"></i>
+                            Confirm Domain
+                        </h3>
+                        <span class="badge pending">Action Required</span>
+                    </div>
+                    <div id="domainContainer">
+                        <form id="updateDomainForm" action="{{ url('/superadmin/orders/' . $order->id . '/update-domain') }}" method="POST">
+                            @csrf
+                            <div class="d-flex flex-wrap align-items-center gap-2">
+                                <select name="selected_domain" id="selectedDomainInput" class="form-select form-select-sm" style="max-width: 320px;" required>
+                                    <option value="" disabled selected>Select Confirm Domain</option>
+                                    @foreach($domainOptions as $domain)
+                                        <option value="{{ $domain }}">{{ $domain }}</option>
+                                    @endforeach
+                                </select>
+                                <input type="hidden" name="domain_suggestions_json" value="{{ json_encode($domainOptions) }}">
+                                <button type="submit" id="btnConfirmDomain" class="btn btn-sm btn-primary">Confirm Domain</button>
+                            </div>
+                        </form>
+                    </div>
+                </div>
+            </section>
+            @endif
+
+            <section class="common-table-section">
+                <div class="common-table-card p-16">
+                    <div class="card-header">
+                        <h3>
+                            <i data-lucide="layers-3"></i>
+                            Subscription Details
+                        </h3>
+                        <span class="approve-btn {{ $statusClass }}">{{ $detailStatusLabel }}</span>
+                    </div>
+
+                    <div class="subscription-list">
+                        @forelse ($invoiceItems as $item)
+                        <div class="subscription-card">
+                            <div class="sub-left">
+                                <div class="sub-icon">
+                                    <img src="{{ asset('superadmin/new/images/logo.png') }}"
+                                         alt="Plan"
+                                         onerror="this.onerror=null;this.src='{{ asset('home/images/favicon/favicon-32.png') }}';">
+                                </div>
+                                <div class="sub-content">
+                                    <h4>{{ $item['name'] ?? ($order->resolved_plan_name ?? $order->plan_name ?? '—') }}</h4>
+                                    <p class="price">
+                                        ₹{{ number_format((float) ($item['unit_price'] ?? 0), 0) }}
+                                        <span>{{ !empty($item['description']) ? $item['description'] : 'Per User / Per Year' }}</span>
+                                    </p>
+                                </div>
+                            </div>
+
+                            <div class="sub-right">
+                                <span class="sub-code">
+                                    {{ $item['subscription_id'] ?? ('SUB' . str_pad((string) ($order->id ?? 0), 5, '0', STR_PAD_LEFT)) }}
+                                </span>
+                            </div>
+
+                            <div class="sub-meta">
+                                <span>
+                                    <i data-lucide="globe"></i>
+                                    <span class="js-confirmed-domain-text">{{ $confirmedDomain && $confirmedDomain !== '-' ? $confirmedDomain : '—' }}</span>
+                                </span>
+                                <span>
+                                    <i data-lucide="users"></i>
+                                    {{ (int) ($item['quantity'] ?? 1) }} Users
+                                </span>
+                                <span>
+                                    <i data-lucide="refresh-cw"></i>
+                                    {{ !empty($order->updated_at) ? \Carbon\Carbon::parse($order->updated_at)->format('d M Y') : '—' }}
+                                </span>
+                            </div>
+
+                            <!-- <div class="sub-amount">
+                                ₹{{ number_format((float) ($item['total'] ?? 0), 2) }}
+                            </div> -->
+                        </div>
+                        @empty
+                        <div class="text-center text-muted py-4">No line items found for this order.</div>
+                        @endforelse
+                    </div>
+
+                    <div class="payment-total">
+                        <span>Total Amount</span>
+                        <strong>₹{{ number_format((float) ($orderPricing['grand_total'] ?? 0), 2) }}</strong>
+                    </div>
+                </div>
+            </section>
+
+            @if (!empty($creditNote))
+            <section class="common-table-section">
+                <div class="common-table-card p-16">
+                    <div class="card-header">
+                        <h3>
+                            <i data-lucide="file-minus"></i>
+                            Credit Note
+                        </h3>
+                        @if (!empty($creditNote['credit_note_link']))
+                            <a href="{{ $creditNote['credit_note_link'] }}" target="_blank" rel="noopener" class="invoice-link">
+                                <i data-lucide="arrow-up-right"></i>
+                                View Credit Note
+                            </a>
+                        @endif
+                    </div>
+
+                    <div class="order-info-list">
+                        <div class="info-item">
+                            <label>CN No</label>
+                            <p>{{ $creditNote['credit_note_no'] ?? '—' }}</p>
+                        </div>
+                        <div class="info-item">
+                            <label>Amount</label>
+                            <p>₹{{ number_format((float) ($creditNote['credit_note_amount'] ?? 0), 2) }}</p>
+                        </div>
+                        <div class="info-item">
+                            <label>Status</label>
+                            <p>{{ $cnStatusLabel }}</p>
+                        </div>
+                    </div>
+                </div>
+            </section>
+            @endif
+
+        </main>
+
+        <!-- RIGHT SIDEBAR -->
+        <aside class="customer-info">
+
+            <section class="common-table-section">
+                <div class="common-table-card p-16">
+                    <div class="card-header">
+                        <h3>
+                            <i data-lucide="box"></i>
+                            Order Summary
+                        </h3>
+                        @if ($isB2bOrder && !empty($poPdfUrl))
+                            <a href="{{ $poPdfUrl }}" target="_blank" rel="noopener" class="invoice-link">
+                                <i data-lucide="arrow-up-right"></i>
+                                PO
+                            </a>
+                        @endif
+                    </div>
+
+                    <div class="summary-list">
+                        <div>
+                            <label>Order ID</label>
+                            <strong>{{ $orderNoDisplay }}</strong>
+                        </div>
+                        <div>
+                            <label>Enrollment Type</label>
+                            <strong>{{ $enrollmentLabel }}</strong>
+                        </div>
+                        <div>
+                            <label>Transaction Date</label>
+                            <strong>{{ !empty($order->created_at) ? \Carbon\Carbon::parse($order->created_at)->format('d M Y') : '—' }}</strong>
+                        </div>
+                        <div>
+                            <label>Payment Status</label>
+                            <strong>{{ $paymentStatusLabel }}</strong>
+                        </div>
+                        <div>
+                            <label>Amount Paid</label>
+                            <strong>₹{{ number_format((float) ($orderPricing['grand_total'] ?? 0), 2) }}</strong>
+                        </div>
+                        <div>
+                            <label>Transaction ID</label>
+                            <strong>{{ $txnId }}</strong>
+                        </div>
+                    </div>
+                </div>
+            </section>
+
+            <section class="common-table-section">
+                <div class="common-table-card p-16">
+                    <div class="card-header">
+                        <h3>
+                            <i data-lucide="receipt"></i>
+                            Payment Breakdown
+                        </h3>
+                    </div>
+
+                    <div class="summary-list">
+                        <div>
+                            <span>Service Amount</span>
+                            <strong>₹{{ number_format((float) ($orderPricing['subtotal'] ?? 0), 2) }}</strong>
+                        </div>
+
+                        @if(!empty($orderPricing['cgst']))
+                        <div>
+                            <span>CGST (9%)</span>
+                            <strong>₹{{ number_format((float) $orderPricing['cgst'], 2) }}</strong>
+                        </div>
+                        @endif
+
+                        @if(!empty($orderPricing['sgst']))
+                        <div>
+                            <span>SGST (9%)</span>
+                            <strong>₹{{ number_format((float) $orderPricing['sgst'], 2) }}</strong>
+                        </div>
+                        @endif
+
+                        @if(!empty($orderPricing['igst']))
+                        <div>
+                            <span>IGST (18%)</span>
+                            <strong>₹{{ number_format((float) $orderPricing['igst'], 2) }}</strong>
+                        </div>
+                        @endif
+
+                        @if(
+                            empty($orderPricing['cgst'])
+                            && empty($orderPricing['sgst'])
+                            && empty($orderPricing['igst'])
+                            && !empty($orderPricing['gst_amount'])
+                        )
+                        <div>
+                            <span>GST</span>
+                            <strong>₹{{ number_format((float) $orderPricing['gst_amount'], 2) }}</strong>
+                        </div>
+                        @endif
+
+                        @if(!empty($orderPricing['discount_amount']))
+                        <div>
+                            <span>Discount</span>
+                            <strong>- ₹{{ number_format((float) $orderPricing['discount_amount'], 2) }}</strong>
+                        </div>
+                        @endif
+                    </div>
+
+                    <div class="payment-total">
+                        <span>Total Amount</span>
+                        <strong>₹{{ number_format((float) ($orderPricing['grand_total'] ?? 0), 2) }}</strong>
+                    </div>
+                </div>
+            </section>
+
+            <section class="common-table-section">
+                <div class="common-table-card p-16">
+                    <div class="card-header">
+                        <h3>
+                            <i data-lucide="file-text"></i>
+                            Invoice &amp; E-Invoice Details
+                        </h3>
+                        @if ($detailStatusOk && !empty($invoiceUrl))
+                            <a href="{{ $invoiceUrl }}" target="_blank" class="invoice-link">
+                                <i data-lucide="download"></i>
+                                Invoice
+                            </a>
+                        @else
+                            <a href="javascript:void(0)" class="invoice-link" style="opacity:.5;pointer-events:none;">
+                                <i data-lucide="download"></i>
+                                Invoice
+                            </a>
+                        @endif
+                    </div>
+
+                    @php
+                        $approvalDate = $order->aadhar_verified_at
+                            ?? ($detailStatusOk ? ($order->updated_at ?? $order->created_at) : null);
+                    @endphp
+
+                    <div class="summary-list" id="invoiceSummaryList">
+                        <div class="transaction-tabs" id="invoiceDetailTabs">
+                            <div class="tab-indicator"></div>
+                            <button type="button" class="tab-btn active" data-filter="PO">PO</button>
+                            <button type="button" class="tab-btn" data-filter="E-Invoice">E-Invoice</button>
+                        </div>
+
+                        {{-- PO fields (direct children of summary-list, same as local order-details.php) --}}
+                        <div data-invoice-pane="PO">
+                            <span>PO Number:</span>
+                            <strong>{{ $order->po_number ?? '—' }}</strong>
+                        </div>
+                        <div data-invoice-pane="PO">
+                            <span>PO Date:</span>
+                            <strong>{{ !empty($order->po_date) ? \Carbon\Carbon::parse($order->po_date)->format('d M Y') : '—' }}</strong>
+                        </div>
+                        <div data-invoice-pane="PO">
+                            <span>PO Amount:</span>
+                            <strong>₹{{ number_format((float) ($order->po_amount ?? $orderPricing['grand_total'] ?? 0), 2) }}</strong>
+                        </div>
+                        <div data-invoice-pane="PO">
+                            <span>Approval Date:</span>
+                            <strong>{{ !empty($approvalDate) ? \Carbon\Carbon::parse($approvalDate)->format('d M Y') : '—' }}</strong>
+                        </div>
+
+                        {{-- E-Invoice fields --}}
+                        <div data-invoice-pane="E-Invoice" style="display:none;">
+                            <span>IRN:</span>
+                            <strong>{{ !empty($einvoice['irn']) ? $einvoice['irn'] : '—' }}</strong>
+                        </div>
+                        <div data-invoice-pane="E-Invoice" style="display:none;">
+                            <span>Ack No:</span>
+                            <strong>{{ !empty($einvoice['ack_no']) ? $einvoice['ack_no'] : '—' }}</strong>
+                        </div>
+                        <div data-invoice-pane="E-Invoice" style="display:none;">
+                            <span>Ack Date:</span>
+                            <strong>{{ !empty($einvoice['ack_date']) ? $einvoice['ack_date'] : '—' }}</strong>
+                        </div>
+                        <div data-invoice-pane="E-Invoice" style="display:none;">
+                            <span>Status:</span>
+                            <strong>
+                                @if (!empty($einvoice['is_cancelled']))
+                                    Cancelled
+                                @elseif (!empty($einvoice['irn']))
+                                    Generated
+                                @else
+                                    Pending
+                                @endif
+                            </strong>
+                        </div>
+                    </div>
+                </div>
+            </section>
+        </aside>
+    </div>
+
+    @if ($detailStatusOk && !empty($orderCancellationBlockReason))
+        <div class="common-table-section" style="margin-top: 8px;">
+            <span class="badge success">{{ $orderCancellationBlockReason }}</span>
+        </div>
+    @endif
+</div>
+
+<div class="credit-modal" id="detailActionConfirmModal" aria-hidden="true">
+    <div class="credit-modal-box">
+        <button class="credit-close" type="button" data-modal-close>&times;</button>
+        <h2 id="detailConfirmTitle">Confirm Action</h2>
+        <p class="credit-info" id="detailConfirmMessage">Are you sure?</p>
+        <div id="cancelReasonWrapper" class="form-group" style="display:none;">
+            <label for="cancellation_reason">Cancellation Reason (Optional)</label>
+            <textarea id="cancellation_reason" rows="3" placeholder="Enter reason for cancellation..."></textarea>
+        </div>
+        <div class="text-center" style="display:flex;gap:10px;justify-content:center;flex-wrap:wrap;">
+            <button type="button" class="submit-btn" data-modal-close style="background:#eef2f7;color:#374151;">Close</button>
+            <button type="button" class="submit-btn" id="detailConfirmActionBtn">Proceed</button>
         </div>
     </div>
 </div>
@@ -432,78 +534,186 @@
 
 @push('scripts')
 <script>
-    $(function() {
-        var actionUrl = @json($orderActionUrl);
-        var pendingAction = null;
-        var isProcessing = false;
+$(function() {
+    if (window.lucide) {
+        lucide.createIcons();
+    }
 
-        function notify(type, msg) {
-            if (typeof alertify !== 'undefined') {
-                if (type === 'success') alertify.success(msg);
-                else if (type === 'error') alertify.error(msg);
-                else alertify.message(msg);
-                return;
-            }
-            if (typeof toastr !== 'undefined') {
-                toastr[type] ? toastr[type](msg) : toastr.info(msg);
-                return;
-            }
-            alert(msg);
+    function moveInvoiceTabIndicator() {
+        var $wrap = $('#invoiceDetailTabs');
+        var $active = $wrap.find('.tab-btn.active');
+        var $indicator = $wrap.find('.tab-indicator');
+        if (!$active.length || !$indicator.length) return;
+        $indicator.css({
+            width: $active.outerWidth() + 'px',
+            transform: 'translateX(' + ($active.position().left) + 'px)'
+        });
+    }
+
+    function showInvoicePane(filter) {
+        var key = String(filter || 'PO').trim();
+        $('#invoiceSummaryList [data-invoice-pane]').each(function() {
+            var pane = String($(this).data('invoice-pane') || '').trim();
+            $(this).toggle(pane === key);
+        });
+        moveInvoiceTabIndicator();
+        if (window.lucide) lucide.createIcons();
+    }
+
+    moveInvoiceTabIndicator();
+    $(window).on('resize', moveInvoiceTabIndicator);
+
+    $(document).on('click', '#invoiceDetailTabs .tab-btn', function(e) {
+        e.preventDefault();
+        e.stopPropagation();
+        $('#invoiceDetailTabs .tab-btn').removeClass('active');
+        $(this).addClass('active');
+        showInvoicePane($(this).data('filter'));
+    });
+
+    showInvoicePane('PO');
+
+    var actionUrl = @json($orderActionUrl);
+    var csrfToken = $('meta[name="csrf-token"]').attr('content') || @json(csrf_token());
+    var pendingAction = null;
+    var isProcessing = false;
+    var isDomainSelectable = @json(!empty($isDomainSelectable));
+
+    function notify(type, msg) {
+        if (typeof alertify !== 'undefined') {
+            if (type === 'success') alertify.success(msg);
+            else if (type === 'error') alertify.error(msg);
+            else alertify.message(msg);
+            return;
+        }
+        if (typeof toastr !== 'undefined') {
+            toastr[type] ? toastr[type](msg) : toastr.info(msg);
+            return;
+        }
+        alert(msg);
+    }
+
+    $(document).on('click', '.js-detail-order-action', function(e) {
+        e.preventDefault();
+        if (isProcessing) return;
+
+        pendingAction = String($(this).data('action') || '').toLowerCase();
+
+        if (pendingAction === 'active' && isDomainSelectable) {
+            notify('error', 'Please select and confirm a domain first before activating this order.');
+            return;
         }
 
-        $('.js-detail-order-action').on('click', function() {
-            if (isProcessing) return;
-            pendingAction = String($(this).data('action') || '').toLowerCase();
-            if (pendingAction === 'active') {
-                $('#detailConfirmTitle').text('Activate Order');
-                $('#detailConfirmMessage').text('Are you sure you want to activate this order?');
-                $('#detailConfirmActionBtn').removeClass('btn-danger').addClass('btn-success').text('Yes, Activate');
-            } else if (pendingAction === 'cancel') {
-                $('#detailConfirmTitle').text('Cancel Order');
-                $('#detailConfirmMessage').text('Are you sure you want to cancel this order?');
-                $('#detailConfirmActionBtn').removeClass('btn-success').addClass('btn-danger').text('Yes, Cancel');
-            } else {
+        $('#cancellation_reason').val('');
+
+        if (pendingAction === 'active') {
+            $('#detailConfirmTitle').text('Approve Order');
+            $('#detailConfirmMessage').text('Are you sure you want to approve / activate this order?');
+            $('#cancelReasonWrapper').hide();
+            $('#detailConfirmActionBtn').text('Yes, Approve');
+        } else if (pendingAction === 'cancel') {
+            $('#detailConfirmTitle').text('Reject Order');
+            $('#detailConfirmMessage').text('Are you sure you want to reject / cancel this order? This action cannot be reversed.');
+            $('#cancelReasonWrapper').show();
+            $('#detailConfirmActionBtn').text('Yes, Reject');
+        } else {
+            return;
+        }
+
+        $('#detailActionConfirmModal').addClass('active');
+    });
+
+    $('#detailConfirmActionBtn').on('click', function() {
+        if (!pendingAction || isProcessing) return;
+        isProcessing = true;
+        var $btn = $(this);
+        var originalText = $btn.text();
+        $btn.prop('disabled', true).text('Processing...');
+
+        var payload = {
+            _token: csrfToken,
+            action: pendingAction
+        };
+
+        if (pendingAction === 'cancel') {
+            payload.reason = $.trim($('#cancellation_reason').val());
+        }
+
+        $.ajax({
+            url: actionUrl,
+            type: 'POST',
+            dataType: 'json',
+            data: payload,
+            headers: {
+                'X-Requested-With': 'XMLHttpRequest',
+                'Accept': 'application/json'
+            }
+        }).done(function(res) {
+            $('#detailActionConfirmModal').removeClass('active');
+            if (res && (res.success || res.status === 'success')) {
+                notify('success', res.message || 'Order updated successfully');
+                setTimeout(function() {
+                    window.location.reload();
+                }, 500);
                 return;
             }
-            $('#detailActionConfirmModal').modal('show');
-        });
-
-        $('#detailConfirmActionBtn').on('click', function() {
-            if (!pendingAction || isProcessing) return;
-            isProcessing = true;
-            var $btn = $(this).prop('disabled', true).text('Please wait...');
-            $.ajax({
-                url: actionUrl,
-                type: 'POST',
-                dataType: 'json',
-                data: {
-                    _token: $('meta[name="csrf-token"]').attr('content'),
-                    action: pendingAction
-                },
-                headers: {
-                    'X-Requested-With': 'XMLHttpRequest',
-                    'Accept': 'application/json'
-                }
-            }).done(function(res) {
-                $('#detailActionConfirmModal').modal('hide');
-                if (res && res.success) {
-                    notify('success', res.message || 'Updated successfully');
-                    window.location.reload();
-                    return;
-                }
-                notify('error', (res && res.message) ? res.message : 'Action failed');
-            }).fail(function(xhr) {
-                $('#detailActionConfirmModal').modal('hide');
-                var msg = (xhr.responseJSON && xhr.responseJSON.message)
-                    ? xhr.responseJSON.message
-                    : 'Action failed';
-                notify('error', msg);
-            }).always(function() {
-                isProcessing = false;
-                pendingAction = null;
-                $btn.prop('disabled', false);
-            });
+            notify('error', (res && res.message) ? res.message : 'Action failed');
+        }).fail(function(xhr) {
+            $('#detailActionConfirmModal').removeClass('active');
+            var msg = (xhr.responseJSON && xhr.responseJSON.message) ? xhr.responseJSON.message : 'Action failed. Please try again.';
+            notify('error', msg);
+        }).always(function() {
+            isProcessing = false;
+            pendingAction = null;
+            $btn.prop('disabled', false).text(originalText);
         });
     });
+
+    $(document).on('submit', '#updateDomainForm', function(e) {
+        e.preventDefault();
+
+        var $form = $(this);
+        var $submitBtn = $('#btnConfirmDomain');
+        var selectedDomain = $('#selectedDomainInput').val();
+
+        if (!selectedDomain) {
+            notify('error', 'Please select a domain to confirm.');
+            return;
+        }
+
+        $submitBtn.prop('disabled', true).text('Saving...');
+
+        $.ajax({
+            url: $form.attr('action'),
+            type: 'POST',
+            data: $form.serialize(),
+            dataType: 'json',
+            headers: {
+                'X-Requested-With': 'XMLHttpRequest',
+                'Accept': 'application/json'
+            }
+        }).done(function(res) {
+            if (res && res.success) {
+                var finalDomain = res.domain || selectedDomain;
+                notify('success', res.message || 'Domain updated successfully.');
+
+                $('#domainSelectionCard').fadeOut(200);
+                $('.js-confirmed-domain-text').text(finalDomain);
+                isDomainSelectable = false;
+
+                var $activeBtn = $('.js-detail-order-action[data-action="active"]');
+                $activeBtn.css('opacity', '1').removeAttr('title');
+                $('#domainWarnBadge').remove();
+            } else {
+                notify('error', (res && res.message) ? res.message : 'Failed to update domain.');
+                $submitBtn.prop('disabled', false).text('Confirm Domain');
+            }
+        }).fail(function(xhr) {
+            var msg = (xhr.responseJSON && xhr.responseJSON.message) ? xhr.responseJSON.message : 'Server error occurred.';
+            notify('error', msg);
+            $submitBtn.prop('disabled', false).text('Confirm Domain');
+        });
+    });
+});
 </script>
 @endpush

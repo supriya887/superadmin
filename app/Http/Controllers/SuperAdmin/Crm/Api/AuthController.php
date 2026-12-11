@@ -3,8 +3,10 @@
 namespace App\Http\Controllers\SuperAdmin\Crm\Api;
 
 use App\Http\Controllers\Controller;
+use App\Http\Controllers\SuperAdmin\Crm\ChatController as CrmChatController;
 use App\Models\CrmPersonalAccessToken;
 use App\Models\CrmUser;
+use App\Support\CrmPermissions;
 use Illuminate\Auth\Events\PasswordReset;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Hash;
@@ -21,6 +23,10 @@ class AuthController extends Controller
         $request->validate([
             'email' => 'required|email',
             'password' => 'required|string|min:6',
+            // Frontend: web | app (also accepts platform / device)
+            'source' => 'nullable|string|in:web,app',
+            'platform' => 'nullable|string|in:web,app',
+            'device' => 'nullable|string|in:web,app',
         ]);
 
         $email = strtolower(trim($request->email));
@@ -49,6 +55,15 @@ class AuthController extends Controller
         // Create CRM token in pgsql_crm.
         $token = $this->createCrmToken($user);
 
+        $role = trim((string) ($user->role ?? ''));
+        $roleLabel = $role !== ''
+            ? ucwords(str_replace('_', ' ', $role))
+            : null;
+
+        if ($role !== '') {
+            CrmPermissions::ensureRoleDefaults([$role]);
+        }
+
         return response()->json([
             'success' => true,
             'message' => 'Login successful.',
@@ -58,13 +73,62 @@ class AuthController extends Controller
                     'name' => $user->name,
                     'email' => $user->email,
                     'mobile' => $user->mobile,
-                    'role' => $user->role,
+                    'number' => $user->mobile,
+                    'role' => $role !== '' ? $role : null,
+                    'role_label' => $roleLabel,
                     'status' => $user->status,
                 ],
+                // Auth user's role with permissions (CRM header / menu)
+                'role' => $role !== '' ? $role : null,
+                'role_label' => $roleLabel,
+                'permissions' => $this->loginPermissionsForUser($user),
+                // Quick flags for React menus
+                // Tab under Quotations
+                // Quotations → Discount Status tab (employees)
+                'can_discount_status' => CrmPermissions::canViewDiscountStatus($user),
+                // Sidebar Discount Approval (Admin only)
+                'can_discount_approval' => CrmPermissions::canApproveDiscount($user),
+                'can_send_invoice' => CrmPermissions::canSendInvoice($user),
+                'can_crm_deals' => CrmPermissions::allows($user, 'crm_deals', 'view'),
                 'token' => $token->plainTextToken,
                 'token_type' => 'Bearer',
+                // Pusher bootstrap for chat (no separate realtime-config API)
+                'chat_realtime' => app(CrmChatController::class)->realtimeConfig(),
             ],
         ]);
+    }
+
+    protected function loginCanDiscountApproval(CrmUser $user): bool
+    {
+        // Sidebar only — not the Quotations tab
+        return CrmPermissions::allows($user, 'discount_approval', 'view')
+            || CrmPermissions::canApproveDiscount($user);
+    }
+
+    /**
+     * Partner-style permission rows for the logged-in CRM employee
+     * (role defaults + employee override when set).
+     *
+     * @return array<int, array<string, mixed>>
+     */
+    protected function loginPermissionsForUser(CrmUser $user): array
+    {
+        return CrmPermissions::loginRows($user);
+    }
+
+    protected function crmPermissionCatalog(): array
+    {
+        return CrmPermissions::catalog();
+    }
+
+    protected function crmPermissionMatrix(array $values = [], bool $default = true): array
+    {
+        return CrmPermissions::matrix($values, $default);
+    }
+
+    protected function crmResolvePermissions(array $saved, $employeeId = null, ?string $role = null): array
+    {
+        return CrmPermissions::resolve($role, $employeeId, $saved);
     }
 
     /**
@@ -95,7 +159,20 @@ class AuthController extends Controller
     public function logout(Request $request)
     {
         try {
+            $user = $request->user();
             $accessToken = CrmPersonalAccessToken::findFromRequest($request);
+
+            if (!$accessToken && $user && method_exists($user, 'currentAccessToken')) {
+                $current = $user->currentAccessToken();
+                if ($current instanceof CrmPersonalAccessToken) {
+                    $accessToken = $current;
+                }
+            }
+
+            $userId = $accessToken
+                ? (int) $accessToken->tokenable_id
+                : ($user ? (int) $user->getKey() : null);
+            $logoutAt = now();
 
             if ($accessToken) {
                 $accessToken->delete();
@@ -104,7 +181,12 @@ class AuthController extends Controller
             return response()->json([
                 'success' => true,
                 'message' => 'Logged out successfully.',
-                'data' => null,
+                'data' => [
+                    'user_id' => $userId,
+                    'logout_at' => $logoutAt ? $logoutAt->toIso8601String() : now()->toIso8601String(),
+                    'logout_time' => ($logoutAt ?: now())->format('h:i A'),
+                    'logout_date' => ($logoutAt ?: now())->format('d M Y'),
+                ],
             ], 200);
 
         } catch (\Exception $e) {
@@ -287,14 +369,7 @@ class AuthController extends Controller
                 'success' => true,
                 'message' => 'Profile retrieved successfully.',
                 'data' => [
-                    'id' => $user->id,
-                    'name' => $user->name,
-                    'email' => $user->email,
-                    'mobile' => $user->mobile,
-                    'role' => $user->role,
-                    'status' => $user->status,
-                    'last_login_at' => $user->last_login_at,
-                    'created_at' => $user->created_at,
+                    'profile' => $this->profilePayload($user),
                 ],
             ], 200);
 
@@ -309,5 +384,246 @@ class AuthController extends Controller
                 'data' => null,
             ], 500);
         }
+    }
+
+    public function updateProfile(Request $request)
+    {
+        $user = $request->user('crm');
+        if (!$user) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Unauthenticated.',
+                'data' => null,
+            ], 401);
+        }
+
+        // If client posts password fields to profile/update, treat as change-password
+        // (avoids "name field is required" when only changing password).
+        if ($this->requestLooksLikePasswordChange($request)
+            && !$request->filled('name')
+            && !$request->hasFile('avatar')
+            && !$request->hasFile('profile_image')) {
+            return $this->changePassword($request);
+        }
+
+        // Email / number are read-only (display only) — ignore if sent
+        $request->request->remove('email');
+        $request->request->remove('mail');
+        $request->request->remove('mobile');
+        $request->request->remove('number');
+        $request->request->remove('phone');
+
+        $validated = $request->validate([
+            'name' => 'sometimes|nullable|string|max:255',
+            'avatar' => 'nullable|image|mimes:jpeg,png,jpg,gif,webp,svg|max:5120',
+            'profile_image' => 'nullable|image|mimes:jpeg,png,jpg,gif,webp,svg|max:5120',
+        ]);
+
+        $payload = [];
+
+        if (array_key_exists('name', $validated) && trim((string) $validated['name']) !== '') {
+            $payload['name'] = trim($validated['name']);
+        }
+
+        if ($request->hasFile('avatar') || $request->hasFile('profile_image')) {
+            $file = $request->file('avatar') ?? $request->file('profile_image');
+            if ($file && $file->isValid()) {
+                $filename = 'emp_' . time() . '_' . uniqid() . '.' . $file->getClientOriginalExtension();
+                $file->storeAs('crm/employees', $filename, 'public');
+                try {
+                    $destDir = public_path('storage/crm/employees');
+                    if (!file_exists($destDir)) {
+                        @mkdir($destDir, 0777, true);
+                    }
+                    if (!file_exists($destDir . '/' . $filename)) {
+                        @copy($file->getRealPath(), $destDir . '/' . $filename);
+                    }
+                } catch (\Throwable $e) {
+                    // ignore copy errors
+                }
+                $payload['avatar'] = 'crm/employees/' . $filename;
+                $payload['profile_image'] = 'crm/employees/' . $filename;
+            }
+        }
+
+        if ($payload === []) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Nothing to update. Send name or avatar. Email and number cannot be changed.',
+                'data' => [
+                    'profile' => $this->profilePayload($user),
+                ],
+            ], 422);
+        }
+
+        $user->update($payload);
+
+        return response()->json([
+            'success' => true,
+            'message' => 'Profile updated successfully.',
+            'data' => [
+                'profile' => $this->profilePayload($user->fresh()),
+            ],
+        ]);
+    }
+
+    public function account(Request $request)
+    {
+        $user = $request->user('crm');
+        if (!$user) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Unauthenticated.',
+                'data' => null,
+            ], 401);
+        }
+
+        return response()->json([
+            'success' => true,
+            'message' => 'Account settings fetched successfully.',
+            'data' => [
+                'account' => $this->accountPayload($user),
+            ],
+        ]);
+    }
+
+    public function updateAccount(Request $request)
+    {
+        $user = $request->user('crm');
+        if (!$user) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Unauthenticated.',
+                'data' => null,
+            ], 401);
+        }
+
+        // Email and number are read-only — use change-password for password updates
+        if ($this->requestLooksLikePasswordChange($request)) {
+            return $this->changePassword($request);
+        }
+
+        return response()->json([
+            'success' => false,
+            'message' => 'Email and number cannot be updated. Use change-password to update password.',
+            'data' => [
+                'account' => $this->accountPayload($user),
+            ],
+        ], 422);
+    }
+
+    public function changePassword(Request $request)
+    {
+        $user = $request->user('crm');
+        if (!$user) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Unauthenticated.',
+                'data' => null,
+            ], 401);
+        }
+
+        // Normalize aliases from mobile / web forms
+        if (!$request->filled('current_password')) {
+            $request->merge([
+                'current_password' => $request->input('old_password')
+                    ?? $request->input('currentPassword')
+                    ?? $request->input('oldPassword'),
+            ]);
+        }
+        if (!$request->filled('password')) {
+            $request->merge([
+                'password' => $request->input('new_password')
+                    ?? $request->input('newPassword'),
+            ]);
+        }
+        if (!$request->filled('password_confirmation')) {
+            $request->merge([
+                'password_confirmation' => $request->input('new_password_confirmation')
+                    ?? $request->input('confirm_password')
+                    ?? $request->input('newPasswordConfirmation'),
+            ]);
+        }
+
+        $request->validate([
+            'current_password' => 'required|string',
+            'password' => 'required|string|min:6|confirmed',
+        ]);
+
+        if (!Hash::check($request->current_password, $user->password)) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Current password is incorrect.',
+                'data' => null,
+            ], 422);
+        }
+
+        $user->update([
+            'password' => Hash::make($request->password),
+            'remember_token' => Str::random(60),
+        ]);
+
+        return response()->json([
+            'success' => true,
+            'message' => 'Password changed successfully.',
+            'data' => null,
+        ]);
+    }
+
+    protected function requestLooksLikePasswordChange(Request $request): bool
+    {
+        return $request->filled('current_password')
+            || $request->filled('old_password')
+            || $request->filled('currentPassword')
+            || $request->filled('oldPassword')
+            || $request->filled('new_password')
+            || $request->filled('newPassword')
+            || ($request->filled('password') && $request->filled('password_confirmation'));
+    }
+
+    protected function profilePayload(CrmUser $user): array
+    {
+        $role = trim((string) ($user->role ?? ''));
+
+        return [
+            'id' => $user->id,
+            'name' => $user->name,
+            'email' => $user->email,
+            'mobile' => $user->mobile,
+            'number' => $user->mobile,
+            'role' => $role !== '' ? $role : null,
+            'role_label' => $role !== '' ? ucwords(str_replace('_', ' ', $role)) : null,
+            'status' => $user->status,
+            'manager' => $user->manager,
+            'max_quot_discount' => $user->max_quot_discount,
+            'jd_lead_assign' => $user->jd_lead_assign,
+            'permissions' => $this->loginPermissionsForUser($user),
+            'can_discount_status' => CrmPermissions::canViewDiscountStatus($user),
+            'can_discount_approval' => CrmPermissions::canApproveDiscount($user),
+            'can_send_invoice' => CrmPermissions::canSendInvoice($user),
+            'can_crm_deals' => CrmPermissions::allows($user, 'crm_deals', 'view'),
+            'avatar' => $user->avatar ?: $user->profile_image,
+            'avatar_url' => $user->avatar_url,
+            'last_login_at' => $user->last_login_at,
+            'ip_address' => $user->ip_address,
+            'created_at' => $user->created_at,
+        ];
+    }
+
+    protected function accountPayload(CrmUser $user): array
+    {
+        $role = trim((string) ($user->role ?? ''));
+
+        return [
+            'id' => $user->id,
+            'email' => $user->email,
+            'mobile' => $user->mobile,
+            'number' => $user->mobile,
+            'role' => $role !== '' ? $role : null,
+            'role_label' => $role !== '' ? ucwords(str_replace('_', ' ', $role)) : null,
+            'status' => $user->status,
+            'last_login_at' => $user->last_login_at,
+            'ip_address' => $user->ip_address,
+        ];
     }
 }

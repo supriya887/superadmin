@@ -4,24 +4,32 @@ namespace App\Http\Controllers\SuperAdmin\B2B;
 
 use App\Http\Controllers\Controller;
 use App\Models\AccountMaster;
+use App\Models\Cart;
 use App\Models\Customer;
 use App\Models\Ledger;
 use App\Models\Order;
 use App\Models\OrderPoDetail;
+use App\Models\CreditRequest;
 use App\Models\Partner;
+use App\Models\Plan;
+use App\Models\Provider;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Support\Facades\DB;
 use Yajra\DataTables\Facades\DataTables;
 use Illuminate\Database\Query\JoinClause; 
 use Illuminate\Support\Facades\Mail;
+use Illuminate\Support\Facades\Schema;
 use App\Mail\PartnerApproved;
 use App\Mail\PartnerRejected;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Crypt;
 use App\Models\AdminSetting;
 use Illuminate\Support\Str;
+use App\Services\FirebasePushService;
 use App\Services\PartnerCreditService;
+use App\Services\SmsService;
+use App\Services\WhatsAppService;
 use Illuminate\Validation\ValidationException;
 use App\Models\NotificationPreference;
 use Illuminate\Http\Request;
@@ -37,8 +45,22 @@ class B2bPartnerController extends Controller
     }
     public function partner_list()
     {
-        
-        return view('superadmin.b2b_partners.index');
+        $statusCounts = Partner::query()
+            ->selectRaw("LOWER(TRIM(COALESCE(status, ''))) as status_key, COUNT(*) as total")
+            ->groupByRaw("LOWER(TRIM(COALESCE(status, '')))")
+            ->pluck('total', 'status_key');
+
+        $pick = static fn (array $keys): int => collect($keys)
+            ->sum(static fn (string $key) => (int) ($statusCounts[$key] ?? 0));
+
+        $summary = [
+            'active' => $pick(['approved', 'active', '1']),
+            'inactive' => $pick(['inactive']),
+            'pending' => $pick(['pending', '2']),
+            'total' => (int) $statusCounts->sum(),
+        ];
+
+        return view('superadmin.b2b_partners.index', compact('summary'));
     }
 
     public function partner_list_table()
@@ -166,27 +188,94 @@ class B2bPartnerController extends Controller
                 ) . '</div>'
                 : '<span class="text-muted">—</span>';
 
-            $action = '<div class="d-flex justify-content-center gap-1">
-                                    <a class="btn btn-light btn-icon btn-sm rounded-circle" title="Edit" href="' . url('superadmin/b2b-partner-edit/' . $partner->id) . '"><i class="ti ti-edit fs-lg"></i></a>
-                                    ';
-                                    // <a class="btn btn-light btn-icon btn-sm rounded-circle delete" title="Delete" id="' . $partner->id . '" href="javascript:void(0);"><i class="ti ti-trash fs-lg"></i></a>
-            $isApproved = $partner->status == 'approved' || $partner->status == 1 || $partner->status === '1';
-            if ($isApproved) {
-                $action .= '<a class="btn btn-light btn-icon btn-sm rounded-circle" title="View Partner credit Details" href="' . route('superadmin.b2b_partners.credit_history', ['id' => $partner->id]) . '"><i class="ti ti-eye fs-lg"></i></a>';
-                $action .= '<a class="btn btn-light btn-icon btn-sm rounded-circle" title="Partner Customers" href="' . url('superadmin/b2b-partner-customers/' . Crypt::encrypt($partner->id)) . '"><i class="ti ti-users fs-lg"></i></a>';
-            } else {
-                // $action .= '<span class="btn btn-light btn-icon btn-sm rounded-circle disabled" title="Approve partner to add customers"><i class="ti ti-users fs-lg text-muted"></i></span>';
+            $isApproved = $partner->status == 'approved'
+                || $partner->status == 1
+                || $partner->status === '1'
+                || strtolower((string) $partner->status) === 'active';
+
+            $editUrl = route('superadmin.b2b_partners.edit', ['id' => $partner->id]);
+            $viewUrl = route('superadmin.b2b_partners.credit_history', ['id' => $partner->id]);
+            $customersUrl = route('superadmin.b2b_partners.customers.list', [
+                'partner_id' => Crypt::encrypt($partner->id),
+            ]);
+            $notificationUrl = route('superadmin.b2b_partners.notification_preference', [
+                'customer_id' => $partner->id,
+            ]);
+
+            $disabledAttrs = ' class="action-btn disabled" aria-disabled="true" tabindex="-1" onclick="return false;" href="javascript:void(0)"';
+
+            $viewBtn = $isApproved
+                ? '<a href="' . e($viewUrl) . '" class="action-btn" title="View"><i data-lucide="eye"></i></a>'
+                : '<a' . $disabledAttrs . ' title="Approve partner to view"><i data-lucide="eye"></i></a>';
+
+            $customersBtn = $isApproved
+                ? '<a href="' . e($customersUrl) . '" class="action-btn" title="Customers"><i data-lucide="users"></i></a>'
+                : '<a' . $disabledAttrs . ' title="Approve partner to manage customers"><i data-lucide="users"></i></a>';
+
+            $notificationBtn = $isApproved
+                ? '<a href="' . e($notificationUrl) . '" class="action-btn" title="Notification Preference"><i data-lucide="bell"></i></a>'
+                : '<a' . $disabledAttrs . ' title="Approve partner to set notifications"><i data-lucide="bell"></i></a>';
+
+            $action = '<div class="actions">'
+                . $viewBtn
+                . '<a href="' . e($editUrl) . '" class="action-btn" title="Edit">'
+                . '<i data-lucide="square-pen"></i></a>'
+                . $customersBtn
+                . $notificationBtn
+                . '</div>';
+
+            $partnerCode = 'PR-' . str_pad((string) $partner->id, 5, '0', STR_PAD_LEFT);
+            $companyName = $displayName($partner->company_name);
+            $partnerName = $displayName($partner->name);
+            $email = strtolower(trim((string) ($partner->email ?? ''))) ?: '—';
+            $mobile = trim((string) ($partner->mobile ?? '')) ?: '—';
+            $initial = strtoupper(substr($companyName !== '—' ? $companyName : $partnerName, 0, 1)) ?: 'P';
+
+            $creditLimit = (float) ($partner->credit_limit ?? 0);
+            $creditUsed = 0.0;
+            try {
+                $creditUsed = (float) PartnerCreditService::summarizeUsedCredit((int) $partner->id);
+            } catch (\Throwable $e) {
+                $creditUsed = $this->creditUsedForPartner((int) $partner->id);
             }
-            $action .= '</div>';
+            $creditHtml = 'Used ₹' . number_format($creditUsed, 0) . ' of ₹' . number_format($creditLimit, 0);
+
+            $statusVal = strtolower(trim((string) $partner->status));
+            $statusLabel = 'Unknown';
+            $badgeClass = 'closed';
+            if (in_array($statusVal, ['pending', '2'], true)) {
+                $statusLabel = 'Pending';
+                $badgeClass = 'pending';
+            } elseif (in_array($statusVal, ['approved', '1', 'active'], true)) {
+                $statusLabel = 'Approved';
+                $badgeClass = 'approved';
+            } elseif (in_array($statusVal, ['rejected', '3', 'inactive'], true)) {
+                $statusLabel = $statusVal === 'inactive' ? 'Inactive' : 'Rejected';
+                $badgeClass = 'inactive';
+            } else {
+                $statusLabel = $displayName((string) $partner->status, 'Unknown');
+            }
+            $statusBadge = '<span class="badge ' . e($badgeClass) . '">' . e($statusLabel) . '</span>';
+
             $data[] = [
                 'sr_no'         => (int) $start + $index + 1,
                 'id'            => $partner->id,
-                'name'          => $displayName($partner->name),
-                'email'         => strtolower(trim((string) ($partner->email ?? ''))) ?: '—',
-                'mobile'        => trim((string) ($partner->mobile ?? '')) ?: '—',
-                'company_name'  => $displayName($partner->company_name),
+                'partner_code'  => $partnerCode,
+                'name'          => $partnerName,
+                'email'         => $email,
+                'mobile'        => $mobile,
+                'company_name'  => $companyName,
+                'initial'       => $initial,
+                'credit_html'   => $creditHtml,
                 'discount'      => $discount,
-                'status'        => $status,
+                'status'        => $statusBadge,
+                'status_label'  => $statusLabel,
+                'badge_class'   => $badgeClass,
+                'view_url'      => $isApproved ? $viewUrl : '',
+                'edit_url'      => $editUrl,
+                'customers_url' => $isApproved ? $customersUrl : '',
+                'notification_url' => $isApproved ? $notificationUrl : '',
+                'is_approved'   => $isApproved,
                 'action'        => $action,
             ];
         }
@@ -230,8 +319,8 @@ class B2bPartnerController extends Controller
                 'email' => 'required|string|email|max:255|unique:pgsql_auth.partners,email,' . $partnerId,
                 'mobile' => 'required|digits:10',
                 'aadhaar_mandatory' => 'required|in:yes,no',
-                'partner_discount_type' => 'required|in:market_value,distributor',
-                'credit_limit' => 'required|numeric|min:0',
+                'partner_discount_type' => 'nullable|in:market_value,distributor',
+                'credit_limit' => 'nullable|numeric|min:0',
             ];
         } else {
             $rules = [
@@ -544,10 +633,58 @@ class B2bPartnerController extends Controller
             if ($newStatus === 'approved') {
                 Log::info('Attempting to send Partner Approved email to: ' . $partner->email);
                 Mail::to($partner->email)->send(new PartnerApproved($partner));
+                try {
+                    app(FirebasePushService::class)->sendToPartner(
+                        (int) $partner->id,
+                        'Registration approved',
+                        'Your Tizzy partner account has been approved. You can log in now.',
+                        ['type' => 'partner_approved', 'partner_id' => (string) $partner->id]
+                    );
+                } catch (\Throwable $e) {
+                    Log::warning('partner_approved_fcm_failed', [
+                        'partner_id' => (int) $partner->id,
+                        'error' => $e->getMessage(),
+                    ]);
+                }
+
+                $mobile = trim((string) ($partner->mobile ?? ''));
+                $partnerName = trim((string) ($partner->first_name ?? $partner->name ?? 'Partner')) ?: 'Partner';
+                if ($mobile !== '') {
+                    try {
+                        app(SmsService::class)->sendPartnerApproved($mobile, $partnerName);
+                    } catch (\Throwable $e) {
+                        Log::warning('partner_approved_sms_failed', [
+                            'partner_id' => (int) $partner->id,
+                            'error' => $e->getMessage(),
+                        ]);
+                    }
+                    try {
+                        app(WhatsAppService::class)->sendPartnerApproved($mobile, $partnerName);
+                    } catch (\Throwable $e) {
+                        Log::warning('partner_approved_whatsapp_failed', [
+                            'partner_id' => (int) $partner->id,
+                            'error' => $e->getMessage(),
+                        ]);
+                    }
+                }
+
                 $message = 'Partner approved successfully and email sent!';
             } elseif ($newStatus === 'rejected') {
                 Log::info('Attempting to send Partner Rejected email to: ' . $partner->email);
                 Mail::to($partner->email)->send(new PartnerRejected($partner, ''));
+                try {
+                    app(FirebasePushService::class)->sendToPartner(
+                        (int) $partner->id,
+                        'Registration update',
+                        'Your partner registration was not approved. Please contact support.',
+                        ['type' => 'partner_rejected', 'partner_id' => (string) $partner->id]
+                    );
+                } catch (\Throwable $e) {
+                    Log::warning('partner_rejected_fcm_failed', [
+                        'partner_id' => (int) $partner->id,
+                        'error' => $e->getMessage(),
+                    ]);
+                }
                 $message = 'Partner rejected successfully and email sent!';
             } else {
                 $message = 'Partner status updated successfully!';
@@ -658,15 +795,142 @@ class B2bPartnerController extends Controller
             ];
         });
 
+        $creditRequestHistory = collect();
+        try {
+            $creditRequestConnection = (new CreditRequest())->getConnectionName();
+            if (Schema::connection($creditRequestConnection)->hasTable('credit_requests')) {
+                $creditRequestHistory = CreditRequest::on($creditRequestConnection)
+                    ->where('partner_id', $id)
+                    ->orderByDesc('id')
+                    ->limit(100)
+                    ->get();
+            }
+        } catch (\Throwable) {
+            $creditRequestHistory = collect();
+        }
+
+        $partnerOrdersBase = Order::query()
+            ->where(function ($q) use ($id) {
+                $q->where('partner_id', $id)
+                    ->orWhereIn('user_id', function ($qq) use ($id) {
+                        $qq->select('id')->from('customers')->where('partner_id', $id);
+                    });
+            })
+            ->whereRaw("LOWER(TRIM(COALESCE(status, ''))) != 'draft'");
+
+        $rawStatuses = (clone $partnerOrdersBase)
+            ->selectRaw("LOWER(TRIM(COALESCE(status, 'pending'))) as status_key")
+            ->distinct()
+            ->pluck('status_key')
+            ->map(static fn ($s) => strtolower(trim((string) $s)))
+            ->filter()
+            ->values()
+            ->all();
+
+        $statusGroups = [
+            ['value' => 'completed', 'label' => 'Active', 'keys' => ['completed', 'paid', 'success', 'active']],
+            ['value' => 'pending', 'label' => 'Inactive', 'keys' => ['pending']],
+            ['value' => 'processing', 'label' => 'Processing', 'keys' => ['processing']],
+            ['value' => 'cancelled', 'label' => 'Closed', 'keys' => ['cancelled', 'canceled', 'rejected', 'failed', 'void']],
+            ['value' => 'upgraded', 'label' => 'Upgraded', 'keys' => ['upgraded']],
+        ];
+
+        $orderStatusChips = [];
+        $mappedKeys = [];
+        foreach ($statusGroups as $group) {
+            $mappedKeys = array_merge($mappedKeys, $group['keys']);
+            if (array_intersect($group['keys'], $rawStatuses) !== []) {
+                $orderStatusChips[] = [
+                    'value' => $group['value'],
+                    'label' => $group['label'],
+                ];
+            }
+        }
+        foreach ($rawStatuses as $raw) {
+            if (!in_array($raw, $mappedKeys, true)) {
+                $orderStatusChips[] = [
+                    'value' => $raw,
+                    'label' => ucwords(str_replace('_', ' ', $raw)),
+                ];
+            }
+        }
+        if ($orderStatusChips === []) {
+            $orderStatusChips = array_map(
+                static fn (array $group): array => ['value' => $group['value'], 'label' => $group['label']],
+                $statusGroups
+            );
+        }
+
+        $planIds = (clone $partnerOrdersBase)
+            ->whereNotNull('plan_id')
+            ->distinct()
+            ->pluck('plan_id')
+            ->map(static fn ($planId) => (int) $planId)
+            ->filter(static fn ($planId) => $planId > 0)
+            ->values()
+            ->all();
+
+        $providerIds = [];
+        if ($planIds !== []) {
+            try {
+                $providerIds = Plan::query()
+                    ->whereIn('id', $planIds)
+                    ->whereNotNull('provider_id')
+                    ->distinct()
+                    ->pluck('provider_id')
+                    ->map(static fn ($providerId) => (int) $providerId)
+                    ->filter(static fn ($providerId) => $providerId > 0)
+                    ->values()
+                    ->all();
+            } catch (\Throwable) {
+                $providerIds = [];
+            }
+        }
+
+        $orderServiceChips = collect();
+        try {
+            $providersQuery = Provider::query()->orderBy('name');
+            if ($providerIds !== []) {
+                $providersQuery->whereIn('id', $providerIds);
+            } else {
+                $providersQuery->where('status', 'active');
+            }
+            $orderServiceChips = $providersQuery
+                ->get(['id', 'name'])
+                ->map(static fn ($provider): array => [
+                    'value' => (string) $provider->id,
+                    'label' => (string) ($provider->name ?? ('Provider #' . $provider->id)),
+                ])
+                ->values();
+        } catch (\Throwable) {
+            $orderServiceChips = collect();
+        }
+
         return view('superadmin.b2b_partners.credit_history', [
             'title' => 'Credit management — ' . ($partner->name ?? 'Partner #' . $id),
             'partner' => $partner,
             'kpis' => $kpis,
             'creditAddHistory' => $creditAddHistory,
+            'creditRequestHistory' => $creditRequestHistory,
             'trends' => $trends,
             'walletStatementRows' => $statementRows,
             'walletCurrentBalance' => (float) ($partnerAccount->current_balance ?? 0),
             'creditLimitReached' => PartnerCreditService::isCreditLimitFullyUsed($id),
+            'pendingPlaceCount' => $this->pendingPlaceRowsForPartner($id)->count(),
+            'orderStatusChips' => $orderStatusChips,
+            'orderServiceChips' => $orderServiceChips,
+        ]);
+    }
+
+    public function pendingPlaceOrders(int $id)
+    {
+        $partner = Partner::findOrFail($id);
+        abort_unless(PartnerCreditService::partnerApprovedForCreditManagement($partner->status), 403);
+
+        return view('superadmin.b2b_partners.pending_place_orders', [
+            'title' => 'Draft / not completed orders — ' . ($partner->name ?? 'Partner #' . $id),
+            'partner' => $partner,
+            'pendingPlaceOrders' => $this->pendingPlaceRowsForPartner($id),
         ]);
     }
 
@@ -768,6 +1032,95 @@ class B2bPartnerController extends Controller
         return redirect()
             ->route('superadmin.b2b_partners.credit_history', ['id' => $id])
             ->with('success', 'Discount type updated successfully.');
+    }
+
+    private function pendingPlaceRowsForPartner(int $partnerId)
+    {
+        $incompleteStatuses = [
+            'draft',
+            'pending',
+            'pending_place',
+            'processing',
+            'unpaid',
+            'due',
+        ];
+
+        $incompleteOrders = Order::query()
+            ->with(['customer', 'plan', 'items.plan'])
+            ->where('partner_id', $partnerId)
+            ->whereRaw("LOWER(COALESCE(order_type, '')) = 'b2b'")
+            ->whereIn(DB::raw("LOWER(TRIM(COALESCE(status, '')))"), $incompleteStatuses)
+            ->orderByDesc('id')
+            ->limit(200)
+            ->get()
+            ->map(function (Order $order) {
+                $planName = trim((string) ($order->plan->name ?? $order->plan->title ?? ''));
+                if ($planName === '' && $order->relationLoaded('items')) {
+                    $planName = $order->items
+                        ->map(fn ($item) => trim((string) ($item->plan->name ?? $item->plan->title ?? $item->item_name ?? '')))
+                        ->filter()
+                        ->unique()
+                        ->implode(', ');
+                }
+
+                $status = strtolower(trim((string) ($order->status ?? 'draft'))) ?: 'draft';
+
+                return [
+                    'source' => 'order',
+                    'id' => (int) $order->id,
+                    'ref' => trim((string) ($order->order_no ?? '')) !== ''
+                        ? (string) $order->order_no
+                        : '#' . $order->id,
+                    'customer_name' => trim((string) ($order->customer->name ?? $order->customer->company_name ?? '')) ?: '—',
+                    'domain_name' => trim((string) ($order->domain_name ?? '')) ?: '—',
+                    'plan_name' => $planName !== '' ? $planName : '—',
+                    'type' => trim((string) ($order->order_category ?? $order->order_type ?? 'b2b')) ?: 'b2b',
+                    'amount' => (float) ($order->total_amount ?? $order->subtotal ?? 0),
+                    'credit_used' => (float) ($order->credit_used ?? 0),
+                    'status' => $status,
+                    'date' => $order->created_at,
+                    'details_url' => url('superadmin/orders-details/' . $order->id),
+                ];
+            });
+
+        $openCarts = Cart::query()
+            ->with(['customer', 'items.plan'])
+            ->where('partner_id', $partnerId)
+            ->whereHas('items')
+            ->where(function ($q) {
+                $q->whereNull('status')
+                    ->orWhereRaw("LOWER(TRIM(COALESCE(status, ''))) NOT IN ('converted', 'completed', 'cancelled', 'canceled')");
+            })
+            ->orderByDesc('id')
+            ->limit(100)
+            ->get()
+            ->map(function ($cart) {
+                $planName = $cart->items
+                    ->map(fn ($item) => trim((string) ($item->plan->name ?? $item->plan->title ?? $item->item_name ?? '')))
+                    ->filter()
+                    ->unique()
+                    ->implode(', ');
+
+                return [
+                    'source' => 'cart',
+                    'id' => (int) $cart->id,
+                    'ref' => 'Cart #' . $cart->id,
+                    'customer_name' => trim((string) ($cart->customer->name ?? $cart->customer->company_name ?? '')) ?: '—',
+                    'domain_name' => trim((string) ($cart->domain_name ?? '')) ?: '—',
+                    'plan_name' => $planName !== '' ? $planName : '—',
+                    'type' => trim((string) ($cart->type ?? 'standard')) ?: 'standard',
+                    'amount' => (float) ($cart->grand_total ?? $cart->subtotal ?? 0),
+                    'credit_used' => 0.0,
+                    'status' => 'not_placed',
+                    'date' => $cart->updated_at ?? $cart->created_at,
+                    'details_url' => null,
+                ];
+            });
+
+        return $incompleteOrders
+            ->concat($openCarts)
+            ->sortByDesc(fn ($row) => optional($row['date'])->timestamp ?? 0)
+            ->values();
     }
 
     private function creditUsedForPartner(int $partnerId): float

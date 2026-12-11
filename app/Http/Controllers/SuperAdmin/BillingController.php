@@ -21,7 +21,7 @@ use App\Models\Plan;
 use App\Models\Promocode;
 use App\Models\Provider;
 use App\Models\PvSetting;
-use App\Models\User;
+use App\Models\B2cUser;
 use App\Models\Variant;
 use App\Services\OrderCancellationCreditNoteService;
 use App\Services\OrderCancellationPolicy;
@@ -66,7 +66,7 @@ class BillingController extends Controller
     protected InvoiceMst $invoiceMst;
     protected InvoiceSub $invoiceSubs;
     protected Partner $partners;
-    protected User $users;
+    protected b2cuser $b2cuser;
     protected PartnerAadhaarVerification $partnerAadhaarVerifications;
     protected Plan $plans;
     protected Variant $variants;
@@ -86,7 +86,7 @@ class BillingController extends Controller
         $this->invoiceMst = new InvoiceMst();
         $this->invoiceSubs = new InvoiceSub();
         $this->partners = new Partner();
-        $this->users = new User();
+        $this->b2cuser = new B2cUser();
         $this->partnerAadhaarVerifications = new PartnerAadhaarVerification();
         $this->plans = new Plan();
         $this->variants = new Variant();
@@ -99,9 +99,80 @@ class BillingController extends Controller
 
     public function index(Request $request)
     {
+        $base = $this->orders->newQuery()
+            ->whereRaw("LOWER(TRIM(COALESCE(status, ''))) != 'draft'");
+
+        $pendingSql = "LOWER(TRIM(COALESCE(status, 'pending'))) = 'pending'";
+        $processingSql = "LOWER(TRIM(COALESCE(status, ''))) = 'processing'";
+        $completeSql = "LOWER(TRIM(COALESCE(status, ''))) IN ('completed', 'paid', 'success', 'active')";
+        $b2bSql = "LOWER(COALESCE(order_type, 'b2c')) = 'b2b'";
+        $b2cSql = "LOWER(COALESCE(order_type, 'b2c')) = 'b2c'";
+
+        $totalOrders = (clone $base)->count();
+        $b2bOrders = (clone $base)->whereRaw($b2bSql)->count();
+        $b2cOrders = (clone $base)->whereRaw($b2cSql)->count();
+        $pendingOrders = (clone $base)->whereRaw($pendingSql)->count();
+        $processingOrders = (clone $base)->whereRaw($processingSql)->count();
+        $completeOrders = (clone $base)->whereRaw($completeSql)->count();
+
+        $pendingB2b = (clone $base)->whereRaw($b2bSql)->whereRaw($pendingSql)->count();
+        $pendingB2c = (clone $base)->whereRaw($b2cSql)->whereRaw($pendingSql)->count();
+        $processingB2b = (clone $base)->whereRaw($b2bSql)->whereRaw($processingSql)->count();
+        $processingB2c = (clone $base)->whereRaw($b2cSql)->whereRaw($processingSql)->count();
+        $completeB2b = (clone $base)->whereRaw($b2bSql)->whereRaw($completeSql)->count();
+        $completeB2c = (clone $base)->whereRaw($b2cSql)->whereRaw($completeSql)->count();
+
+        $mapStatusChips = static function ($query) {
+            return $query
+                ->selectRaw("LOWER(TRIM(COALESCE(NULLIF(status, ''), 'pending'))) as status_key")
+                ->distinct()
+                ->orderBy('status_key')
+                ->pluck('status_key')
+                ->filter()
+                ->map(static function (string $status): array {
+                    $label = match ($status) {
+                        'completed', 'paid', 'success', 'active' => 'Active',
+                        'cancel', 'canceled', 'cancelled' => 'Cancelled',
+                        default => \Illuminate\Support\Str::title(str_replace(['_', '-'], ' ', $status)),
+                    };
+                    $value = match ($label) {
+                        'Active' => 'completed',
+                        'Cancelled' => 'cancelled',
+                        default => $status,
+                    };
+
+                    return compact('value', 'label');
+                })
+                ->unique('label')
+                ->values();
+        };
+
+        // Distinct statuses scoped by order_type first (B2B / B2C).
+        $statusChipsByType = [
+            'b2b' => $mapStatusChips((clone $base)->whereRaw($b2bSql)),
+            'b2c' => $mapStatusChips((clone $base)->whereRaw($b2cSql)),
+        ];
+
         return view('superadmin.orders.index', [
-            'title' => 'Transactions - Orders',
+            'title' => 'Orders',
             'typeOptions' => $this->typeOptions(),
+            'summary' => [
+                'total' => $totalOrders,
+                'b2b' => $b2bOrders,
+                'b2c' => $b2cOrders,
+                'pending' => $pendingOrders,
+                'processing' => $processingOrders,
+                'complete' => $completeOrders,
+                'pending_b2b' => $pendingB2b,
+                'pending_b2c' => $pendingB2c,
+                'processing_b2b' => $processingB2b,
+                'processing_b2c' => $processingB2c,
+                'complete_b2b' => $completeB2b,
+                'complete_b2c' => $completeB2c,
+                'as_on' => now()->format('d M, Y'),
+            ],
+            'statusChips' => $statusChipsByType['b2b'],
+            'statusChipsByType' => $statusChipsByType,
         ]);
     }
 
@@ -177,7 +248,15 @@ class BillingController extends Controller
         if ($filterStatus !== '') {
             $query->whereRaw('LOWER(COALESCE(o.status, \'pending\')) = ?', [$filterStatus]);
         } elseif ($status) {
-            $query->where('o.status', $status);
+            $statusLower = strtolower(trim((string) $status));
+            if (in_array($statusLower, ['completed', 'approved', 'active', 'complete'], true)) {
+                $query->whereRaw("LOWER(TRIM(COALESCE(o.status, ''))) IN ('completed', 'paid', 'success', 'active')");
+            } elseif ($statusLower === 'pending') {
+                // Match summary card/tab: pending + blank/null treated as pending
+                $query->whereRaw("LOWER(TRIM(COALESCE(o.status, 'pending'))) = 'pending'");
+            } else {
+                $query->whereRaw('LOWER(TRIM(COALESCE(o.status, \'pending\'))) = ?', [$statusLower]);
+            }
         }
 
         $orderId = trim((string) $request->input('order_id', ''));
@@ -247,6 +326,22 @@ class BillingController extends Controller
                 ->toArray();
             if (!empty($planIds)) {
                 $query->whereIn('o.plan_id', $planIds);
+            } else {
+                $query->whereRaw('1 = 0');
+            }
+        }
+
+        $providerId = (int) $request->input('provider_id', $request->input('filter_provider_id', 0));
+        if ($providerId > 0) {
+            $providerPlanIds = Plan::query()
+                ->where('provider_id', $providerId)
+                ->pluck('id')
+                ->map(static fn ($planId) => (int) $planId)
+                ->filter(static fn ($planId) => $planId > 0)
+                ->values()
+                ->all();
+            if ($providerPlanIds !== []) {
+                $query->whereIn('o.plan_id', $providerPlanIds);
             } else {
                 $query->whereRaw('1 = 0');
             }
@@ -352,20 +447,23 @@ class BillingController extends Controller
         // =============================================
         // FETCH ROWS
         // =============================================
+        $hasQuantityColumn = in_array('quantity', $orderColumns, true);
+        $quantitySelect = $hasQuantityColumn
+            ? 'COALESCE(o.quantity, 1) as quantity,'
+            : '1 as quantity,';
+
         $rows = (clone $query)
             ->selectRaw("
             o.id,
             o.plan_id,
             o.partner_id,
             o.user_id,
-            CASE WHEN LOWER(COALESCE(o.order_type, 'b2c')) = 'b2b'
-                THEN COALESCE(NULLIF(c.name, ''), NULLIF(c.company_name, ''), '-')
-                ELSE '-'
-            END as customer_name,
+            COALESCE(NULLIF(c.company_name, ''), NULLIF(c.name, ''), '-') as customer_name,
             COALESCE(NULLIF(o.domain_name, ''), '-') as domain_name,
             COALESCE(o.order_type, 'b2c') as order_type,
             COALESCE(o.total_amount, 0) as amount,
             COALESCE(o.credit_used, 0) as credit_used,
+            {$quantitySelect}
             o.created_at,
             COALESCE(o.status, 'pending') as status,
             COALESCE(NULLIF(o.order_category, ''), 'new') as order_category,
@@ -385,8 +483,23 @@ class BillingController extends Controller
         $planIds = $rows->pluck('plan_id')->unique()->filter()->values()->all();
         $plansById = $this->plans->newQuery()
             ->whereIn('id', $planIds ?: [-1])
-            ->get(['id', 'name', 'title'])
+            ->get(['id', 'name', 'title', 'provider_id'])
             ->keyBy('id');
+
+        $providerIds = $plansById->pluck('provider_id')->map(static fn ($id) => (int) $id)->filter()->unique()->values()->all();
+        $providersById = $this->providers->newQuery()
+            ->whereIn('id', $providerIds ?: [-1])
+            ->get(['id', 'name', 'slug'])
+            ->keyBy('id');
+
+        $providerIconBySlug = [
+            'tizzy' => 'tizzy.png',
+            'microsoft' => 'microsoft.png',
+            'microsoft-365' => 'microsoft.png',
+            'google' => 'google.png',
+            'google-workspace' => 'google.png',
+        ];
+        $defaultPlanIcon = asset('superadmin/images/tizzy.png');
 
         $orderIds = $rows->pluck('id')->unique()->filter()->values()->all();
         $partnerIds = $rows->pluck('partner_id')->unique()->filter()->values()->all();
@@ -415,27 +528,32 @@ class BillingController extends Controller
         // =============================================
         $data = [];
         foreach ($rows as $order) {
-            $status = strtolower((string) ($order->status ?? 'pending'));
+            $status = strtolower(trim((string) ($order->status ?? 'pending')));
 
-            // Status badge
-            $StatusLabel = match ($status) {
-                'completed' => 'Active',
+            // Status badge (new UI classes)
+            $StatusText = match ($status) {
+                'completed', 'paid', 'success', 'active' => 'Complete',
                 'upgraded' => 'Upgraded',
-                'rejected' => 'Cancelled',
+                'rejected', 'cancelled', 'canceled', 'cancel', 'void' => 'Cancelled',
+                'failed' => 'Failed',
                 'processing' => 'Processing',
+                'pending' => 'Pending',
                 default => ucwords(str_replace('_', ' ', $status)),
             };
 
-            if ($status === 'upgraded') {
-                $StatusLabel = '<span class="badge bg-secondary">' . e($StatusLabel) . '</span>';
-            } elseif (in_array($status, $successfulStatuses, true)) {
-                $StatusLabel = '<span class="badge bg-success">' . e($StatusLabel) . '</span>';
-            } elseif (in_array($status, ['failed', 'cancelled', 'rejected'], true)) {
-                $StatusLabel = '<span class="badge bg-danger">' . e($StatusLabel) . '</span>';
+            $cancelledStatuses = ['failed', 'cancelled', 'canceled', 'cancel', 'rejected', 'void'];
+
+            if (in_array($status, $successfulStatuses, true)) {
+                $StatusLabel = '<span class="badge approved">' . e($StatusText) . '</span>';
+            } elseif (in_array($status, $cancelledStatuses, true)) {
+                // Cancelled / rejected → pink inactive badge
+                $StatusLabel = '<span class="badge inactive">' . e($StatusText) . '</span>';
             } elseif ($status === 'processing') {
-                $StatusLabel = '<span class="badge bg-info">' . e($StatusLabel) . '</span>';
+                $StatusLabel = '<span class="badge in-progress">' . e($StatusText) . '</span>';
+            } elseif ($status === 'upgraded') {
+                $StatusLabel = '<span class="badge closed">' . e($StatusText) . '</span>';
             } else {
-                $StatusLabel = '<span class="badge bg-warning text-dark">' . e($StatusLabel) . '</span>';
+                $StatusLabel = '<span class="badge pending">' . e($StatusText) . '</span>';
             }
 
             // Transaction status badge
@@ -467,8 +585,22 @@ class BillingController extends Controller
 
             $planRow = $plansById->get((int) ($order->plan_id ?? 0));
             $resolvedPlanName = '-';
+            $providerIconUrl = $defaultPlanIcon;
+            $providerIconAlt = 'Plan';
             if ($planRow) {
                 $resolvedPlanName = trim((string) ($planRow->name ?: $planRow->title ?: '')) ?: '-';
+                $providerRow = $providersById->get((int) ($planRow->provider_id ?? 0));
+                if ($providerRow) {
+                    $slug = strtolower(trim((string) ($providerRow->slug ?? '')));
+                    $iconFile = $providerIconBySlug[$slug]
+                        ?? (str_contains($slug, 'microsoft') ? 'microsoft.png'
+                            : (str_contains($slug, 'google') ? 'google.png'
+                                : (str_contains($slug, 'tizzy') ? 'tizzy.png' : null)));
+                    if ($iconFile) {
+                        $providerIconUrl = asset('superadmin/images/' . $iconFile);
+                    }
+                    $providerIconAlt = trim((string) ($providerRow->name ?? 'Plan')) ?: 'Plan';
+                }
             }
 
             $partnerDisplayName = '-';
@@ -481,48 +613,15 @@ class BillingController extends Controller
 
             $oid = (int) $order->id;
 
-            // =============================================
-            // ACTION BUTTONS - FIXED
-            // =============================================
-            $action = '<div class="action-btn-group d-flex align-items-center justify-content-center gap-1 flex-wrap">';
-
-            // VIEW BUTTON
-            $action .= '<a href="' . e(route('superadmin.orders.details', $oid)) . '" 
-            class="btn btn-outline-dark btn-icon btn-sm rounded-circle" 
-            data-bs-toggle="tooltip" 
-            title="View">
-            <i class="ti ti-eye"></i>
-        </a>';
-
-            // EDIT BUTTON
-            $action .= '<a href="' . e(route('superadmin.orders.edit', $oid)) . '" 
-            class="btn btn-outline-dark btn-icon btn-sm rounded-circle" 
-            data-bs-toggle="tooltip" 
-            title="Edit">
-            <i class="ti ti-edit"></i>
-        </a>';
-
-            // Active/Cancel actions live on Order Details (not listing).
+            $viewUrl = route('superadmin.orders.details', $oid);
 
             $creditNote = $creditNotesByOrderId[$oid] ?? null;
-            if (!empty($creditNote['credit_note_id']) || !empty($creditNote['credit_note_no'])) {
-                $cnHref = !empty($creditNote['credit_note_link'])
-                    ? (string) $creditNote['credit_note_link']
-                    : route('superadmin.orders.details', $oid);
-                $cnTarget = !empty($creditNote['credit_note_link']) ? ' target="_blank"' : '';
-                $action .= '<a href="' . e($cnHref) . '"' . $cnTarget . '
-                class="btn btn-outline-primary btn-icon btn-sm rounded-circle" 
-                data-bs-toggle="tooltip" 
-                title="Credit Note ' . e((string) ($creditNote['credit_note_no'] ?? '')) . '">
-                <i class="ti ti-file-invoice"></i>
-            </a>';
-            }
-
-            $action .= '</div>';
 
             $dateStr = '-';
+            $dateShort = '-';
             if (!empty($order->created_at)) {
                 $dateStr = Carbon::parse($order->created_at)->format('d M Y');
+                $dateShort = Carbon::parse($order->created_at)->format('d M, Y');
             }
 
             $creditNoteLabel = '-';
@@ -537,14 +636,78 @@ class BillingController extends Controller
                 }
             }
 
+            $orderNoDisplay = trim((string) ($order->order_no ?? '')) !== ''
+                ? (string) $order->order_no
+                : ('ORD' . str_pad((string) $oid, 5, '0', STR_PAD_LEFT));
+
+            $customerName = trim((string) ($order->customer_name ?? '-')) ?: '-';
+            $domainName = trim((string) ($order->domain_name ?? '-')) ?: '-';
+            $initial = strtoupper(substr($customerName !== '-' ? $customerName : 'O', 0, 1));
+            $avatarColors = ['purple', 'blue', 'teal', 'gold'];
+            $avatarClass = $avatarColors[$oid % 4];
+
+            $itemCount = (int) ($activeOrderItemCounts[$oid] ?? 1);
+            $moreHtml = $itemCount > 1
+                ? ' <a href="' . e($viewUrl) . '">+' . ($itemCount - 1) . ' More</a>'
+                : '';
+
+            $qty = max(1, (int) ($order->quantity ?? 1));
+            $planMetaParts = [];
+            if ($partnerDisplayName !== '-') {
+                $planMetaParts[] = e($partnerDisplayName);
+            }
+            $planMetaParts[] = e((string) $qty) . ' Users';
+            $planMeta = implode(' • ', $planMetaParts);
+
+            $categoryRaw = strtolower(trim((string) ($order->order_category ?? 'new'))) ?: 'new';
+            if ($categoryRaw === 'renewed') {
+                $categoryRaw = 'renewal';
+            } elseif ($categoryRaw === 'upgraded') {
+                $categoryRaw = 'upgrade';
+            }
+            $categoryLabel = match ($categoryRaw) {
+                'renewal' => 'Renewal',
+                'upgrade' => 'Upgrade',
+                'downgrade' => 'Downgrade',
+                'transfer' => 'Transfer Order',
+                default => 'New Service',
+            };
+
+            $orderIdHtml = '<small>' . e($dateShort) . '</small><span>' . e($orderNoDisplay) . '</span>';
+
+            $customerHtml = '<div class="avatar ' . e($avatarClass) . '">' . e($initial) . '</div>'
+                . '<div><h5>' . e($customerName) . '</h5>'
+                . '<p><i data-lucide="globe"></i>' . e($domainName) . '</p></div>';
+
+            $planHtml = '<div class="plan-icon">'
+                . '<img src="' . e($providerIconUrl) . '" alt="' . e($providerIconAlt) . '">'
+                . '</div><div><h5>' . e($resolvedPlanName) . $moreHtml . '</h5>'
+                . '<p>' . $planMeta . '</p></div>';
+
+            $amountHtml = '<strong>₹ ' . number_format((float) ($order->amount ?? 0), 2) . '</strong>'
+                . '<p>' . e($categoryLabel) . '</p>';
+
+            $action = '<div class="actions">'
+                . '<a href="' . e($viewUrl) . '" class="action-btn" title="View"><i data-lucide="eye"></i></a>'
+                . '</div>';
+
+            $rowStatusAttr = in_array($status, $successfulStatuses, true) ? 'Complete' : (
+                in_array($status, $cancelledStatuses, true) ? 'Closed' : 'Pending'
+            );
+
             $data[] = [
-                'id' => $order->order_no,
+                'id' => $orderNoDisplay,
                 'DT_RowAttr' => [
-                    'data-view-url' => route('superadmin.orders.details', $oid),
-                    'class' => 'orders-row-clickable',
+                    'data-view-url' => $viewUrl,
+                    'data-status' => $rowStatusAttr,
+                    'class' => 'order-row filter-row table-row orders-row-clickable',
                 ],
-                'customer_name' => e((string) ($order->customer_name ?? '-')),
-                'domain_name' => e((string) ($order->domain_name ?? '-')),
+                'order_id_html' => $orderIdHtml,
+                'customer_html' => $customerHtml,
+                'plan_html' => $planHtml,
+                'amount_html' => $amountHtml,
+                'customer_name' => e($customerName),
+                'domain_name' => e($domainName),
                 'partner_name' => e($partnerDisplayName),
                 'plan_name' => e($resolvedPlanName),
                 'order_type' => strtoupper((string) ($order->order_type ?? 'b2c')),
@@ -559,7 +722,7 @@ class BillingController extends Controller
                 'transaction_status' => $txtStatusLabel,
                 'created_at' => $dateStr,
                 'action' => $action,
-                'view_url' => route('superadmin.orders.details', $oid),
+                'view_url' => $viewUrl,
             ];
         }
 
@@ -952,7 +1115,7 @@ class BillingController extends Controller
             }
         } elseif (true) {
             $userCols = $this->userColumns();
-            $row = $this->users->newQuery()->where('id', $id)->first();
+            $row = $this->b2cuser->newQuery()->where('id', $id)->first();
             if ($row) {
                 $profile['name'] = in_array('name', $userCols, true) ? ($row->name ?? null) : null;
                 $profile['email'] = in_array('email', $userCols, true) ? ($row->email ?? null) : null;
@@ -2134,8 +2297,10 @@ class BillingController extends Controller
             $orderBefore = $this->findOrder($orderId);
             $previousStatus = strtolower(trim((string) ($orderBefore->status ?? '')));
             $isPreviouslyActive = in_array($previousStatus, ['completed', 'paid', 'success', 'active'], true);
-            if ($status === 'rejected' && !$isPreviouslyActive) {
-                $message = 'Cancel is allowed only after the order is Active.';
+            $isPreviouslyPreActive = in_array($previousStatus, ['pending', 'processing'], true);
+            // Superadmin may cancel pending/processing; Active still goes through cancellation policy above.
+            if ($status === 'rejected' && !$isPreviouslyActive && !$isPreviouslyPreActive) {
+                $message = 'This order cannot be cancelled in its current status.';
                 if ($this->wantsOrderWizardJson($request)) {
                     return response()->json(['error' => true, 'message' => $message], 422);
                 }
@@ -2267,6 +2432,7 @@ class BillingController extends Controller
                     $this->deferOrderActivationNotifications($orderId);
                 }
             } elseif ($status === 'rejected') {
+                $cancelReasonText = $rejectionReason !== '' ? $rejectionReason : 'Order cancelled';
                 try {
                     // Rebuild stored PO PDF so /storage/order-po/*.pdf also reflects cancelled watermark.
                     $this->persistOrderPoPdfToStorage($orderId, false);
@@ -2276,24 +2442,28 @@ class BillingController extends Controller
                         'error' => $e->getMessage(),
                     ]);
                 }
-                $this->markInvoicesCancelledForOrder($orderId);
-                $creditNoteIssue = $this->issueCancellationCreditNote($orderId, $rejectionReason !== '' ? $rejectionReason : 'Order cancelled');
-                $creditNoteNote = (string) ($creditNoteIssue['message'] ?? '');
-                $refundNote = $this->refundPaidOrderOnCancellation(
-                    $orderId,
-                    $rejectionReason !== '' ? $rejectionReason : 'Order cancelled after payment'
-                );
+
+                $creditNoteNote = '';
+                $refundNote = '';
+                $creditNotePayload = null;
+                // Processing/pending: notify only — no credit note / refund / invoice cancel.
+                if ($wasActive) {
+                    $this->markInvoicesCancelledForOrder($orderId);
+                    $creditNoteIssue = $this->issueCancellationCreditNote($orderId, $cancelReasonText);
+                    $creditNoteNote = (string) ($creditNoteIssue['message'] ?? '');
+                    $creditNotePayload = $creditNoteIssue['credit_note'] ?? null;
+                    $refundNote = $this->refundPaidOrderOnCancellation(
+                        $orderId,
+                        $rejectionReason !== '' ? $rejectionReason : 'Order cancelled after payment'
+                    );
+                }
                 $this->sendOrderRejectedClientMail($orderId, $rejectionReason);
-                $this->notifyPartnerOrderCancelled(
-                    $orderId,
-                    $rejectionReason !== '' ? $rejectionReason : 'Order cancelled',
-                    $creditNoteIssue['credit_note'] ?? null
-                );
+                $this->notifyPartnerOrderCancelled($orderId, $cancelReasonText, $creditNotePayload);
             }
 
             $successMessage = match ($status) {
                 'completed' => 'Order marked active. Invoice generated and partner notified as per preferences.',
-                'rejected' => 'Order cancelled. Customer notified by email.' . ($creditNoteNote ?? '') . $refundNote,
+                'rejected' => 'Order cancelled. Partner notified by email.' . ($creditNoteNote ?? '') . ($refundNote ?? ''),
                 default => 'Order status set to pending.',
             };
 
@@ -3593,9 +3763,11 @@ class BillingController extends Controller
         if ($newStatus === 'cancelled') {
             $currentStatus = strtolower(trim((string) ($orderBefore->status ?? '')));
             $isActiveNow = in_array($currentStatus, ['completed', 'paid', 'success', 'active'], true);
-            // Superadmin: cancel only after Active. Partner panel may cancel within 6-day creation window.
-            if (!$isActiveNow && !$request->boolean('partner_panel_cancel')) {
-                $message = 'Cancel is allowed only after the order is Active.';
+            $isPreActive = in_array($currentStatus, ['pending', 'processing'], true);
+            // Superadmin may cancel pending/processing anytime. After Active, provider window applies.
+            // Partner panel may cancel within its own window (partner_panel_cancel).
+            if (!$isActiveNow && !$isPreActive && !$request->boolean('partner_panel_cancel')) {
+                $message = 'This order cannot be cancelled in its current status.';
                 if ($request->ajax() || $request->wantsJson()) {
                     return response()->json([
                         'success' => false,
@@ -3608,7 +3780,8 @@ class BillingController extends Controller
                     ->with('error', $message);
             }
 
-            $cancelBlockMessage = $this->orderCancellationBlockMessage($id);
+            // Active-window / Google policy only applies once the order is Active.
+            $cancelBlockMessage = $isActiveNow ? $this->orderCancellationBlockMessage($id) : null;
             // Partner panel already enforced Google + 6-day creation window; skip admin active-window block for partner cancels.
             if ($cancelBlockMessage !== null && !$request->boolean('partner_panel_cancel')) {
                 if ($request->ajax() || $request->wantsJson()) {
@@ -3817,6 +3990,9 @@ class BillingController extends Controller
                     $cancelReason = 'Order cancelled by admin.';
                 }
 
+                $statusBeforeCancel = strtolower(trim((string) ($orderBefore->status ?? '')));
+                $wasActiveBeforeCancel = in_array($statusBeforeCancel, ['completed', 'paid', 'success', 'active'], true);
+
                 $this->orders->newQuery()
                     ->where('id', $id)
                     ->update([
@@ -3825,11 +4001,19 @@ class BillingController extends Controller
                         'updated_at' => now(),
                     ]);
 
-                // Issue CN before returning — the details page reloads immediately and can
-                // abort afterResponse work, which previously left cancelled orders without a CN.
-                $this->markInvoicesCancelledForOrder($id);
-                $creditNoteIssue = $this->issueCancellationCreditNote($id, $cancelReason);
-                $this->deferOrderCancellationSideEffects($id, $cancelReason, $creditNoteIssue);
+                // Processing/pending: notify only — no credit note, refund, or invoice cancel.
+                // Active: issue CN before return (details reload can abort afterResponse work).
+                $creditNoteIssue = ['message' => '', 'credit_note' => null];
+                if ($wasActiveBeforeCancel) {
+                    $this->markInvoicesCancelledForOrder($id);
+                    $creditNoteIssue = $this->issueCancellationCreditNote($id, $cancelReason);
+                }
+                $this->deferOrderCancellationSideEffects(
+                    $id,
+                    $cancelReason,
+                    $creditNoteIssue,
+                    $wasActiveBeforeCancel
+                );
 
                 $message = 'Order #' . ($orderBefore->order_no ?? $id) . ' has been cancelled.';
 
@@ -3907,8 +4091,61 @@ class BillingController extends Controller
             ->with('error', 'Invalid order action selected.');
     }
 
+    // public function show(int $id)
+    // {
+    //     $data = $this->buildInvoiceData($id);
+    //     abort_if(!$data, 404);
+
+    //     $creditNote = app(OrderCancellationCreditNoteService::class)
+    //         ->resolveCreditNotesByOrderIds([(int) $id])[(int) $id] ?? null;
+
+    //     $order = $data['order'];
+    //     $creditNoteSkipReason = null;
+    //     if ($creditNote === null) {
+    //         $orderStatus = strtolower(trim((string) ($order->resolved_status ?? $order->status ?? '')));
+    //         if (in_array($orderStatus, ['cancelled', 'canceled', 'rejected'], true)) {
+    //             try {
+    //                 $calc = app(OrderCancellationCreditNoteService::class)->calculateProrataRefund($order);
+    //                 $creditNoteSkipReason = app(OrderCancellationCreditNoteService::class)
+    //                     ->zeroAmountSkipMessage($calc);
+    //                 if (($calc['credit_note_amount'] ?? 0) > 0.005) {
+    //                     $creditNoteSkipReason = 'Credit note was not created when this order was cancelled. You can generate it now.';
+    //                 }
+    //             } catch (\Throwable $e) {
+    //                 $creditNoteSkipReason = 'Credit note was not created when this order was cancelled.';
+    //             }
+    //         }
+    //     }
+    //     $providerId = (int) ($order->provider_id ?? 0);
+    //     if ($providerId <= 0 && !empty($data['items'][0]['provider_id'])) {
+    //         $providerId = (int) $data['items'][0]['provider_id'];
+    //     }
+    //     $policyContext = $this->buildOrderCancellationPolicyContext((int) $id, $providerId > 0 ? $providerId : null);
+
+    //     return view('superadmin.orders.details', [
+    //         'title' => 'Order Details',
+    //         'order' => $order,
+    //         'invoiceItems' => $data['items'],
+    //         'creditNote' => $creditNote,
+    //         'creditNoteSkipReason' => $creditNoteSkipReason,
+    //         'orderCanBeCancelled' => (bool) ($policyContext['can_cancel'] ?? true),
+    //         'orderCancellationBlockReason' => $policyContext['block_reason'] ?? null,
+    //         'orderCancellationDeadline' => $policyContext['deadline_label'] ?? null,
+    //         'orderPricing' => [
+    //             'subtotal' => round((float) ($data['gross_subtotal'] ?? $data['subtotal'] ?? 0), 2),
+    //             'discount_amount' => round((float) ($data['coupon_discount'] ?? 0), 2),
+    //             'pro_rata_adjustment' => round((float) ($data['pro_rata_adjustment'] ?? 0), 2),
+    //             'remaining_value' => round((float) ($data['pro_rata_adjustment'] ?? 0), 2),
+    //             'gst_amount' => round((float) ($data['gst_total'] ?? 0), 2),
+    //             'taxable_amount' => round((float) ($data['taxable_total'] ?? 0), 2),
+    //             'grand_total' => round((float) ($data['total'] ?? 0), 2),
+    //             'promo_code' => (string) ($data['promo_code'] ?? ''),
+    //         ],
+    //     ]);
+    // }
+
     public function show(int $id)
-    {
+    {   
         $data = $this->buildInvoiceData($id);
         abort_if(!$data, 404);
 
@@ -3917,46 +4154,211 @@ class BillingController extends Controller
 
         $order = $data['order'];
         $creditNoteSkipReason = null;
-        if ($creditNote === null) {
-            $orderStatus = strtolower(trim((string) ($order->resolved_status ?? $order->status ?? '')));
-            if (in_array($orderStatus, ['cancelled', 'canceled', 'rejected'], true)) {
-                try {
-                    $calc = app(OrderCancellationCreditNoteService::class)->calculateProrataRefund($order);
-                    $creditNoteSkipReason = app(OrderCancellationCreditNoteService::class)
-                        ->zeroAmountSkipMessage($calc);
-                    if (($calc['credit_note_amount'] ?? 0) > 0.005) {
-                        $creditNoteSkipReason = 'Credit note was not created when this order was cancelled. You can generate it now.';
-                    }
-                } catch (\Throwable $e) {
-                    $creditNoteSkipReason = 'Credit note was not created when this order was cancelled.';
+
+        // =========================================================================
+        // DOMAIN ARRAY / SELECTION LOGIC
+        // =========================================================================
+        $rawDomain = $order->domain_name ?? '';
+        $domainOptions = [];
+        $isDomainSelectable = false;
+        $confirmedDomain = '-';
+
+        if (is_array($rawDomain)) {
+            $domainOptions = array_values(array_filter($rawDomain));
+        } elseif (is_string($rawDomain)) {
+            $trimmedDomain = trim($rawDomain);
+            if (str_starts_with($trimmedDomain, '[') || str_starts_with($trimmedDomain, '{')) {
+                $decoded = json_decode($trimmedDomain, true);
+                if (json_last_error() === JSON_ERROR_NONE && is_array($decoded)) {
+                    $domainOptions = array_values(array_filter($decoded));
                 }
+            } elseif (str_contains($trimmedDomain, ',')) {
+                $domainOptions = array_values(array_filter(array_map('trim', explode(',', $trimmedDomain))));
+            } else {
+                $confirmedDomain = $trimmedDomain !== '' ? $trimmedDomain : '-';
             }
         }
+
+        if (count($domainOptions) > 1) {
+            $isDomainSelectable = true;
+        } else {
+            $isDomainSelectable = false;
+            if (!empty($domainOptions)) {
+                $confirmedDomain = $domainOptions[0];
+            }
+        }
+
+        // =========================================================================
+        // PARTNER & DOMAIN SUGGESTIONS (SAFE ARRAY RESOLUTION)
+        // =========================================================================
+        $partner = !empty($order->partner_id) ? \App\Models\Partner::find($order->partner_id) : null;
+        $domainSuggestions = [];
+
+        if (!empty($order->domain_suggestions)) {
+            if (is_array($order->domain_suggestions)) {
+                $domainSuggestions = $order->domain_suggestions;
+            } elseif (is_string($order->domain_suggestions)) {
+                $decoded = json_decode($order->domain_suggestions, true);
+                $domainSuggestions = (json_last_error() === JSON_ERROR_NONE && is_array($decoded)) ? $decoded : [$order->domain_suggestions];
+            }
+        } elseif ($partner && !empty($partner->domain_suggestions)) {
+            if (is_array($partner->domain_suggestions)) {
+                $domainSuggestions = $partner->domain_suggestions;
+            } elseif (is_string($partner->domain_suggestions)) {
+                $decoded = json_decode($partner->domain_suggestions, true);
+                $domainSuggestions = (json_last_error() === JSON_ERROR_NONE && is_array($decoded)) ? $decoded : [$partner->domain_suggestions];
+            }
+        }
+
+        if (!is_array($domainSuggestions)) {
+            $domainSuggestions = [];
+        }
+
+        $currentDomain = trim((string) ($order->domain_name ?? ''));
+        if ($currentDomain !== '' && !str_starts_with($currentDomain, '[') && !in_array($currentDomain, $domainSuggestions, true)) {
+            $domainSuggestions[] = $currentDomain;
+        }
+
+        // =========================================================================
+        // ORDER STATUS & PERMISSIONS
+        // =========================================================================
+        $detailStatus = strtolower(trim((string) ($order->resolved_status ?? $order->status ?? 'pending')));
+        if ($detailStatus === '') {
+            $detailStatus = 'pending';
+        }
+
+        $detailStatusOk = in_array($detailStatus, ['completed', 'paid', 'success', 'active'], true);
+        $detailStatusRejected = in_array($detailStatus, ['cancelled', 'canceled', 'rejected', 'failed'], true);
+
+        if ($creditNote === null && $detailStatusRejected) {
+            try {
+                $calc = app(OrderCancellationCreditNoteService::class)->calculateProrataRefund($order);
+                $creditNoteSkipReason = app(OrderCancellationCreditNoteService::class)
+                    ->zeroAmountSkipMessage($calc);
+                if (($calc['credit_note_amount'] ?? 0) > 0.005) {
+                    $creditNoteSkipReason = 'Credit note was not created when this order was cancelled. You can generate it now.';
+                }
+            } catch (\Throwable $e) {
+                $creditNoteSkipReason = 'Credit note was not created when this order was cancelled.';
+            }
+        }
+
         $providerId = (int) ($order->provider_id ?? 0);
         if ($providerId <= 0 && !empty($data['items'][0]['provider_id'])) {
             $providerId = (int) $data['items'][0]['provider_id'];
         }
         $policyContext = $this->buildOrderCancellationPolicyContext((int) $id, $providerId > 0 ? $providerId : null);
 
+        $detailStatusBadge = $detailStatusOk
+            ? 'bg-success'
+            : ($detailStatusRejected ? 'bg-danger' : 'bg-warning text-dark');
+
+        $detailStatusLabel = $detailStatusOk
+            ? 'Active'
+            : ($detailStatusRejected
+                ? 'Cancelled'
+                : ($detailStatus === 'processing' ? 'Processing' : ucfirst($detailStatus)));
+
+        $detailRejectionReason = '';
+        if ($detailStatusRejected) {
+            $detailRejectionReason = method_exists($order, 'displayCancellationReason')
+                ? trim((string) $order->displayCancellationReason())
+                : trim((string) preg_replace('/<!--\s*PAYMENT_RETRY:.*$/is', '', (string) ($order->order_note ?? '')));
+        }
+
+        $journey = strtolower((string) ($order->po_journey_status ?? ''));
+        $hasPoData = !empty($order->po_mode) || !empty($order->po_number) || !empty($order->po_document_url) || !empty($order->po_journey_status);
+        $forcePlaced = $detailStatusOk;
+        $poDone = $forcePlaced || in_array($journey, ['po_done', 'aadhar_done', 'otp_done', 'placed'], true);
+        $placedDone = $forcePlaced || $journey === 'placed';
+
+        $poSteps = [
+            ['label' => 'PO', 'done' => $poDone],
+            ['label' => 'Placed', 'done' => $placedDone],
+        ];
+
+        $modeLabel = strtolower((string) ($order->po_mode ?? ''));
+        $poStatusLabel = $placedDone
+            ? 'Placed'
+            : ucwords(str_replace('_', ' ', (string) ($order->po_journey_status ?? 'po_pending')));
+
+        $cnStatusLabel = '—';
+        if ($creditNote) {
+            $cnStatus = strtolower(trim((string) ($creditNote['credit_note_status'] ?? 'pending')));
+            $cnStatusLabel = match ($cnStatus) {
+                'credited', 'paid' => 'Credited',
+                'issued', 'cancelled', 'canceled' => 'Issued',
+                default => ucfirst($cnStatus),
+            };
+        }
+
+        // Superadmin may cancel before Active (pending/processing). After Active, provider window applies.
+        $canCancel = !$detailStatusRejected && (
+            in_array($detailStatus, ['pending', 'processing'], true)
+            || ($detailStatusOk && !empty($policyContext['can_cancel']))
+        );
+        $canActivate = in_array($detailStatus, ['pending', 'processing'], true);
+
+        $orderActionUrl = url('/superadmin/orders-action/' . $order->id);
+        $invoiceUrl     = url('/superadmin/orders-invoice/' . $order->id);
+
+        $poPdfUrl = null;
+        $storedPoUrl = trim((string) ($order->po_document_url ?? ''));
+        if ($storedPoUrl !== '') {
+            $poPdfUrl = preg_match('#^https?://#i', $storedPoUrl)
+                ? $this->normalizePublicStorageHttpUrl($storedPoUrl)
+                : $this->publicStorageUrl($storedPoUrl);
+        } elseif ($hasPoData || !empty($order->po_number)) {
+            $poPdfUrl = route('superadmin.orders.po_pdf', ['id' => $order->id]);
+        }
+
         return view('superadmin.orders.details', [
-            'title' => 'Order Details',
-            'order' => $order,
-            'invoiceItems' => $data['items'],
-            'creditNote' => $creditNote,
-            'creditNoteSkipReason' => $creditNoteSkipReason,
-            'orderCanBeCancelled' => (bool) ($policyContext['can_cancel'] ?? true),
+            'title'                        => 'Order Details',
+            'order'                        => $order,
+            'invoiceItems'                 => $data['items'],
+            'creditNote'                   => $creditNote,
+            'creditNoteSkipReason'         => $creditNoteSkipReason,
+            'cnStatusLabel'                => $cnStatusLabel,
+            'orderCanBeCancelled'          => $canCancel,
+            'canActivate'                  => $canActivate,
             'orderCancellationBlockReason' => $policyContext['block_reason'] ?? null,
-            'orderCancellationDeadline' => $policyContext['deadline_label'] ?? null,
-            'orderPricing' => [
-                'subtotal' => round((float) ($data['gross_subtotal'] ?? $data['subtotal'] ?? 0), 2),
-                'discount_amount' => round((float) ($data['coupon_discount'] ?? 0), 2),
+            'orderCancellationDeadline'    => $policyContext['deadline_label'] ?? null,
+            'detailStatusOk'               => $detailStatusOk,
+            'detailStatusRejected'         => $detailStatusRejected,
+            'detailStatusBadge'            => $detailStatusBadge,
+            'detailStatusLabel'            => $detailStatusLabel,
+            'detailRejectionReason'        => $detailRejectionReason,
+            'orderTypeLabel'               => strtoupper((string) ($order->resolved_order_type ?? $order->order_type ?? 'b2c')),
+            'enrollmentType'               => (string) ($data['enrollment_type'] ?? 'New Service'),
+            'isB2bOrder'                   => strcasecmp((string) ($order->order_type ?? ''), 'b2b') === 0,
+            'hasPoData'                    => $hasPoData,
+            'modeLabel'                    => $modeLabel,
+            'poSteps'                      => $poSteps,
+            'poStatusLabel'                => $poStatusLabel,
+            'orderActionUrl'               => $orderActionUrl,
+            'invoiceUrl'                   => $invoiceUrl,
+            'poPdfUrl'                     => $poPdfUrl,
+            'einvoice'                     => $data['einvoice'] ?? [],
+            'orderPricing'                 => [
+                'subtotal'            => round((float) ($data['gross_subtotal'] ?? $data['subtotal'] ?? 0), 2),
+                'discount_amount'     => round((float) ($data['coupon_discount'] ?? 0), 2),
                 'pro_rata_adjustment' => round((float) ($data['pro_rata_adjustment'] ?? 0), 2),
-                'remaining_value' => round((float) ($data['pro_rata_adjustment'] ?? 0), 2),
-                'gst_amount' => round((float) ($data['gst_total'] ?? 0), 2),
-                'taxable_amount' => round((float) ($data['taxable_total'] ?? 0), 2),
-                'grand_total' => round((float) ($data['total'] ?? 0), 2),
-                'promo_code' => (string) ($data['promo_code'] ?? ''),
+                'remaining_value'     => round((float) ($data['pro_rata_adjustment'] ?? 0), 2),
+                'gst_amount'          => round((float) ($data['gst_total'] ?? 0), 2),
+                'cgst'                => round((float) ($data['cgst_total'] ?? 0), 2),
+                'sgst'                => round((float) ($data['sgst_total'] ?? 0), 2),
+                'igst'                => round((float) ($data['igst_total'] ?? 0), 2),
+                'taxable_amount'      => round((float) ($data['taxable_total'] ?? 0), 2),
+                'grand_total'         => round((float) ($data['total'] ?? 0), 2),
+                'promo_code'          => (string) ($data['promo_code'] ?? ''),
             ],
+            'partner'                      => $partner,
+            'domainSuggestions'            => $domainSuggestions,
+
+            // Direct Flags for Blade View
+            'isDomainSelectable'           => $isDomainSelectable,
+            'domainOptions'                => $domainOptions,
+            'confirmedDomain'              => $confirmedDomain,
         ]);
     }
 
@@ -4255,14 +4657,14 @@ class BillingController extends Controller
      *
      * @return array{data: string, mime: string, po_number: string}|null
      */
-    public function buildOrderPoPdfForStorage(int $orderId): ?array
+    public function buildOrderPoPdfForStorage(int $orderId, bool $isMasked = false): ?array
     {
         $order = $this->orders->newQuery()->whereKey($orderId)->first();
         if (!$order) {
             return null;
         }
 
-        $attachment = $this->buildGeneratedPoAttachment($orderId, $order);
+        $attachment = $this->buildGeneratedPoAttachment($orderId, $order, $isMasked);
         if (!$attachment || empty($attachment['data'])) {
             return null;
         }
@@ -4290,15 +4692,16 @@ class BillingController extends Controller
      *
      * @return array{relative_path: string, public_url: string, po_number: string}|null
      */
-    public function saveOrderPoPdfDocument(int $orderId): ?array
+    public function saveOrderPoPdfDocument(int $orderId, bool $isMasked = false): ?array
     {
-        $pdfBuild = $this->buildOrderPoPdfForStorage($orderId);
+        $pdfBuild = $this->buildOrderPoPdfForStorage($orderId, $isMasked);
         if ($pdfBuild === null || ($pdfBuild['data'] ?? '') === '') {
             return null;
         }
 
         $poNumber = (string) ($pdfBuild['po_number'] ?? ('PO-' . $orderId));
-        $relativePath = 'order-po/' . $poNumber . '-order-' . $orderId . '.pdf';
+        $suffix = $isMasked ? '-masked' : '';
+        $relativePath = 'order-po/' . $poNumber . '-order-' . $orderId . $suffix . '.pdf';
         if (!$this->writePublicStorageFile($relativePath, $pdfBuild['data'])) {
             return null;
         }
@@ -4315,13 +4718,13 @@ class BillingController extends Controller
      *
      * @return array{relative_path: string, public_url: string, po_number: string}|null
      */
-    public function saveCartPoPdfDocument(int $cartId): ?array
+    public function saveCartPoPdfDocument(int $cartId, bool $isMasked = false): ?array
     {
         if ($cartId <= 0) {
             return null;
         }
 
-        $pdfBuild = $this->buildCartPoPdfForStorage($cartId);
+        $pdfBuild = $this->buildCartPoPdfForStorage($cartId, $isMasked);
         if ($pdfBuild === null || ($pdfBuild['data'] ?? '') === '') {
             return null;
         }
@@ -4329,16 +4732,21 @@ class BillingController extends Controller
         $poNumber = (string) ($pdfBuild['po_number'] ?? ('PON' . str_pad((string) $cartId, 5, '0', STR_PAD_LEFT)));
         // Include amount fingerprint so amount changes get a fresh PDF (not a stale cached file).
         $cartAmount = (string) round((float) (Cart::query()->whereKey($cartId)->value('grand_total') ?? 0), 2);
-        $relativePath = 'order-po/' . $poNumber . '-cart-' . $cartId . '-amt-' . str_replace('.', '_', $cartAmount) . '.pdf';
+        $suffix = $isMasked ? '-masked' : '';
+        $relativePath = 'order-po/' . $poNumber . '-cart-' . $cartId . '-amt-' . str_replace('.', '_', $cartAmount) . $suffix . '.pdf';
 
         if (!$this->writePublicStorageFile($relativePath, $pdfBuild['data'])) {
             return null;
         }
 
         $publicUrl = $this->publicStorageUrl($relativePath);
-        Cache::put('cart_po_number_' . $cartId, $poNumber, now()->addDays(7));
-        Cache::put('cart_po_link_' . $cartId, $publicUrl, now()->addDays(7));
-        Cache::put('cart_po_amount_' . $cartId, $cartAmount, now()->addDays(7));
+        if ($isMasked) {
+            Cache::put('cart_po_masked_link_' . $cartId, $publicUrl, now()->addDays(7));
+        } else {
+            Cache::put('cart_po_number_' . $cartId, $poNumber, now()->addDays(7));
+            Cache::put('cart_po_link_' . $cartId, $publicUrl, now()->addDays(7));
+            Cache::put('cart_po_amount_' . $cartId, $cartAmount, now()->addDays(7));
+        }
 
         return [
             'relative_path' => $relativePath,
@@ -4350,9 +4758,9 @@ class BillingController extends Controller
     /**
      * @return array{data: string, mime: string, po_number: string}|null
      */
-    public function buildCartPoPdfForStorage(int $cartId): ?array
+    public function buildCartPoPdfForStorage(int $cartId, bool $isMasked = false): ?array
     {
-        $attachment = $this->buildCartPoAttachment($cartId);
+        $attachment = $this->buildCartPoAttachment($cartId, $isMasked);
         if (!$attachment || empty($attachment['data'])) {
             return null;
         }
@@ -4375,7 +4783,7 @@ class BillingController extends Controller
     /**
      * @return array{type: string, data: string, name: string, mime: string, po_number: string}|null
      */
-    private function buildCartPoAttachment(int $cartId): ?array
+    private function buildCartPoAttachment(int $cartId, bool $isMasked = false): ?array
     {
         $viewData = $this->buildCartPoViewData($cartId);
         if ($viewData === null) {
@@ -4383,6 +4791,19 @@ class BillingController extends Controller
         }
 
         $viewData['for_pdf'] = true;
+        $viewData['is_masked'] = $isMasked;
+        if ($isMasked && isset($viewData['customer']) && is_array($viewData['customer'])) {
+            // Keep customer name visible; hide phone, gstin, address entirely
+            $viewData['customer']['billing_address'] = '';
+            $viewData['customer']['address'] = '';
+            $viewData['customer']['phone'] = '';
+            $viewData['customer']['mobile'] = '';
+            $viewData['customer']['gstin'] = '';
+            $viewData['customer']['state_name'] = '';
+            $viewData['customer']['state_code'] = '';
+            $viewData['customer']['email'] = '';
+            $viewData['customer']['is_masked'] = true;
+        }
 
         try {
             $html = view('superadmin.po_details_pdf', $viewData)->render();
@@ -4404,10 +4825,12 @@ class BillingController extends Controller
             return null;
         }
 
+        $suffix = $isMasked ? '-masked' : '';
+
         return [
             'type' => 'data',
             'data' => $binary,
-            'name' => 'Generated-PO-Cart-' . $cartId . '.pdf',
+            'name' => 'Generated-PO-Cart-' . $cartId . $suffix . '.pdf',
             'mime' => 'application/pdf',
             'po_number' => (string) ($viewData['po_number'] ?? $this->resolveCartPoNumber($cartId)),
         ];
@@ -4429,14 +4852,12 @@ class BillingController extends Controller
             : [];
 
         $items = [];
-        $planNames = [];
         foreach ($cart->items as $cartLine) {
             $plan = $cartLine->plan;
             $qty = max(1, (int) ($cartLine->licenses ?? 1));
             $unitPrice = round((float) ($cartLine->unit_price ?? 0), 2);
             $lineTotal = round((float) ($cartLine->grand_total ?? ($unitPrice * $qty)), 2);
             $planName = trim((string) ($plan->name ?? 'Plan'));
-            $planNames[] = $planName;
             $items[] = [
                 'subscription_id' => '',
                 'name' => $planName,
@@ -4526,10 +4947,8 @@ class BillingController extends Controller
             $endLabel = Carbon::now()->addYear()->subDay()->format('d-m-Y');
         }
 
-        $planTitle = $planNames !== [] ? implode(', ', array_unique($planNames)) : 'Service';
         $serviceDetails = implode("\n", array_values(array_filter([
             'Enrollment type: ' . $enrollmentType,
-            $planTitle,
             $domainName !== '' ? 'Domain: ' . $domainName : '',
             'Billing Cycle: ' . $startLabel . ' To ' . $endLabel,
         ])));
@@ -5461,7 +5880,7 @@ class BillingController extends Controller
             ? $this->partners->newQuery()->whereKey((int) $orderRow->partner_id)->first()
             : null;
         $user = ($orderTypeValue !== 'b2b' && (int) ($orderRow->user_id ?? 0) > 0)
-            ? $this->users->newQuery()->whereKey((int) $orderRow->user_id)->first()
+            ? $this->b2cuser->newQuery()->whereKey((int) $orderRow->user_id)->first()
             : null;
 
         $customerName = '-';
@@ -5514,6 +5933,19 @@ class BillingController extends Controller
             $resolvedAmount = (float) ($orderRow->subtotal ?? $orderRow->price ?? 0);
         }
 
+        $partnerCompany = '-';
+        $partnerEmail = '-';
+        $partnerMobile = '-';
+        $partnerCode = '-';
+        $partnerContact = '-';
+        if ($partnerForDisplay) {
+            $partnerCompany = trim((string) ($partnerForDisplay->company_name ?: $partnerForDisplay->name ?: '-')) ?: '-';
+            $partnerEmail = trim((string) ($partnerForDisplay->email ?? '-')) ?: '-';
+            $partnerMobile = trim((string) ($partnerForDisplay->mobile ?? $partnerForDisplay->phone ?? '-')) ?: '-';
+            $partnerCode = trim((string) ($partnerForDisplay->partner_code ?? $partnerForDisplay->code ?? ('P' . $partnerForDisplay->id))) ?: '-';
+            $partnerContact = trim((string) ($partnerForDisplay->contact_person ?? $partnerForDisplay->contact_name ?? $partnerForDisplay->name ?? '-')) ?: '-';
+        }
+
         return (object) array_merge($orderRow->toArray(), [
             'customer_name' => $customerName,
             'customer_mobile' => $customerMobile,
@@ -5523,6 +5955,11 @@ class BillingController extends Controller
             'customer_gstin' => $customerGstin,
             'customer_billing_address' => $customerBillingAddress,
             'partner_name' => trim((string) ($partnerForDisplay->name ?? '-')),
+            'partner_company_name' => $partnerCompany,
+            'partner_email' => $partnerEmail,
+            'partner_mobile' => $partnerMobile,
+            'partner_code' => $partnerCode,
+            'partner_contact_name' => $partnerContact,
             'resolved_plan_name' => $planDisplayName,
             'resolved_amount' => $resolvedAmount,
             'resolved_credit_used' => (float) ($orderRow->credit_used ?? 0),
@@ -6887,7 +7324,7 @@ class BillingController extends Controller
                 $nameExpression = "COALESCE(NULLIF(company_name, ''), CONCAT('User #', id))";
             }
 
-            $userQuery = $this->users->newQuery()
+            $userQuery = $this->b2cuser->newQuery()
                 ->select('id', DB::raw($nameExpression . ' as name'));
             if (in_array('status', $columns, true)) {
                 $userQuery->whereRaw("LOWER(TRIM(CAST(status AS CHAR))) IN ('1','active','approved')");
@@ -7642,6 +8079,8 @@ class BillingController extends Controller
     private function sendOrderPlacedClientMail(int $orderId, bool $toPartner = false): bool
     {
         $email = '';
+        // Order mail goes only to the customer's partner, never to the end customer.
+        $toPartner = true;
 
         try {
             $order = $this->findOrder($orderId);
@@ -7779,8 +8218,16 @@ class BillingController extends Controller
                 return;
             }
 
-            $email = trim((string) ($order->customer_email ?? ''));
-            if ($email === '') {
+            $partnerId = (int) ($order->partner_id ?? 0);
+            $email = $partnerId > 0
+                ? trim((string) ($this->partners->newQuery()->whereKey($partnerId)->value('email') ?? ''))
+                : '';
+            if ($email === '' || !filter_var($email, FILTER_VALIDATE_EMAIL)) {
+                Log::warning('Order cancellation email skipped: no partner email', [
+                    'order_id' => $orderId,
+                    'partner_id' => $partnerId,
+                ]);
+
                 return;
             }
 
@@ -8129,7 +8576,7 @@ class BillingController extends Controller
         ]);
     }
 
-    private function buildGeneratedPoAttachment(int $orderId, object $order): ?array
+    private function buildGeneratedPoAttachment(int $orderId, object $order, bool $isMasked = false): ?array
     {
         $viewData = $this->buildGeneratedPoViewData($orderId);
         if ($viewData === null) {
@@ -8139,6 +8586,19 @@ class BillingController extends Controller
         }
 
         $viewData['for_pdf'] = true;
+        $viewData['is_masked'] = $isMasked;
+        if ($isMasked && isset($viewData['customer']) && is_array($viewData['customer'])) {
+            // Keep customer name visible; hide phone, gstin, address entirely
+            $viewData['customer']['billing_address'] = '';
+            $viewData['customer']['address'] = '';
+            $viewData['customer']['phone'] = '';
+            $viewData['customer']['mobile'] = '';
+            $viewData['customer']['gstin'] = '';
+            $viewData['customer']['state_name'] = '';
+            $viewData['customer']['state_code'] = '';
+            $viewData['customer']['email'] = '';
+            $viewData['customer']['is_masked'] = true;
+        }
 
         try {
             $html = view('superadmin.po_details_pdf', $viewData)->render();
@@ -8153,7 +8613,8 @@ class BillingController extends Controller
         }
 
         $binary = $this->renderHtmlToPdfBinary($this->prepareInvoiceHtmlForPdf($html));
-        $fileName = 'Generated-PO-Order-' . $orderId . '.pdf';
+        $suffix = $isMasked ? '-masked' : '';
+        $fileName = 'Generated-PO-Order-' . $orderId . $suffix . '.pdf';
         if ($binary !== null && $binary !== '') {
             return [
                 'type' => 'data',
@@ -8753,13 +9214,9 @@ class BillingController extends Controller
             }
 
             $mobile = '';
-            if ($skipCreditChecks) {
-                $partnerId = (int) ($orderForNotify->partner_id ?? 0);
-                if ($partnerId > 0) {
-                    $mobile = trim((string) ($this->partners->newQuery()->where('id', $partnerId)->value('mobile') ?? ''));
-                }
-            } elseif (!empty($orderForNotify->user_id)) {
-                $mobile = trim((string) ($this->customers->newQuery()->where('id', (int) $orderForNotify->user_id)->value('mobile') ?? ''));
+            $partnerId = (int) ($orderForNotify->partner_id ?? 0);
+            if ($partnerId > 0) {
+                $mobile = trim((string) ($this->partners->newQuery()->where('id', $partnerId)->value('mobile') ?? ''));
             }
             if ($mobile !== '' && $category !== 'renewal') {
                 try {
@@ -8973,8 +9430,39 @@ class BillingController extends Controller
      */
     public function runDeferredActivationNotifications(int $orderId): void
     {
-        $this->sendOrderPlacedClientMail($orderId, false);
+        $order = $this->orders->newQuery()->where('id', $orderId)->first();
+        if ($order && $this->isRenewalOrderCategory($order)) {
+            // SuperAdmin Active on processing renewal → renew SMS + WhatsApp + email
+            try {
+                $this->sendPlanRenewedNotifications($orderId, $order, true);
+            } catch (\Throwable $e) {
+                Log::warning('Order activation: renewal notifications failed', [
+                    'order_id' => $orderId,
+                    'error' => $e->getMessage(),
+                ]);
+            }
+            // In-app + invoice email side path without duplicate renew SMS/WhatsApp
+            $this->notifyPartnerOrderPlacement($orderId, true, true);
+
+            return;
+        }
+
         $this->notifyPartnerOrderActivation($orderId, true);
+    }
+
+    /**
+     * renewal / renew / renewed / RN* order numbers.
+     */
+    private function isRenewalOrderCategory(object $order): bool
+    {
+        $category = strtolower(trim((string) ($order->order_category ?? '')));
+        if (in_array($category, ['renewal', 'renew', 'renewed'], true)) {
+            return true;
+        }
+
+        $orderNo = strtoupper(trim((string) ($order->order_no ?? '')));
+
+        return $orderNo !== '' && str_starts_with($orderNo, 'RN');
     }
 
     /**
@@ -9029,18 +9517,25 @@ class BillingController extends Controller
     /**
      * Refund / cancel emails after HTTP response. Credit note is issued synchronously
      * during cancel so a page reload cannot abort it.
+     * When $withBillingSideEffects is false (processing/pending cancel), only email/WhatsApp run.
      *
      * @param  array{message?: string, credit_note?: ?array}|null  $creditNoteIssue
      */
     private function deferOrderCancellationSideEffects(
         int $orderId,
         string $reason = 'Order cancelled by admin.',
-        ?array $creditNoteIssue = null
+        ?array $creditNoteIssue = null,
+        bool $withBillingSideEffects = true
     ): void {
-        dispatch(function () use ($orderId, $reason, $creditNoteIssue) {
+        dispatch(function () use ($orderId, $reason, $creditNoteIssue, $withBillingSideEffects) {
             try {
                 @ignore_user_abort(true);
-                app(self::class)->runDeferredCancellationSideEffects($orderId, $reason, $creditNoteIssue);
+                app(self::class)->runDeferredCancellationSideEffects(
+                    $orderId,
+                    $reason,
+                    $creditNoteIssue,
+                    $withBillingSideEffects
+                );
             } catch (\Throwable $e) {
                 Log::warning('Order cancellation: side effects failed', [
                     'order_id' => $orderId,
@@ -9058,13 +9553,16 @@ class BillingController extends Controller
     public function runDeferredCancellationSideEffects(
         int $orderId,
         string $reason = 'Order cancelled by admin.',
-        ?array $creditNoteIssue = null
+        ?array $creditNoteIssue = null,
+        bool $withBillingSideEffects = true
     ): void {
-        if ($creditNoteIssue === null) {
-            $creditNoteIssue = $this->issueCancellationCreditNote($orderId, $reason);
+        if ($withBillingSideEffects) {
+            if ($creditNoteIssue === null) {
+                $creditNoteIssue = $this->issueCancellationCreditNote($orderId, $reason);
+            }
+            $this->refundPaidOrderOnCancellation($orderId, $reason);
+            $this->markInvoicesCancelledForOrder($orderId);
         }
-        $this->refundPaidOrderOnCancellation($orderId, $reason);
-        $this->markInvoicesCancelledForOrder($orderId);
         $this->sendOrderRejectedClientMail($orderId, $reason);
         $this->notifyPartnerOrderCancelled(
             $orderId,
@@ -9598,7 +10096,7 @@ class BillingController extends Controller
     /**
      * Partner SMS + email when wizard order is marked active (subscription prefs).
      */
-    private function notifyPartnerOrderPlacement(int $orderId, bool $forceEmail = false): void
+    private function notifyPartnerOrderPlacement(int $orderId, bool $forceEmail = false, bool $skipSmsAndWhatsapp = false): void
     {
         $order = $this->orders->newQuery()->where('id', $orderId)->first();
         if (!$order) {
@@ -9615,10 +10113,13 @@ class BillingController extends Controller
             : null;
 
         $category = strtolower(trim((string) ($order->order_category ?? 'new')));
+        if ($this->isRenewalOrderCategory($order)) {
+            $category = 'renewal';
+        }
         $amount = $this->resolveOrderGrandTotal($order);
         $orderNo = (string) ($order->order_no ?? $orderId);
 
-        if ($prefs && $prefs->isEnabled('subscription', 'sms')) {
+        if (!$skipSmsAndWhatsapp && $prefs && $prefs->isEnabled('subscription', 'sms')) {
             $mobile = trim((string) ($this->partners->newQuery()->where('id', $partnerId)->value('mobile') ?? ''));
             if ($mobile !== '') {
                 try {
@@ -9647,7 +10148,7 @@ class BillingController extends Controller
             }
         }
 
-        if ($prefs && $prefs->isEnabled('subscription', 'whatsapp') && class_exists(\App\Services\WhatsAppService::class)) {
+        if (!$skipSmsAndWhatsapp && $prefs && $prefs->isEnabled('subscription', 'whatsapp') && class_exists(\App\Services\WhatsAppService::class)) {
             $mobile = trim((string) ($this->partners->newQuery()->where('id', $partnerId)->value('mobile') ?? ''));
             if ($mobile !== '') {
                 try {
@@ -9764,6 +10265,7 @@ class BillingController extends Controller
                 'message' => 'Order #' . $orderNo . ' is now active. Invoice has been sent to your email.',
                 'is_read' => 0,
                 'order_id' => $orderId,
+                'module_key' => 'dashboard',
                 'status' => 'active',
                 'created_at' => now(),
             ]);
@@ -9783,27 +10285,17 @@ class BillingController extends Controller
     {
         $userMobile = '';
         $userEmail = '';
-        $userName = 'Customer';
+        $userName = 'Partner';
+        $toPartner = true;
 
-        if ($toPartner) {
-            $partnerId = (int) ($orderRow->partner_id ?? 0);
-            if ($partnerId > 0) {
-                $partner = $this->partners->newQuery()->where('id', $partnerId)->first();
-                if ($partner) {
-                    $userMobile = trim((string) ($partner->mobile ?? ''));
-                    $userEmail = trim((string) ($partner->email ?? ''));
-                    $userName = trim((string) ($partner->name ?? $partner->company_name ?? 'Partner'));
-                }
+        $partnerId = (int) ($orderRow->partner_id ?? 0);
+        if ($partnerId > 0) {
+            $partner = $this->partners->newQuery()->where('id', $partnerId)->first();
+            if ($partner) {
+                $userMobile = trim((string) ($partner->mobile ?? ''));
+                $userEmail = trim((string) ($partner->email ?? ''));
+                $userName = trim((string) ($partner->name ?? $partner->company_name ?? 'Partner'));
             }
-        } else {
-            $customer = null;
-            if (!empty($orderRow->user_id)) {
-                $customer = $this->customers->newQuery()->where('id', (int) $orderRow->user_id)->first();
-            }
-
-            $userMobile = trim((string) ($customer->mobile ?? $customer->phone ?? ''));
-            $userEmail = trim((string) ($customer->email ?? ''));
-            $userName = trim((string) ($customer->name ?? $customer->company_name ?? 'Customer'));
         }
 
         $planName = (string) ($orderRow->plan_name ?? '');
@@ -9823,7 +10315,43 @@ class BillingController extends Controller
 
         if ($userMobile !== '') {
             $smsValidity = $validityDate !== '-' ? $validityDate : '-';
-            app(SmsService::class)->sendRenewPlan($userMobile, $smsValidity, $amount);
+            try {
+                app(SmsService::class)->sendRenewPlan($userMobile, $smsValidity, $amount);
+            } catch (\Throwable $e) {
+                Log::warning('Plan renewed SMS failed', [
+                    'order_id' => $orderId,
+                    'partner_id' => $partnerId,
+                    'error' => $e->getMessage(),
+                ]);
+            }
+
+            // WhatsApp: renew_plan_confirmation — Date, Amount
+            // Message: Dear Customer, your plan has been successfully renewed... Valid till [Date]. Amount paid: Rs [Amount].
+            try {
+                $prefs = $partnerId > 0 ? NotificationPreference::forPartner($partnerId) : null;
+                $waAllowed = !$prefs || $prefs->isEnabled('subscription', 'whatsapp');
+                if ($waAllowed && class_exists(\App\Services\WhatsAppService::class)) {
+                    $waOk = app(\App\Services\WhatsAppService::class)->sendRenewPlan(
+                        $userMobile,
+                        $smsValidity,
+                        $amount
+                    );
+                    Log::info('Plan renewed WhatsApp result', [
+                        'order_id' => $orderId,
+                        'partner_id' => $partnerId,
+                        'success' => $waOk,
+                        'mobile' => $userMobile,
+                        'end_date' => $smsValidity,
+                        'amount' => $amount,
+                    ]);
+                }
+            } catch (\Throwable $e) {
+                Log::warning('Plan renewed WhatsApp failed', [
+                    'order_id' => $orderId,
+                    'partner_id' => $partnerId,
+                    'error' => $e->getMessage(),
+                ]);
+            }
         }
 
         if ($userEmail !== '' && filter_var($userEmail, FILTER_VALIDATE_EMAIL)) {
@@ -10643,11 +11171,11 @@ class BillingController extends Controller
             'updated_at',
         ];
     }
-    public function orderPoPdf(Request $request, int $orderId)
+    public function orderPoPdf(Request $request, int $id)
     {
         $download = $request->boolean('download');
 
-        return $this->streamGeneratedPoPdfForOrder($orderId, null, $download);
+        return $this->streamGeneratedPoPdfForOrder($id, null, $download);
     }
 
     public function po_details($pid)
@@ -11360,5 +11888,56 @@ class BillingController extends Controller
                 : 'Upgrade order generated successfully.',
             'data' => $data,
         ], 201);
+    }
+
+    
+    /**
+     * Update the domain for a given order.
+     *
+     * Expected POST fields:
+     *   - selected_domain : value from the dropdown
+     *   - other_domain    : optional when "other" is chosen
+     */
+    public function updateDomain(Request $request, int $id): JsonResponse
+    {
+        $request->validate([
+            'selected_domain' => ['required', 'string'],
+            'domain_suggestions_json' => ['nullable', 'string'],
+        ]);
+
+        $order = Order::find($id);
+        if (!$order) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Order not found.',
+            ], 404);
+        }
+
+        $selectedDomain = trim((string) $request->input('selected_domain'));
+
+        // 1. Save chosen domain to the order
+        $order->domain_name = $selectedDomain;
+        if ($request->filled('domain_suggestions_json')) {
+            $order->domain_suggestions = $request->input('domain_suggestions_json');
+        }
+        $order->save();
+
+        // 2. Synchronize partner record if present
+        if (!empty($order->partner_id)) {
+            $partner = Partner::find($order->partner_id);
+            if ($partner) {
+                $partner->domain_name = $selectedDomain;
+                if ($request->filled('domain_suggestions_json')) {
+                    $partner->domain_suggestions = $request->input('domain_suggestions_json');
+                }
+                $partner->save();
+            }
+        }
+
+        return response()->json([
+            'success' => true,
+            'message' => 'Domain confirmed and updated successfully.',
+            'domain'  => $selectedDomain,
+        ]);
     }
 }

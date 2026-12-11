@@ -506,6 +506,7 @@ class LicenseDecreaseRequestService
                 'message' => $message,
                 'is_read' => 0,
                 'order_id' => $orderId > 0 ? $orderId : null,
+                'module_key' => 'subscriptions',
                 'status' => 'active',
                 'created_at' => now(),
             ]);

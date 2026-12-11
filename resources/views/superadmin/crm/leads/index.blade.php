@@ -461,9 +461,8 @@
 
                             </tr>
                         @empty
-                            <tr class="crm-lead-row table-row">
-                                <td class="select-col"></td>
-                                <td class="customer" colspan="4">No leads found.</td>
+                            <tr class="crm-lead-row table-row crm-empty-row">
+                                <td class="crm-empty-msg" colspan="5">No leads found.</td>
                             </tr>
                         @endforelse
 

@@ -475,7 +475,11 @@ class Report extends Controller
                     ->setPaper('a4', 'portrait')
                     ->output()
                 : SimpleXlsx::build($this->reportExcelSheets($data, $daily, $dailyTitle, $period, $partnerName));
-            Storage::disk('public')->put($path, $content);
+            $stored = $this->storeReportFile(
+                $path,
+                $content,
+                $type === 'pdf' ? 'application/pdf' : 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+            );
         } catch (\Throwable $e) {
             Log::error('Report download failed: ' . $e->getMessage(), ['partner_id' => $partnerId, 'type' => $type]);
 
@@ -487,10 +491,10 @@ class Report extends Controller
             'message' => 'Report generated successfully.',
             'data' => [
                 'type' => $type,
-                'file_name' => basename($path),
-                'file_path' => $path,
-                'file_url' => rtrim((string) config('app.url'), '/') . '/storage/' . $path,
-                'file_size' => strlen($content),
+                'file_name' => $stored['file_name'],
+                'file_path' => $stored['file_path'],
+                'file_url' => $stored['file_url'],
+                'file_size' => $stored['file_size'],
                 'period' => $period,
             ],
         ]);
@@ -676,7 +680,33 @@ class Report extends Controller
             ? $this->buildNewCustomerRecords($partnerId, $rangeStart, $rangeEnd)
             : $this->buildCatalogOrderCards($partnerId, $slug, $rangeStart, $rangeEnd, $cardType);
 
-        return response()->json([
+        $downloadParam = $request->input('download', $request->query('download', null));
+        $downloadRequested = $request->boolean('download')
+            || in_array(strtolower(trim((string) $downloadParam)), ['1', 'true', 'yes', 'pdf', 'excel', 'all'], true);
+
+        $downloadData = null;
+        if ($downloadRequested) {
+            try {
+                $pdfFile = $this->generateSlugReportPdf($partnerId, $slug, $reportMeta, $payload, $records, $rangeStart, $rangeEnd, $year);
+                $excelFile = $this->generateSlugReportExcel($partnerId, $slug, $reportMeta, $payload, $records, $rangeStart, $rangeEnd, $year);
+
+                $downloadData = [
+                    'pdf' => $pdfFile['file_url'],
+                    'excel' => $excelFile['file_url'],
+                    'pdf_url' => $pdfFile['file_url'],
+                    'excel_url' => $excelFile['file_url'],
+                    'file_name_pdf' => $pdfFile['file_name'],
+                    'file_name_excel' => $excelFile['file_name'],
+                ];
+            } catch (\Throwable $e) {
+                Log::error('Slug report download generation failed: ' . $e->getMessage(), [
+                    'partner_id' => $partnerId,
+                    'slug' => $slug,
+                ]);
+            }
+        }
+
+        $responseData = [
             'status' => true,
             'partner_id' => $partnerId,
             'provider_id' => $this->reportProviderId > 0 ? $this->reportProviderId : null,
@@ -699,7 +729,200 @@ class Report extends Controller
             'datasets' => $payload['graph']['datasets'] ?? [],
             'x_axis' => $payload['graph']['x_axis'] ?? ['label' => '', 'values' => []],
             'y_axis' => $payload['graph']['y_axis'] ?? ['label' => '', 'datasets' => []],
+        ];
+
+        if ($downloadData !== null) {
+            $format = strtolower(trim((string) ($request->input('format', $request->input('export', '')))));
+            $primaryUrl = $format === 'excel' ? $downloadData['excel'] : $downloadData['pdf'];
+            $responseData['download'] = $downloadData;
+            $responseData['download_url'] = $primaryUrl;
+            $responseData['pdf_url'] = $downloadData['pdf'];
+            $responseData['excel_url'] = $downloadData['excel'];
+            $responseData['download_pdf_url'] = $downloadData['pdf'];
+            $responseData['download_excel_url'] = $downloadData['excel'];
+        }
+
+        return response()->json($responseData);
+    }
+
+    /**
+     * Store report file to S3 (bucket: app-staging-bucket-550684042558) with public storage fallback.
+     *
+     * @return array{file_name: string, file_path: string, file_url: string, file_size: int}
+     */
+    private function storeReportFile(string $relativePath, string $content, string $mimeType): array
+    {
+        $bucket = env('AWS_BUCKET') ?: 'app-staging-bucket-550684042558';
+        $region = env('AWS_DEFAULT_REGION') ?: 'ap-south-1';
+        $path = ltrim(str_replace('\\', '/', $relativePath), '/');
+        $url = null;
+
+        try {
+            config([
+                'filesystems.disks.s3.bucket' => $bucket,
+                'filesystems.disks.s3.region' => $region,
+            ]);
+
+            $s3 = Storage::disk('s3');
+            $s3->put($path, $content, [
+                'visibility' => 'public',
+                'ContentType' => $mimeType,
+            ]);
+
+            try {
+                $url = $s3->url($path);
+            } catch (\Throwable) {
+                $url = "https://{$bucket}.s3.{$region}.amazonaws.com/{$path}";
+            }
+        } catch (\Throwable $e) {
+            Log::warning('S3 upload for report failed: ' . $e->getMessage() . '. Falling back to public disk.');
+        }
+
+        if (empty($url)) {
+            Storage::disk('public')->put($path, $content);
+            $url = rtrim((string) config('app.url'), '/') . '/storage/' . $path;
+        }
+
+        return [
+            'file_name' => basename($path),
+            'file_path' => $path,
+            'file_url' => $url,
+            'file_size' => strlen($content),
+        ];
+    }
+
+    /**
+     * Generate PDF for a slug report.
+     *
+     * @return array{file_name: string, file_path: string, file_url: string, file_size: int}
+     */
+    private function generateSlugReportPdf(
+        int $partnerId,
+        string $slug,
+        array $reportMeta,
+        array $payload,
+        array $records,
+        Carbon $rangeStart,
+        Carbon $rangeEnd,
+        int $year
+    ): array {
+        $partnerName = (string) (Partner::query()->whereKey($partnerId)->value('company_name') ?: '');
+        $yearLabel = $rangeStart->year === $rangeEnd->year ? (string) $rangeStart->year : $rangeStart->format('d M Y') . ' - ' . $rangeEnd->format('d M Y');
+        $title = strtoupper((string) ($reportMeta['title'] ?? ucfirst(str_replace('-', ' ', $slug)))) . ' (' . $yearLabel . ')';
+        $description = (string) ($payload['description'] ?? ($reportMeta['subtitle'] ?? ''));
+        $period = $this->formatReportDate($rangeStart) . ' to ' . $this->formatReportDate($rangeEnd);
+        $generatedAt = now()->format('d M Y, h:i A');
+        $table = $payload['table'] ?? ['columns' => [], 'rows' => []];
+        $graph = $payload['graph'] ?? [];
+
+        $viewData = [
+            'title' => $title,
+            'description' => $description,
+            'partnerName' => $partnerName,
+            'period' => $period,
+            'generatedAt' => $generatedAt,
+            'table' => $table,
+            'graph' => $graph,
+            'records' => $records,
+        ];
+
+        $html = view('reports.slug_report_pdf', $viewData)->render();
+        $pdfContent = app('dompdf.wrapper')
+            ->loadHtml($html)
+            ->setPaper('a4', 'portrait')
+            ->output();
+
+        $filename = 'reports/partner_' . $partnerId . '/' . $slug . '-report-' . now()->format('Ymd-His') . '.pdf';
+
+        return $this->storeReportFile($filename, $pdfContent, 'application/pdf');
+    }
+
+    /**
+     * Generate Excel for a slug report using SimpleXlsx.
+     *
+     * @return array{file_name: string, file_path: string, file_url: string, file_size: int}
+     */
+    private function generateSlugReportExcel(
+        int $partnerId,
+        string $slug,
+        array $reportMeta,
+        array $payload,
+        array $records,
+        Carbon $rangeStart,
+        Carbon $rangeEnd,
+        int $year
+    ): array {
+        $partnerName = (string) (Partner::query()->whereKey($partnerId)->value('company_name') ?: '');
+        $yearLabel = $rangeStart->year === $rangeEnd->year ? (string) $rangeStart->year : $rangeStart->format('d M Y') . ' - ' . $rangeEnd->format('d M Y');
+        $title = (string) ($reportMeta['title'] ?? ucfirst(str_replace('-', ' ', $slug)));
+        $period = $this->formatReportDate($rangeStart) . ' to ' . $this->formatReportDate($rangeEnd);
+        $generatedAt = now()->format('d M Y, h:i A');
+        $table = $payload['table'] ?? ['columns' => [], 'rows' => []];
+
+        $num = fn ($v) => is_numeric($v) ? $v + 0 : (string) $v;
+
+        $sheetRows = [
+            [[$title . ' (' . $yearLabel . ')', 1]],
+            [[trim($partnerName . '  |  Period: ' . $period . '  |  Generated: ' . $generatedAt, ' |'), 2]],
+            [],
+            [['Performance Summary', 6]],
+        ];
+
+        // Matrix Header
+        $matrixHeader = [['Metric', 3]];
+        foreach ($table['columns'] ?? [] as $col) {
+            $matrixHeader[] = [(string) $col, 3];
+        }
+        $sheetRows[] = $matrixHeader;
+
+        // Matrix Rows
+        foreach ($table['rows'] ?? [] as $row) {
+            $rowCells = [[(string) ($row['label'] ?? '-'), 4]];
+            foreach ($row['values'] ?? [] as $val) {
+                $isMoney = str_contains(strtolower((string) ($row['label'] ?? '')), 'sales') || str_contains(strtolower((string) ($row['label'] ?? '')), 'revenue');
+                $rowCells[] = [$num($val), $isMoney ? 7 : 5];
+            }
+            $sheetRows[] = $rowCells;
+        }
+
+        $sheetRows[] = [];
+        $sheetRows[] = [];
+        $sheetRows[] = [['Records', 6]];
+
+        // Records Header
+        $sheetRows[] = [
+            ['Date', 3],
+            ['Order No', 3],
+            ['Company', 3],
+            ['Plan', 3],
+            ['Domain', 3],
+            ['License', 3],
+            ['Enrollment Type', 3],
+            ['Status', 3],
+        ];
+
+        // Records Data Rows
+        foreach ($records as $r) {
+            $sheetRows[] = [
+                [(string) ($r['date'] ?? '-'), 4],
+                [(string) ($r['order_no'] ?? '-'), 5],
+                [(string) ($r['company_name'] ?? '-'), 4],
+                [(string) ($r['plan_name'] ?? '-'), 4],
+                [(string) ($r['domain_name'] ?? '-'), 4],
+                [(int) ($r['licenses'] ?? 1), 5],
+                [(string) ($r['enrollment_type'] ?? '-'), 4],
+                [(string) ($r['status'] ?? '-'), 5],
+            ];
+        }
+
+        $sheetName = mb_substr($title, 0, 31);
+        $excelBinary = SimpleXlsx::build([
+            $sheetName => ['rows' => $sheetRows],
         ]);
+
+        $filename = 'reports/partner_' . $partnerId . '/' . $slug . '-report-' . now()->format('Ymd-His') . '.xlsx';
+
+        return $this->storeReportFile($filename, $excelBinary, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
     }
 
     /**

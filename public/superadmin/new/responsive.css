@@ -1,0 +1,188 @@
+@media(max-width:1560px) {
+    :root {
+    --font-size-15px: 13px;
+    --font-size-14px: 13px;
+    --font-size-20px: 18px;
+    --font-size-24px: 20px;
+}
+.content {
+    padding: 25px 3%;
+}
+.business-header {
+    margin-bottom: 12px;
+}
+.icon {
+    width: 30px;
+    height: 30px;
+    padding: 6px;
+}
+.sidebar {
+    padding: 15px;
+}
+.sidebar .left {
+    gap: 10px;
+}
+.card-icon {
+    width: 35px;
+    height: 35px;
+}
+.partner-card p {
+    width: 80%;
+}
+.plan-features li {
+    font-size: 12px;
+}
+.plan-edit-btn {
+    font-size: 14px;
+    width: 90px;
+    margin: 12px auto 15px;
+    padding: 4px 15px;
+}
+.plan-price strong {
+    font-size: 30px;
+}
+.plan-card-header h3 {
+    font-size: 20px;
+}
+.plan-card-header {
+    padding: 10px 10px;
+}
+.badge {
+    font-size: 12px;
+}
+td {
+    font-size: 14px;
+}
+.card-badge svg {
+    width: 15px;
+}
+.card-badge {
+    font-size: 10px;
+}
+.finance-info p {
+    margin: 0;
+}
+.chart-action button svg {
+    width: 15px;
+}
+    .order-row {
+    padding: 10px 15px;
+}
+.plan-icon {
+    width: 35px;
+    padding: 6px;
+    height: 35px;
+}
+.business-header button {
+    padding: 4px 20px;
+}
+.chart-action button {
+    padding: 5px 20px;
+}
+.chip,.date-input input {
+    font-size: 10px;
+}
+.date-input input {
+    height: 28px;
+    padding: 0 0px 0 10px;
+}
+.partner-tab {
+    font-size: 12px;
+}
+.summary-section {
+    padding: 15px;
+    border-radius: 10px;
+    margin: 20px 0;
+}
+.card-badge {
+    top: 10px;
+    right: 10px;
+}
+.amount p {
+    margin: 0;
+}
+.renew-btn {
+    padding: 2px 20px;
+}
+.action-btn {
+    width: 25px;
+    height: 25px;
+}
+.summary-grid {
+    gap: 15px;
+}
+.finance-icon {
+    padding: 6px;
+    width: 35px;
+    height: 35px;
+}
+.info-item p,.contact-item p {
+    font-size: 14px;
+}
+.partner-id,.order-id span {
+    font-size: 12px;
+}
+.sub-content h4 {
+    font-size: 16px;
+}
+.sub-meta span svg {
+    width: 15px;}
+    .sub-icon {
+    width: 35px;
+    height: 35px;}
+    .sub-code,.sub-amount {
+    font-size: 14px;
+}
+.approve-btn, .reject-btn {
+    padding: 2px 12px;
+}
+.payment-total strong {
+    font-size: 18px;
+}
+.summary-list label,.summary-list strong,.summary-list span {
+    font-size: 14px;
+}
+.tab-btn {
+    font-size: 12px;
+    padding: 7px 14px
+}
+.card-header h3 {
+    font-size: 16px;
+}
+.card-header h3 svg {
+    width: 16px;
+}
+.summary-list {
+    gap: 8px;
+}
+.p-16 {
+    padding: 12px;
+}
+.form-group input, .form-group textarea {
+    padding: 6px 10px;
+    border-radius: 6px;
+}
+.common-form {
+    padding: 20px;
+    border-radius: 8px;
+    margin-bottom: 20px;
+}
+}
+@media(max-width:991px) {
+
+    .sidebar {
+        width: 280px;
+        transform: translateX(-100%);
+        transition: transform .3s ease;
+    }
+
+    .sidebar.active {
+        transform: translateX(0);
+    }
+
+    .content {
+        margin-left: 0;
+        width: 100%;
+    }
+
+}

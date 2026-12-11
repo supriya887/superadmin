@@ -114,46 +114,35 @@ class WhatsAppService
     }
 
     /**
-     * Send order processing notification via WhatsApp
+     * Place → processing WhatsApp.
+     * "Dear Customer, Your {{1}} order has been processing successfully. Amount: Rs {{2}}. Thank you. - Tizzy Group"
      */
     public function sendOrderProcessing(string $mobile, string $orderNo, array $context = []): bool
     {
         $amount = $this->money($context['amount'] ?? null);
         $amount = $amount !== '' ? $amount : '0';
-        $planName = trim((string) ($context['plan_name'] ?? ''));
-        if ($planName === '') {
-            $planName = 'Subscription';
-        }
-        $status = trim((string) ($context['status'] ?? 'processing'));
-        
-        // Try to use a dedicated processing template if available
-        $templateName = trim((string) config('services.jmd_whatsapp.templates.processing', ''));
+        $orderNo = trim($orderNo) !== '' ? trim($orderNo) : '-';
+
+        $templateName = trim((string) config('services.jmd_whatsapp.templates.processing', 'order_processing'));
         $templateId = trim((string) config('services.jmd_whatsapp.templates.processing_id', ''));
-        
-        // If no dedicated template, use order confirmation with processing context
-        if ($templateName === '' || $templateId === '') {
-            return $this->sendOrderConfirmation(
+
+        if ($templateName !== '' && $templateId !== '') {
+            return $this->sendNamedTemplate(
                 $mobile,
-                $orderNo,
-                $amount,
-                $planName,
-                "Your order is {$status}",
-                $orderNo,
-                $context['invoice_url'] ?? ''
+                $templateName,
+                $templateId,
+                [
+                    // {{1}} order no, {{2}} amount — order of keys = template position
+                    'order' => $orderNo,
+                    'Amount' => $amount,
+                ]
             );
         }
-        
-        return $this->sendNamedTemplate(
-            $mobile,
-            $templateName,
-            $templateId,
-            [
-                'order' => $orderNo,
-                'plan' => $planName,
-                'Amount' => $amount,
-                'status' => $status,
-            ]
-        );
+
+        // Fallback text if botTemplateID not configured
+        $message = "Dear Customer, Your {$orderNo} order has been processing successfully. Amount: Rs {$amount}. Thank you. - Tizzy Group";
+
+        return $this->sendTextMessage($mobile, $message);
     }
 
     /**
@@ -225,6 +214,25 @@ class WhatsAppService
             [
                 'otp' => (string) $otp,
                 'minutes' => (string) $minutes,
+            ]
+        );
+    }
+
+    /**
+     * Partner registration approved — {{1}} partner name.
+     * Template copy mirrors SMS:
+     * Dear {name}, your partner registration on Tizzy Group has been approved...
+     */
+    public function sendPartnerApproved(string $mobile, string $partnerName): bool
+    {
+        $name = trim($partnerName) !== '' ? trim($partnerName) : 'Partner';
+
+        return $this->sendNamedTemplate(
+            $mobile,
+            (string) config('services.jmd_whatsapp.templates.partner_approved', 'partner_registration_approved'),
+            (string) config('services.jmd_whatsapp.templates.partner_approved_id', ''),
+            [
+                'name' => $name,
             ]
         );
     }
@@ -309,6 +317,29 @@ class WhatsAppService
             [
                 'order' => $orderNo,
                 'reason' => $reason,
+            ]
+        );
+    }
+
+    /**
+     * Credit note WhatsApp:
+     * Dear Customer, credit note #!var1!# of Rs #!var2!# has been issued for order #!var3!#
+     * on Tizzy Group. Thank you. - Tizzy Group
+     */
+    public function sendCreditNote(
+        string $mobile,
+        string $creditNoteNo,
+        float|string $amount,
+        string $orderNo
+    ): bool {
+        return $this->sendNamedTemplate(
+            $mobile,
+            (string) config('services.jmd_whatsapp.templates.credit_note', 'credit_note'),
+            (string) config('services.jmd_whatsapp.templates.credit_note_id', ''),
+            [
+                'var1' => $creditNoteNo !== '' ? $creditNoteNo : '-',
+                'var2' => $this->money($amount) ?: '0',
+                'var3' => $orderNo !== '' ? $orderNo : '-',
             ]
         );
     }

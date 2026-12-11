@@ -3,119 +3,114 @@
 namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
-use App\Models\SmsObject;
+use App\Services\SmsService;
+use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\Http;
 
 class SmsDemoController extends Controller
 {
-    public function sendDemoSms(Request $request)
+    /**
+     * POST/GET /api/v1/test/sms-otp
+     *
+     * mobile (required), otp, minutes (optional)
+     *
+     * SMS text (no FK9vgGzOcjN hash):
+     * Dear Customer, your OTP to complete registration on Tizzy Group is {otp}.
+     * It is valid for {minutes} minutes. Do not share this OTP with anyone. - Tizzy Group
+     */
+    public function sendDemoSms(Request $request): JsonResponse
     {
-        $mobile = "8655915295";
-        $otp = (string) $request->input('otp', (string) rand(100000, 999999));
-        $minutes = (int) $request->input('minutes', 5);
-        $minutes = $minutes > 0 ? $minutes : 5;
-        $number = $this->normalizeMobile($mobile);
-
-        try {
-            $settings = $this->getSmsGatewaySettings();
-            if ($settings === []) {
-                return response()->json([
-                    'success' => false,
-                    'error' => true,
-                    'message' => 'Active SMS settings not found.',
-                    'data' => null,
-                ], 422);
-            }
-
-            $message = sprintf(
-                'Dear Customer, your OTP to complete registration on Tizzy Group is %s. It is valid for %d minutes. Do not share this OTP with anyone. - Tizzy Group',
-                $otp,
-                $minutes
-            );
-
-            $query = [
-                'user' => $settings['user'],
-                'password' => $settings['password'],
-                'senderid' => $settings['senderid'],
-                'channel' => $settings['channel'],
-                'DCS' => $settings['dcs'],
-                'flashsms' => 0,
-                'number' => $number,
-                'text' => $message,
-                'route' => $settings['route'],
-                'PEId' => $settings['peid'],
-                'DLTTemplateId' => $settings['template_id'],
-            ];
-
-            $response = Http::timeout(20)->get($settings['base_url'], $query);
-            $body = (string) $response->body();
-            $bodyLower = strtolower($body);
-            $sent = $response->successful()
-                && !str_contains($bodyLower, 'error')
-                && !str_contains($bodyLower, 'invalid')
-                && !str_contains($bodyLower, 'failed');
-
-            return response()->json([
-                'success' => $sent,
-                'error' => !$sent,
-                'message' => $sent ? 'SMS sent successfully.' : 'SMS request failed.',
-                'data' => [
-                    'number' => $number,
-                    'otp' => $otp,
-                    'gateway_response' => $body,
-                ],
-            ], $sent ? 200 : 502);
-        } catch (\Throwable $e) {
+        $mobile = trim((string) $request->input('mobile', ''));
+        if ($mobile === '') {
             return response()->json([
                 'success' => false,
-                'error' => true,
-                'message' => 'Demo SMS sending failed.',
-                'data' => $e->getMessage(),
-            ], 500);
+                'message' => 'mobile is required',
+            ], 422);
         }
+
+        $otp = (string) $request->input('otp', (string) random_int(100000, 999999));
+        $minutes = (int) $request->input('minutes', 5);
+        $minutes = $minutes > 0 ? $minutes : 5;
+
+        $result = app(SmsService::class)->sendOtpRegistrationDebug($mobile, $otp, $minutes);
+
+        $text = (string) ($result['text'] ?? '');
+        $len = strlen($text);
+        $segments = $len <= 0 ? 0 : ($len <= 160 ? 1 : (int) ceil($len / 153));
+
+        return response()->json([
+            'success' => (bool) ($result['ok'] ?? false),
+            'message' => ($result['ok'] ?? false)
+                ? 'OTP SMS accepted by gateway (000). No app hash in template.'
+                : ('SMS failed: ' . ($result['error'] ?? 'unknown')),
+            'data' => [
+                'otp' => $otp,
+                'minutes' => $minutes,
+                'with_hash' => false,
+                'app_hash' => null,
+                'mobile_normalized' => $result['mobile'] ?? null,
+                'text' => $text,
+                'sms_length' => $len,
+                'sms_segments' => $segments,
+                'multipart_will_drop_on_dlt' => $segments > 1,
+                'dlt_template_id' => $result['template_id'] ?? null,
+                'settings' => $result['settings'] ?? null,
+                'request_url' => $result['request_url'] ?? null,
+                'http_status' => $result['http_status'] ?? null,
+                'gateway_body' => $result['gateway_body'] ?? null,
+                'gateway_json' => $result['gateway_json'] ?? null,
+                'delivery_report' => $result['delivery_report'] ?? null,
+                'error' => $result['error'] ?? null,
+            ],
+        ], ($result['ok'] ?? false) ? 200 : 502);
     }
 
-    private function getSmsGatewaySettings(): array
+    /**
+     * POST/GET /api/v1/test/sms-partner-approved
+     *
+     * mobile (required), name (optional) — partner display name for {#var#}
+     */
+    public function sendPartnerApprovedSms(Request $request): JsonResponse
     {
-        try {
-            $row = SmsObject::query()
-                ->where('provider', 'jmd_sms')
-                ->orderByDesc('id')
-                ->first();
-        } catch (\Throwable $e) {
-            return [];
+        $mobile = trim((string) $request->input('mobile', ''));
+        if ($mobile === '') {
+            return response()->json([
+                'success' => false,
+                'message' => 'mobile is required',
+            ], 422);
         }
 
-        if (!$row) {
-            return [];
+        $name = trim((string) $request->input('name', $request->input('partner_name', 'Partner')));
+        if ($name === '') {
+            $name = 'Partner';
         }
 
-        return [
-            'base_url' => (string) ($row->base_url ?? ''),
-            'user' => (string) ($row->user ?? ''),
-            'password' => (string) ($row->password ?? ''),
-            'senderid' => (string) ($row->senderid ?? ''),
-            'channel' => (string) ($row->channel ?? ''),
-            'dcs' => (string) ($row->dcs ?? ''),
-            'route' => (string) ($row->route ?? ''),
-            'peid' => (string) ($row->peid ?? ''),
-            'template_id' => (string) ($row->template_id ?? ''),
-        ];
-    }
+        $result = app(SmsService::class)->sendPartnerApprovedDebug($mobile, $name);
+        $text = (string) ($result['text'] ?? '');
+        $len = strlen($text);
+        $segments = $len <= 0 ? 0 : ($len <= 160 ? 1 : (int) ceil($len / 153));
 
-    private function normalizeMobile(?string $mobile): string
-    {
-        $digits = preg_replace('/\D+/', '', (string) $mobile) ?? '';
-
-        if (str_starts_with($digits, '00')) {
-            $digits = substr($digits, 2);
-        }
-
-        if (strlen($digits) === 10) {
-            return '91' . $digits;
-        }
-
-        return $digits;
+        return response()->json([
+            'success' => (bool) ($result['ok'] ?? false),
+            'message' => ($result['ok'] ?? false)
+                ? 'Partner-approved SMS accepted by gateway (000). Check JMD panel Delivered vs Dropped.'
+                : ('SMS failed: ' . ($result['error'] ?? 'unknown')),
+            'data' => [
+                'name' => $name,
+                'mobile_normalized' => $result['mobile'] ?? null,
+                'text' => $text,
+                'sms_length' => $len,
+                'sms_segments' => $segments,
+                'multipart_will_drop_on_dlt' => $segments > 1,
+                'dlt_template_id' => $result['template_id'] ?? null,
+                'settings' => $result['settings'] ?? null,
+                'request_url' => $result['request_url'] ?? null,
+                'http_status' => $result['http_status'] ?? null,
+                'gateway_body' => $result['gateway_body'] ?? null,
+                'gateway_json' => $result['gateway_json'] ?? null,
+                'delivery_report' => $result['delivery_report'] ?? null,
+                'error' => $result['error'] ?? null,
+            ],
+        ], ($result['ok'] ?? false) ? 200 : 502);
     }
 }

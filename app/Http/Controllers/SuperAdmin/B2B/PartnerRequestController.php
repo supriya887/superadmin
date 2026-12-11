@@ -8,7 +8,10 @@ use App\Mail\PartnerRejected;
 use App\Models\AccountMaster;
 use App\Models\Partner;
 use App\Services\CreditService;
+use App\Services\FirebasePushService;
 use App\Services\PartnerCreditService;
+use App\Services\SmsService;
+use App\Services\WhatsAppService;
 use Carbon\Carbon;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -139,28 +142,70 @@ class PartnerRequestController extends Controller
         $data = $rows->map(function ($p) {
             $statusVal = strtolower(trim((string) $p->status));
             $label = 'Unknown';
-            $cls = 'bg-secondary';
+            $badgeClass = 'closed';
+            $rowStatus = 'All';
             if (in_array($statusVal, ['pending', '2'], true)) {
                 $label = 'Pending';
-                $cls = 'bg-warning text-dark';
-            } elseif (in_array($statusVal, ['approved', '1'], true)) {
+                $badgeClass = 'pending';
+                $rowStatus = 'Pending';
+            } elseif (in_array($statusVal, ['approved', '1', 'active'], true)) {
                 $label = 'Approved';
-                $cls = 'bg-success';
+                $badgeClass = 'approved';
+                $rowStatus = 'Approved';
             } elseif (in_array($statusVal, ['rejected', '3'], true)) {
                 $label = 'Rejected';
-                $cls = 'bg-danger';
+                $badgeClass = 'inactive';
+                $rowStatus = 'Rejected';
+            }
+
+            $partnerName = trim((string) ($p->first_name ?? $p->name ?? '-')) ?: '-';
+            $companyName = trim((string) ($p->company_name ?? '')) ?: '—';
+            $email = trim((string) ($p->email ?? '')) ?: '—';
+            $mobile = trim((string) ($p->mobile ?? '')) ?: '—';
+            $initial = strtoupper(substr($companyName !== '—' ? $companyName : $partnerName, 0, 1)) ?: 'P';
+            $avatarColors = ['purple', 'blue', 'teal', 'gold'];
+            $avatarClass = $avatarColors[((int) $p->id) % 4];
+            $detailsUrl = route('superadmin.partner_requests.show', $p->id);
+            $dateHtml = $p->created_at ? $p->created_at->format('d M, Y') : '—';
+
+            $userHtml = '<div class="avatar ' . e($avatarClass) . '">' . e($initial) . '</div>'
+                . '<div><h5>' . e($companyName) . '</h5><p>' . e($partnerName) . '</p></div>';
+
+            $contactHtml = '<h5>' . e($email) . '</h5><p>' . e($mobile) . '</p>';
+
+            $statusHtml = '<span class="badge ' . e($badgeClass) . '">' . e($label) . '</span>';
+
+            if ($rowStatus === 'Pending') {
+                $actionHtml = '<a href="' . e($detailsUrl) . '" class="approve-btn">Approve</a>'
+                    . '<a href="' . e($detailsUrl) . '" class="reject-btn">Reject</a>'
+                    . '<a href="' . e($detailsUrl) . '" class="action-btn" title="View">'
+                    . '<i data-lucide="chevron-right"></i></a>';
+            } else {
+                // Design: View icon → partner request details
+                $actionHtml = '<a href="' . e($detailsUrl) . '" class="action-btn view-btn" title="View">'
+                    . '<i data-lucide="scan-eye"></i></a>'
+                    . '<a href="' . e($detailsUrl) . '" class="action-btn" title="View Details">'
+                    . '<i data-lucide="chevron-right"></i></a>';
             }
 
             return [
                 'created_at' => $p->created_at ? $p->created_at->format('d-m-Y H:i') : '-',
-                'partner_name' => $p->first_name ?? $p->name ?? '-',
-                'company_name' => $p->company_name ?: '—',
-                'email' => $p->email ?: '—',
-                'mobile' => $p->mobile ?: '—',
+                'partner_name' => $partnerName,
+                'company_name' => $companyName,
+                'email' => $email,
+                'mobile' => $mobile,
                 'wallet_balance' => round((float) ($p->wallet_balance ?? 0), 2),
                 'credit_limit' => round((float) ($p->credit_limit ?? 0), 2),
-                'status' => '<span class="badge ' . $cls . '">' . e($label) . '</span>',
-                'action' => '<a class="btn btn-sm btn-outline-primary" title="View" href="' . route('superadmin.partner_requests.show', $p->id) . '"><i class="ti ti-eye"></i></a>',
+                'status' => $label,
+                'action' => $actionHtml,
+                'date_html' => e($dateHtml),
+                'user_html' => $userHtml,
+                'contact_html' => $contactHtml,
+                'status_html' => $statusHtml,
+                'action_html' => $actionHtml,
+                'row_status' => $rowStatus,
+                'view_url' => $detailsUrl,
+                'badge_class' => $badgeClass,
             ];
         })->values();
 
@@ -341,22 +386,48 @@ class PartnerRequestController extends Controller
         }
 
         $partner->refresh();
+
+        $mailOk = true;
+        $mailError = null;
         try {
             Mail::to($partner->email)->send(new PartnerApproved($partner));
         } catch (\Throwable $e) {
-            return redirect()->route('superadmin.partner_requests.show', $id)->with(
-                'success',
-                'Partner approved, but the approval email could not be sent: ' . $e->getMessage()
-            );
+            $mailOk = false;
+            $mailError = $e->getMessage();
+            Log::warning('partner_request_approved_mail_failed', [
+                'partner_id' => (int) $partner->id,
+                'error' => $mailError,
+            ]);
         }
 
-        $successMsg = $creditLimit > 0.005
-            ? 'Partner approved; credit allocation set and approval email sent.'
-            : 'Partner approved; discount type saved and approval email sent.';
+        try {
+            app(FirebasePushService::class)->sendToPartner(
+                (int) $partner->id,
+                'Registration approved',
+                'Your Tizzy partner account has been approved. You can log in now.',
+                ['type' => 'partner_approved', 'partner_id' => (string) $partner->id]
+            );
+        } catch (\Throwable $e) {
+            Log::warning('partner_request_approved_fcm_failed', [
+                'partner_id' => (int) $partner->id,
+                'error' => $e->getMessage(),
+            ]);
+        }
+
+        // Always attempt SMS/WhatsApp even if email fails
+        $notify = $this->notifyPartnerApprovedSmsWhatsApp($partner);
+
+        $parts = ['Partner approved'];
+        if ($creditLimit > 0.005) {
+            $parts[] = 'credit allocation set';
+        }
+        $parts[] = $mailOk ? 'email sent' : ('email failed: ' . ($mailError ?? 'unknown'));
+        $parts[] = ($notify['sms'] ?? false) ? 'SMS sent' : 'SMS not sent';
+        $parts[] = ($notify['whatsapp'] ?? false) ? 'WhatsApp sent' : 'WhatsApp not sent';
 
         return redirect()
             ->route('superadmin.partner_requests.show', $id)
-            ->with('success', $successMsg);
+            ->with('success', implode('; ', $parts) . '.');
     }
 
     public function reject(Request $request, int $id)
@@ -465,6 +536,70 @@ class PartnerRequestController extends Controller
             return 3;
         }
         return 'rejected';
+    }
+
+    /**
+     * @return array{sms:bool,whatsapp:bool,mobile:?string,name:string}
+     */
+    private function notifyPartnerApprovedSmsWhatsApp(Partner $partner): array
+    {
+        $mobile = trim((string) ($partner->mobile ?? ''));
+        $name = trim((string) ($partner->first_name ?? $partner->name ?? 'Partner'));
+        if ($name === '') {
+            $name = 'Partner';
+        }
+        // DLT {#var#} typically max ~30 chars
+        if (strlen($name) > 30) {
+            $name = substr($name, 0, 30);
+        }
+
+        $result = [
+            'sms' => false,
+            'whatsapp' => false,
+            'mobile' => $mobile !== '' ? $mobile : null,
+            'name' => $name,
+        ];
+
+        if ($mobile === '') {
+            Log::warning('partner_request_approved_sms_wa_skipped_no_mobile', [
+                'partner_id' => (int) $partner->id,
+            ]);
+
+            return $result;
+        }
+
+        try {
+            $result['sms'] = (bool) app(SmsService::class)->sendPartnerApproved($mobile, $name);
+            Log::info('partner_request_approved_sms_result', [
+                'partner_id' => (int) $partner->id,
+                'mobile' => $mobile,
+                'name' => $name,
+                'sent' => $result['sms'],
+                'dlt_template_id' => \App\Services\SmsService::DLT_TEMPLATE_PARTNER_APPROVED,
+            ]);
+        } catch (\Throwable $e) {
+            Log::warning('partner_request_approved_sms_failed', [
+                'partner_id' => (int) $partner->id,
+                'mobile' => $mobile,
+                'error' => $e->getMessage(),
+            ]);
+        }
+
+        try {
+            $result['whatsapp'] = (bool) app(WhatsAppService::class)->sendPartnerApproved($mobile, $name);
+            Log::info('partner_request_approved_whatsapp_result', [
+                'partner_id' => (int) $partner->id,
+                'mobile' => $mobile,
+                'sent' => $result['whatsapp'],
+            ]);
+        } catch (\Throwable $e) {
+            Log::warning('partner_request_approved_whatsapp_failed', [
+                'partner_id' => (int) $partner->id,
+                'error' => $e->getMessage(),
+            ]);
+        }
+
+        return $result;
     }
 
     private function ensurePartnerWalletKhata(int $partnerId): void

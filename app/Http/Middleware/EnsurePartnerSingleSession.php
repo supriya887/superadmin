@@ -30,6 +30,12 @@ class EnsurePartnerSingleSession
             ], 401);
         }
 
+        // Staging load-test tokens are not tied to single-device session rotation.
+        $tokenName = (string) ($accessToken->name ?? '');
+        if ($tokenName === 'cloud-minister-test-token') {
+            return $next($request);
+        }
+
         // Partner's currently active token
         $activeToken = (string) ($partner->current_session_token ?? '');
 

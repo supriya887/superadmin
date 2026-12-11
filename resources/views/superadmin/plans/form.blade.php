@@ -261,6 +261,28 @@
                         <div class="text-danger small" id="error-customer_limit"></div>
                     </div>
 
+                    @php
+                        $providerDefaultHsn = isset($provider)
+                            ? trim((string) ($provider->hsn_sac ?? $provider->sac_code ?? $provider->hsn ?? $provider->sac ?? $provider->hsn_code ?? ''))
+                            : '';
+                        $planOwnHsn = isset($plan)
+                            ? trim((string) ($plan->hsn_sac ?? $plan->sac_code ?? $plan->hsn ?? $plan->sac ?? $plan->hsn_code ?? ''))
+                            : '';
+                        $hsnSacVal = old('hsn_sac', $planOwnHsn !== '' ? $planOwnHsn : $providerDefaultHsn);
+                    @endphp
+                    <div class="col-md-6 mb-3">
+                        <label class="form-label">SAC / HSN Code</label>
+                        <input type="text" class="form-control" name="hsn_sac" id="hsn_sac" value="{{ $hsnSacVal }}" maxlength="20" placeholder="{{ $providerDefaultHsn !== '' ? $providerDefaultHsn : 'e.g. 998315' }}">
+                        <small class="text-muted">
+                            @if($providerDefaultHsn !== '')
+                                Provider default: <strong>{{ $providerDefaultHsn }}</strong> (auto-filled if left blank).
+                            @else
+                                Used on GST invoices, e-invoices, and Tally sync.
+                            @endif
+                        </small>
+                        <div class="text-danger small" id="error-hsn_sac"></div>
+                    </div>
+
                     <div class="col-md-12 mb-3">
                         <label class="form-label">Plan sub heading</label>
                         <textarea class="form-control" name="description" id="description" rows="3" placeholder="plan sub heading">{{ isset($plan) ? $plan->description : '' }}</textarea>

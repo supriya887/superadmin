@@ -416,6 +416,19 @@
         }
         $declaration = $declaration_text ?? 'TDS Not Applicable-"That the above Software has/have been sold without any Modification. Pursuant to notification(Income Tax) No.21/2012F. No.142/10/2012-SO (TPL) Dt. 13-06-2012 This is a resale of software without any notification and tax has been deducted u/s 194J"';
 
+        $isMaskedDoc = !empty($is_masked) || !empty($customer['is_masked']);
+        if ($isMaskedDoc) {
+            // Show customer name only; hide phone, GSTIN, address (do not show with masked XXXX)
+            $customer['billing_address'] = '';
+            $customer['address'] = '';
+            $customer['phone'] = '';
+            $customer['mobile'] = '';
+            $customer['gstin'] = '';
+            $customer['state_name'] = '';
+            $customer['state_code'] = '';
+            $customer['email'] = '';
+        }
+
         $custGstin = trim((string) ($customer['gstin'] ?? ''));
         if ($custGstin === '' || $custGstin === '-') {
             $custGstin = '—';
@@ -446,7 +459,7 @@
         }
 
         $planCount = is_countable($items ?? null) ? count($items) : 0;
-        $extraRows = $isCreditNoteDoc ? 0 : 1; // Remaining Value row is not shown on Credit Note
+        $extraRows = (!$isCreditNoteDoc && (float) $remainingValue > 0) ? 1 : 0;
         if ($discountAmount > 0) {
             $extraRows++;
         }
@@ -554,16 +567,18 @@
                             <td>
                                 <div class="section-label">Buyer (Bill to)</div>
                                 <div class="buyer-name">{{ $customer['name'] ?? '—' }}</div>
-                                @foreach ($buyerAddressLines as $line)
-                                    <div>{{ $line }}</div>
-                                @endforeach
-                                @if ($buyerAddressLines === [])
-                                    <div>—</div>
+                                @if (!$isMaskedDoc)
+                                    @foreach ($buyerAddressLines as $line)
+                                        <div>{{ $line }}</div>
+                                    @endforeach
+                                    @if ($buyerAddressLines === [])
+                                        <div>—</div>
+                                    @endif
+                                    @if (!empty($customer['phone']))
+                                        <div>Phone: {{ $customer['phone'] }}</div>
+                                    @endif
+                                    <div>GSTIN/UIN : {{ $custGstin }}</div>
                                 @endif
-                                @if (!empty($customer['phone']))
-                                    <div>Phone: {{ $customer['phone'] }}</div>
-                                @endif
-                                <div>GSTIN/UIN : {{ $custGstin }}</div>
                             </td>
                         </tr>
                     </table>
@@ -637,6 +652,9 @@
                             <div class="item-desc">{{ $itemName !== '' ? $itemName : '—' }}</div>
                             <div class="terms-text">Enrollment type: {{ $enrollmentType }}</div>
                             @foreach ($serviceDetailsLines as $detailLine)
+                                @if ($itemName !== '' && strcasecmp(trim((string) $detailLine), $itemName) === 0)
+                                    @continue
+                                @endif
                                 <div class="terms-text">{{ $detailLine }}</div>
                             @endforeach
                             @foreach ($descLines as $descLine)
@@ -657,20 +675,14 @@
                         || !empty($is_credit_note)
                         || str_starts_with(strtoupper(trim((string) ($po_number ?? ''))), 'CN');
                 @endphp
-                @if (!$isCreditNote)
+                @if (!$isCreditNote && (float) $remainingValue > 0)
                     <tr class="tax-row">
                         <td class="c-sl"></td>
                         <td class="tax-label">Remaining Value</td>
                         <td class="c-hsn"></td>
                         <td class="c-qty"></td>
                         <td class="c-rate"></td>
-                        <td class="c-amt">
-                            @if ((float) $remainingValue > 0)
-                                - {{ number_format((float) $remainingValue, 2) }}
-                            @else
-                                {{ number_format(0, 2) }}
-                            @endif
-                        </td>
+                        <td class="c-amt">- {{ number_format((float) $remainingValue, 2) }}</td>
                     </tr>
                 @endif
 

@@ -376,6 +376,7 @@ class OrderController extends Controller
                             'title' => 'Order status updated',
                             'message' => 'Order #' . $orderNo . ' is pending payment.',
                             'is_read' => 0,
+                            'module_key' => 'dashboard',
                             'status' => 'active',
                             'created_at' => now(),
                         ]);

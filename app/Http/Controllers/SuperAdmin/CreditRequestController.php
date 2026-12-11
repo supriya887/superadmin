@@ -125,7 +125,7 @@ class CreditRequestController extends Controller
         }
 
         $creditRequest->refresh();
-        $this->notifyPartnerOfDecision($creditRequest, 'approved', $approvedAmount);
+        $this->notifyPartnerOfDecision($creditRequest, 'approved', $approvedAmount, $adminNote);
 
         return back()->with(
             'success',
@@ -140,15 +140,29 @@ class CreditRequestController extends Controller
             return back()->with('error', 'Credit requests table is not installed.');
         }
 
+        $request->validate([
+            'rejection_reason' => 'required|string|max:1000',
+        ]);
+
         $creditRequest = CreditRequest::on($connection)->findOrFail($id);
 
         if (strtolower(trim((string) ($creditRequest->status ?? 'pending'))) !== 'pending') {
             return back()->with('warning', 'This request is no longer pending.');
         }
 
-        $creditRequest->update(['status' => 'rejected']);
+        $reason = trim((string) $request->input('rejection_reason'));
+        $schema = Schema::connection($connection);
+        $payload = ['status' => 'rejected'];
+        if ($schema->hasColumn('credit_requests', 'rejection_reason')) {
+            $payload['rejection_reason'] = $reason;
+        }
+        if ($schema->hasColumn('credit_requests', 'admin_note')) {
+            $payload['admin_note'] = $reason;
+        }
+        $creditRequest->update($payload);
+        $creditRequest->refresh();
 
-        $this->notifyPartnerOfDecision($creditRequest, 'rejected');
+        $this->notifyPartnerOfDecision($creditRequest, 'rejected', null, $reason);
 
         return back()->with('success', 'Credit request rejected. Partner notified by email and in-app notification.');
     }
@@ -156,7 +170,7 @@ class CreditRequestController extends Controller
     /**
      * Email + in-app notification + FCM push so the decision shows in the partner app.
      */
-    private function notifyPartnerOfDecision(CreditRequest $creditRequest, string $decision, ?float $approvedAmount = null): void
+    private function notifyPartnerOfDecision(CreditRequest $creditRequest, string $decision, ?float $approvedAmount = null, string $reason = ''): void
     {
         $partnerId = (int) ($creditRequest->partner_id ?? 0);
         if ($partnerId <= 0) {
@@ -169,6 +183,7 @@ class CreditRequestController extends Controller
         $requestId = (int) $creditRequest->id;
         $approved = $decision === 'approved';
 
+        $reason = trim($reason);
         $title = $approved
             ? 'Credit request approved'
             : 'Credit request rejected';
@@ -178,8 +193,10 @@ class CreditRequestController extends Controller
                 . ($approvedAmount !== null && abs($amount - $requested) >= 0.01
                     ? ' (you requested ₹' . number_format($requested, 2) . ')'
                     : '')
-                . '.')
-            : ('Your credit request #' . $requestId . ' for ₹' . number_format($requested, 2) . ' was rejected.');
+                . '.'
+                . ($reason !== '' ? ' Note: ' . $reason : ''))
+            : ('Your credit request #' . $requestId . ' for ₹' . number_format($requested, 2) . ' was rejected.'
+                . ($reason !== '' ? ' Reason: ' . $reason : ''));
 
         if ($partner && filter_var((string) $partner->email, FILTER_VALIDATE_EMAIL)) {
             try {
@@ -187,7 +204,8 @@ class CreditRequestController extends Controller
                     (string) ($partner->name ?? 'Partner'),
                     $decision,
                     $amount,
-                    $requestId
+                    $requestId,
+                    $reason
                 ));
             } catch (\Throwable $e) {
                 Log::warning('credit_request_decision_mail_failed', [
@@ -212,6 +230,7 @@ class CreditRequestController extends Controller
                 'message' => $message,
                 'is_read' => 0,
                 'order_id' => null,
+                'module_key' => 'billing_credits',
                 'status' => 'active',
                 'created_at' => now(),
             ]);

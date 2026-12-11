@@ -35,3 +35,4 @@
 
     </div>
     @include('superadmin.crm.partials.footer')
+    @stack('scripts')

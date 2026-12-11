@@ -42,6 +42,10 @@ class Plan extends Model
         'discount_percentage',
         'microsoft_sku_id',
         'microsoft_product_id',
+        'hsn_sac',
+        'sac_code',
+        'hsn',
+        'hsn_code',
     ];
 
     public function category()

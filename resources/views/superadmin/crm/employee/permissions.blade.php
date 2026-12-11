@@ -93,12 +93,20 @@
 				<div class="employee-permissions-scope-note">
 					@if ($selectedEmployee)
 					@if ($hasEmployeeOverride)
-					<strong>{{ $selectedEmployee->name }}</strong> has individual permission overrides.
+					<strong>{{ $selectedEmployee->name }}</strong> has individual overrides on top of the
+					<strong>{{ ucwords(str_replace('_', ' ', $selectedRole)) }}</strong> role.
+					Unchecked differences stay off for this user only; everything else still follows the role.
 					@else
-					<strong>{{ $selectedEmployee->name }}</strong> currently inherits {{ ucwords(str_replace('_', ' ', $selectedRole)) }} permissions.
+					<strong>{{ $selectedEmployee->name }}</strong> inherits all
+					<strong>{{ ucwords(str_replace('_', ' ', $selectedRole)) }}</strong> role permissions.
+					Change boxes here only if this user should differ from the role.
 					@endif
 					@else
-					These defaults apply to all {{ ucwords(str_replace('_', ' ', $selectedRole)) }} employees without an individual override.
+					Saving here updates the <strong>{{ ucwords(str_replace('_', ' ', $selectedRole)) }}</strong> role
+					for every employee with that role. Pick an employee above only to override one person.
+					@endif
+					@if (empty($canManageDiscountApproval))
+					Discount Approval access is controlled by an Admin and cannot be changed here.
 					@endif
 				</div>
 
@@ -146,6 +154,7 @@
 												name="permissions[{{ $moduleKey }}][{{ $itemKey }}][{{ $action }}]"
 												value="1"
 												aria-label="{{ $itemLabel }}: {{ $label }}"
+												@disabled($itemKey === 'discount_approval' && empty($canManageDiscountApproval))
 												@checked($permissions[$moduleKey][$itemKey][$action] ?? false)>
 											<span aria-hidden="true"></span>
 										</label>
@@ -183,7 +192,9 @@
 		const form = document.querySelector('.employee-permissions-main form[method="POST"]');
 		if (!form) return;
 
-		const permissionInputs = Array.from(form.querySelectorAll('[data-permission-input]'));
+		const enabledPermissionInputs = scope => Array.from(scope.querySelectorAll('[data-permission-input]'))
+			.filter(input => !input.disabled);
+		const permissionInputs = enabledPermissionInputs(form);
 		const selectAll = document.querySelector('[data-select-all]');
 		const sections = Array.from(form.querySelectorAll('[data-permission-section]'));
 
@@ -198,7 +209,7 @@
 			sections.forEach(section => {
 				syncSelectControl(
 					section.querySelector('[data-select-section]'),
-					Array.from(section.querySelectorAll('[data-permission-input]'))
+					enabledPermissionInputs(section)
 				);
 			});
 		};
@@ -211,7 +222,7 @@
 		sections.forEach(section => {
 			const sectionControl = section.querySelector('[data-select-section]');
 			sectionControl.addEventListener('change', function() {
-				section.querySelectorAll('[data-permission-input]').forEach(input => input.checked = sectionControl.checked);
+				enabledPermissionInputs(section).forEach(input => input.checked = sectionControl.checked);
 				syncSelectAll();
 			});
 		});

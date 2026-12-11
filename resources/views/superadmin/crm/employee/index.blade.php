@@ -13,15 +13,7 @@ $activeCount = isset($activeEmployees) ? $activeEmployees : 0;
 $leadsAssignedCount = isset($totalLeadsAssigned) ? $totalLeadsAssigned : 0;
 $pendingTasksCount = isset($pendingTasks) ? $pendingTasks : 0;
 
-$roleTitles = [
-'super_admin' => 'Super Admin',
-'admin' => 'Admin (Admin)',
-'manager' => 'Manager',
-'executive' => 'Sales Executive',
-'marketing_manager' => 'Marketing Manager',
-'product_designer' => 'Product Designer',
-'customer_support' => 'Customer Support',
-];
+$roleTitles = $roles ?? [];
 
 $avatarColors = ['purple', 'blue', 'teal', 'orange', 'green'];
 @endphp
@@ -282,7 +274,7 @@ $avatarColors = ['purple', 'blue', 'teal', 'orange', 'green'];
                                         <option value="">All Roles</option>
                                         @foreach ($roleTitles as $val => $label)
                                         <option value="{{ $val }}"
-                                            {{ strtolower($roleQuery) === strtolower($val) ? 'selected' : '' }}>
+                                            {{ strcasecmp((string) $roleQuery, (string) $val) === 0 ? 'selected' : '' }}>
                                             {{ $label }}
                                         </option>
                                         @endforeach
@@ -331,8 +323,8 @@ $avatarColors = ['purple', 'blue', 'teal', 'orange', 'green'];
                         @php
                         $id = 'EMP' . str_pad($item->id, 4, '0', STR_PAD_LEFT);
                         $name = $item->name ?? '—';
-                        $rawRole = $item->role ?? 'executive';
-                        $role = $roleTitles[strtolower($rawRole)] ?? ucwords(str_replace('_', ' ', $rawRole));
+                        $rawRole = $item->role ?? '';
+                        $role = $roleTitles[$rawRole] ?? ucwords(str_replace('_', ' ', $rawRole ?: '—'));
                         $email = $item->email ?? '—';
                         $phone = $item->mobile ?? '—';
                         $status = $item->status ?? 'active';
@@ -447,6 +439,93 @@ $avatarColors = ['purple', 'blue', 'teal', 'orange', 'green'];
     document.addEventListener('DOMContentLoaded', function() {
         if (typeof lucide !== 'undefined') {
             lucide.createIcons();
+        }
+
+        var searchInput = document.getElementById('employeeSearch');
+        var searchForm = document.querySelector('form.table-search');
+        var searchTimer = null;
+        var searchAbortCtrl = null;
+
+        function doLiveSearch() {
+            if (!searchForm) return;
+
+            if (searchAbortCtrl) {
+                searchAbortCtrl.abort();
+            }
+            searchAbortCtrl = new AbortController();
+
+            var formData = new FormData(searchForm);
+            var params = new URLSearchParams(formData);
+            var url = searchForm.action + '?' + params.toString();
+            var tbody = document.querySelector('.common-table-card tbody, .crm-lead-table tbody, table tbody');
+            if (tbody) {
+                tbody.style.opacity = '0.55';
+                tbody.style.transition = 'opacity 0.2s';
+            }
+
+            fetch(url, {
+                signal: searchAbortCtrl.signal,
+                headers: { 'X-Requested-With': 'XMLHttpRequest' }
+            })
+                .then(function(res) { return res.text(); })
+                .then(function(html) {
+                    var parser = new DOMParser();
+                    var doc = parser.parseFromString(html, 'text/html');
+
+                    var newTitle = doc.querySelector('.crm-lead-title, .common-table-header p');
+                    var curTitle = document.querySelector('.crm-lead-title, .common-table-header p');
+                    if (newTitle && curTitle) {
+                        curTitle.innerHTML = newTitle.innerHTML;
+                    }
+
+                    var newTbody = doc.querySelector('.common-table-card tbody, .crm-lead-table tbody, table tbody');
+                    if (newTbody && tbody) {
+                        tbody.innerHTML = newTbody.innerHTML;
+                        tbody.style.opacity = '1';
+                    }
+
+                    var newPagination = doc.querySelector('.table-pagination');
+                    var curPagination = document.querySelector('.table-pagination');
+                    if (newPagination && curPagination) {
+                        curPagination.innerHTML = newPagination.innerHTML;
+                    } else if (!newPagination && curPagination) {
+                        curPagination.innerHTML = '';
+                    }
+
+                    var filterPanelSearch = document.querySelector('#filterForm input[name="search"], #filterPanel input[name="search"]');
+                    if (filterPanelSearch && searchInput) {
+                        filterPanelSearch.value = searchInput.value;
+                    }
+
+                    window.history.replaceState({}, '', url);
+                    if (window.lucide) {
+                        lucide.createIcons();
+                    }
+                })
+                .catch(function(err) {
+                    if (err.name !== 'AbortError' && tbody) {
+                        tbody.style.opacity = '1';
+                    }
+                });
+        }
+
+        if (searchInput && searchForm) {
+            searchInput.addEventListener('input', function() {
+                clearTimeout(searchTimer);
+                searchTimer = setTimeout(doLiveSearch, 250);
+            });
+            searchInput.addEventListener('keyup', function(e) {
+                if (e.key === 'Enter') {
+                    e.preventDefault();
+                    clearTimeout(searchTimer);
+                    doLiveSearch();
+                }
+            });
+            searchForm.addEventListener('submit', function(e) {
+                e.preventDefault();
+                clearTimeout(searchTimer);
+                doLiveSearch();
+            });
         }
     });
 </script>

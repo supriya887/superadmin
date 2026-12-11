@@ -4,7 +4,6 @@
     @php
         $items = $priorities ?? ($leadPriorities ?? collect());
         $totalCount = $totalPriorities ?? (method_exists($items, 'total') ? $items->total() : count($items));
-        $leadsMap = $leadsCountMap ?? ['Hot' => 86, 'Normal' => 245, 'Cold' => 132];
     @endphp
 
     
@@ -22,7 +21,7 @@
 
             <!-- Title -->
             <h3 style="margin: 0 0 22px 0; font-size: 18px; font-weight: 700; color: #1e293b; text-align: center;">
-                Add Lead Priority
+                Add Lead Priorityy
             </h3>
 
             <form method="POST" action="{{ route('crm.lead-priority.store') }}">
@@ -42,7 +41,7 @@
                     <label style="display: block; font-size: 12.5px; font-weight: 600; color: #334155; margin-bottom: 6px;">
                         Description <span style="color: #ef4444;">*</span>
                     </label>
-                    <input type="text" name="description" placeholder="Enter description"
+                    <input type="text" name="description" required
                         style="width: 100%; border: 1px solid #e2e8f0; border-radius: 8px; padding: 9px 14px; font-size: 13px; outline: none; box-sizing: border-box; color: #1e293b;">
                 </div>
 
@@ -90,7 +89,7 @@
                     <label style="display: block; font-size: 12.5px; font-weight: 600; color: #334155; margin-bottom: 6px;">
                         Description <span style="color: #ef4444;">*</span>
                     </label>
-                    <input type="text" id="editDescInput" name="description" placeholder="Enter description"
+                    <input type="text" id="editDescInput" name="description" required
                         style="width: 100%; border: 1px solid #e2e8f0; border-radius: 8px; padding: 9px 14px; font-size: 13px; outline: none; box-sizing: border-box; color: #1e293b;">
                 </div>
 
@@ -146,6 +145,20 @@
             if (typeof lucide !== 'undefined') {
                 lucide.createIcons();
             }
+
+            document.querySelectorAll('#addModal form, #editModal form').forEach(function(form) {
+                form.setAttribute('novalidate', 'novalidate');
+                form.addEventListener('submit', function(e) {
+                    var miss = Array.from(form.querySelectorAll('[required]')).find(function(el) {
+                        if (el.type === 'file') return !(el.files && el.files.length);
+                        return !String(el.value || '').trim();
+                    });
+                    if (miss) {
+                        e.preventDefault();
+                        alert('Please fill all required fields.');
+                    }
+                });
+            });
         });
     </script>
 @endsection

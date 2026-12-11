@@ -20,7 +20,7 @@ class InvoicePaymentSuccessMail extends Mailable
     public string $providerAlt;
 
     private const DEFAULT_PROVIDER_LOGO = 'providers/logos/idn7VlSxIb1DDHeVfcTbekBNJGTVu0DJkufL0ARk.png';
-    private const LOGO_BASE_URL = 'https://superadmin.tizzygroup.com/superadmin/provider-logo';
+    private const LOGO_BASE_URL = 'https://stagingsuperadmin.tizzygroup.com/superadmin/provider-logo';
 
     public function __construct(object $order, array $attachmentsMeta = [])
     {

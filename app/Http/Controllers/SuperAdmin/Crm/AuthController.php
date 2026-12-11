@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\SuperAdmin\Crm;
 
 use App\Http\Controllers\Controller;
+use App\Models\CrmAttendanceSession;
 use App\Models\CrmUser;
 use Illuminate\Auth\Events\PasswordReset;
 use Illuminate\Http\Request;
@@ -19,6 +20,9 @@ class AuthController extends Controller
         $request->validate([
             'email' => 'required|email',
             'password' => 'required|string|min:6',
+            'source' => 'nullable|string|in:web,app',
+            'platform' => 'nullable|string|in:web,app',
+            'device' => 'nullable|string|in:web,app',
         ]);
 
         $email = strtolower(trim($request->email));
@@ -43,6 +47,22 @@ class AuthController extends Controller
             'ip_address' => $request->ip(),
         ]);
 
+        $newToken = $user->createToken('crm-auth-token');
+
+        try {
+            // Default web if frontend omits source
+            if (!$request->filled('source') && !$request->filled('platform') && !$request->filled('device')) {
+                $request->merge(['source' => 'web']);
+            }
+            CrmAttendanceSession::recordLogin(
+                $user,
+                $request,
+                (int) $newToken->accessToken->getKey()
+            );
+        } catch (\Throwable $e) {
+            Log::warning('CRM attendance login record failed', ['message' => $e->getMessage()]);
+        }
+
         return response()->json([
             'success' => true,
             'message' => 'Login successful.',
@@ -55,7 +75,7 @@ class AuthController extends Controller
                     'role' => $user->role,
                     'status' => $user->status,
                 ],
-                'token' => $user->createToken('crm-auth-token')->plainTextToken,
+                'token' => $newToken->plainTextToken,
                 'token_type' => 'Bearer',
             ],
         ]);
@@ -64,12 +84,32 @@ class AuthController extends Controller
     public function logout(Request $request)
     {
         try {
-            $request->user()->currentAccessToken()->delete();
+            $user = $request->user();
+            $token = $user?->currentAccessToken();
+
+            $logoutAt = null;
+            try {
+                $logoutAt = CrmAttendanceSession::recordLogout(
+                    $user ? (int) $user->getKey() : null,
+                    ($token && method_exists($token, 'getKey')) ? (int) $token->getKey() : null
+                );
+            } catch (\Throwable $e) {
+                Log::warning('CRM attendance logout record failed', ['message' => $e->getMessage()]);
+            }
+
+            if ($token && method_exists($token, 'delete')) {
+                $token->delete();
+            }
 
             return response()->json([
                 'success' => true,
                 'message' => 'Logged out successfully.',
-                'data' => null,
+                'data' => [
+                    'user_id' => $user ? (int) $user->getKey() : null,
+                    'logout_at' => ($logoutAt ?: now())->toIso8601String(),
+                    'logout_time' => ($logoutAt ?: now())->format('h:i A'),
+                    'logout_date' => ($logoutAt ?: now())->format('d M Y'),
+                ],
             ], 200);
 
         } catch (\Exception $e) {

@@ -14,22 +14,29 @@
         <div class="summary-header">
             <h3>Account Summary</h3>
         </div>
-        <div class="date-range">
+        <form method="GET" action="{{ route('crm.dashboard') }}" class="date-range" id="summaryDateFilter">
+            <input type="hidden" name="period" value="{{ $teamPeriod ?? '7d' }}">
             <div class="date-input">
                 <input
-                    type="text"
+                    type="{{ !empty($summaryFromDate) ? 'date' : 'text' }}"
+                    name="from"
+                    value="{{ $summaryFromDate ?? '' }}"
                     placeholder="From"
-                    onfocus="this.type='date'">
+                    onfocus="this.type='date'"
+                    onchange="this.form.submit()">
                 <i data-lucide="calendar-days"></i>
             </div>
             <div class="date-input">
                 <input
-                    type="text"
+                    type="{{ !empty($summaryToDate) ? 'date' : 'text' }}"
+                    name="to"
+                    value="{{ $summaryToDate ?? '' }}"
                     placeholder="To"
-                    onfocus="this.type='date'">
+                    onfocus="this.type='date'"
+                    onchange="this.form.submit()">
                 <i data-lucide="calendar-days"></i>
             </div>
-        </div>
+        </form>
     </div>
     <div class="summary-grid stats-grid">
         <div class="summary-card blue">
@@ -99,9 +106,12 @@
                 <h3>TEAM PERFORMANCE</h3>
             </div>
             <div class="sales-filter">
-                <button>Today</button>
-                <button class="active">Last 7 days</button>
-                <button>Last Month</button>
+                <button type="button" class="{{ ($teamPeriod ?? '7d') === 'today' ? 'active' : '' }}"
+                    onclick="window.location='{{ route('crm.dashboard', array_filter(['period' => 'today', 'from' => $summaryFromDate ?? null, 'to' => $summaryToDate ?? null])) }}'">Today</button>
+                <button type="button" class="{{ ($teamPeriod ?? '7d') === '7d' ? 'active' : '' }}"
+                    onclick="window.location='{{ route('crm.dashboard', array_filter(['period' => '7d', 'from' => $summaryFromDate ?? null, 'to' => $summaryToDate ?? null])) }}'">Last 7 days</button>
+                <button type="button" class="{{ ($teamPeriod ?? '7d') === 'month' ? 'active' : '' }}"
+                    onclick="window.location='{{ route('crm.dashboard', array_filter(['period' => 'month', 'from' => $summaryFromDate ?? null, 'to' => $summaryToDate ?? null])) }}'">Last Month</button>
             </div>
         </div>
         <div class="team-pre-table">
@@ -134,8 +144,8 @@
                             </td>
                         </tr>
                     @empty
-                        <tr class="team-pr-row table-row">
-                            <td colspan="5">No team performance data available.</td>
+                        <tr class="team-pr-row table-row crm-empty-row">
+                            <td class="crm-empty-msg" colspan="5">No team performance data available.</td>
                         </tr>
                     @endforelse
                 </tbody>

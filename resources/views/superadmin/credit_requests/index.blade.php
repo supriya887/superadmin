@@ -30,6 +30,9 @@
                     <a href="{{ route('superadmin.credit_requests.index', ['status' => 'approved']) }}" class="nav-link {{ request('status') === 'approved' ? 'active' : '' }}">Approved Requests</a>
                 </li>
                 <li class="nav-item">
+                    <a href="{{ route('superadmin.credit_requests.index', ['status' => 'rejected']) }}" class="nav-link {{ request('status') === 'rejected' ? 'active' : '' }}">Rejected Requests</a>
+                </li>
+                <li class="nav-item">
                     <a href="{{ route('superadmin.credit_requests.index', ['status' => 'all']) }}" class="nav-link {{ request('status') === 'all' ? 'active' : '' }}">All Requests</a>
                 </li>
             </ul>
@@ -42,6 +45,8 @@
                         No pending credit requests.
                     @elseif(request('status') === 'approved')
                         No approved credit requests.
+                    @elseif(request('status') === 'rejected')
+                        No rejected credit requests.
                     @else
                         No credit requests found.
                     @endif
@@ -58,9 +63,10 @@
                                 <th>Credit allocation</th>
                                 <th class="text-end">Requested Amount</th>
                                 <th>Status</th>
-                                @if(request('status', 'pending') === 'pending')
-                                    <th class="text-end">Action</th>
+                                @if(in_array(request('status', 'pending'), ['rejected', 'all'], true))
+                                    <th>Reason</th>
                                 @endif
+                                <th class="text-end">Action</th>
                             </tr>
                         </thead>
                         <tbody>
@@ -81,31 +87,41 @@
                                             <span class="badge bg-warning text-dark">Pending</span>
                                         @endif
                                     </td>
-                                    @if(request('status', 'pending') === 'pending')
-                                        <td class="text-end">
-                                            @if($row->status === 'pending')
-                                                <div class="d-flex justify-content-end gap-2">
-                                                    <button type="button"
-                                                            class="btn btn-success btn-sm"
-                                                            data-bs-toggle="modal"
-                                                            data-bs-target="#approveCreditRequestModal"
-                                                            data-request-id="{{ $row->id }}"
-                                                            data-partner-name="{{ e($row->partner?->name ?? 'Partner') }}"
-                                                            data-requested-amount="{{ number_format((float) $row->requested_amount, 2, '.', '') }}"
-                                                            data-current-allocation="{{ number_format((float) ($row->partner?->credit_limit ?? 0), 2, '.', '') }}"
-                                                            data-approve-url="{{ route('superadmin.credit_requests.approve', $row->id) }}">
-                                                        Approve
-                                                    </button>
-                                                    <form action="{{ route('superadmin.credit_requests.reject', $row->id) }}" method="POST" onsubmit="return confirm('Reject credit request #{{ $row->id }} ?');">
-                                                        @csrf
-                                                        <button type="submit" class="btn btn-outline-danger btn-sm">Reject</button>
-                                                    </form>
-                                                </div>
-                                            @else
-                                                <span class="text-muted">—</span>
-                                            @endif
-                                        </td>
+                                    @if(in_array(request('status', 'pending'), ['rejected', 'all'], true))
+                                        <td>{{ trim((string) ($row->rejection_reason ?? $row->admin_note ?? '')) !== '' ? ($row->rejection_reason ?? $row->admin_note) : '—' }}</td>
                                     @endif
+                                    <td class="text-end">
+                                        <div class="d-flex justify-content-end gap-2">
+                                            @if((int) ($row->partner_id ?? 0) > 0)
+                                                <a href="{{ route('superadmin.b2b_partners.credit_history', ['id' => $row->partner_id]) }}" class="btn btn-outline-primary btn-sm">
+                                                    Partner details
+                                                </a>
+                                            @endif
+                                            @if(strtolower((string) $row->status) === 'pending')
+                                                <button type="button"
+                                                        class="btn btn-success btn-sm"
+                                                        data-bs-toggle="modal"
+                                                        data-bs-target="#approveCreditRequestModal"
+                                                        data-request-id="{{ $row->id }}"
+                                                        data-partner-name="{{ e($row->partner?->name ?? 'Partner') }}"
+                                                        data-requested-amount="{{ number_format((float) $row->requested_amount, 2, '.', '') }}"
+                                                        data-current-allocation="{{ number_format((float) ($row->partner?->credit_limit ?? 0), 2, '.', '') }}"
+                                                        data-approve-url="{{ route('superadmin.credit_requests.approve', $row->id) }}">
+                                                    Approve
+                                                </button>
+                                                <button type="button"
+                                                        class="btn btn-outline-danger btn-sm"
+                                                        data-bs-toggle="modal"
+                                                        data-bs-target="#rejectCreditRequestModal"
+                                                        data-request-id="{{ $row->id }}"
+                                                        data-partner-name="{{ e($row->partner?->name ?? 'Partner') }}"
+                                                        data-requested-amount="{{ number_format((float) $row->requested_amount, 2, '.', '') }}"
+                                                        data-reject-url="{{ route('superadmin.credit_requests.reject', $row->id) }}">
+                                                    Reject
+                                                </button>
+                                            @endif
+                                        </div>
+                                    </td>
                                 </tr>
                             @endforeach
                         </tbody>
@@ -155,6 +171,38 @@
                 <div class="modal-footer">
                     <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
                     <button type="submit" class="btn btn-success">Approve &amp; add allocation</button>
+                </div>
+            </form>
+        </div>
+    </div>
+</div>
+<div class="modal fade" id="rejectCreditRequestModal" tabindex="-1" aria-labelledby="rejectCreditRequestModalLabel" aria-hidden="true"
+     @if($errors->has('rejection_reason')) data-bs-show-on-load="1" @endif>
+    <div class="modal-dialog modal-dialog-centered">
+        <div class="modal-content">
+            <form method="post" id="rejectCreditRequestForm" action="#">
+                @csrf
+                <div class="modal-header">
+                    <h5 class="modal-title" id="rejectCreditRequestModalLabel">Reject credit request</h5>
+                    <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+                </div>
+                <div class="modal-body">
+                    <p class="text-muted small mb-3" id="rejectCreditRequestMeta">
+                        Write the reason. It is emailed to the partner.
+                    </p>
+                    <div class="mb-0">
+                        <label for="rejection_reason" class="form-label">Rejection reason <span class="text-danger">*</span></label>
+                        <textarea name="rejection_reason" id="rejection_reason" rows="4" maxlength="1000" required
+                                  class="form-control @error('rejection_reason') is-invalid @enderror"
+                                  placeholder="Reason for rejecting this credit request">{{ old('rejection_reason') }}</textarea>
+                        @error('rejection_reason')
+                            <div class="invalid-feedback d-block">{{ $message }}</div>
+                        @enderror
+                    </div>
+                </div>
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
+                    <button type="submit" class="btn btn-danger">Reject &amp; email reason</button>
                 </div>
             </form>
         </div>
@@ -213,6 +261,29 @@
 
         if (modalEl.getAttribute('data-bs-show-on-load') === '1' && window.bootstrap) {
             bootstrap.Modal.getOrCreateInstance(modalEl).show();
+        }
+
+        var rejectModalEl = document.getElementById('rejectCreditRequestModal');
+        var rejectForm = document.getElementById('rejectCreditRequestForm');
+        var rejectMeta = document.getElementById('rejectCreditRequestMeta');
+        var rejectReason = document.getElementById('rejection_reason');
+        if (rejectModalEl && rejectForm) {
+            rejectModalEl.addEventListener('show.bs.modal', function (event) {
+                var btn = event.relatedTarget;
+                if (!btn) return;
+                rejectForm.setAttribute('action', btn.getAttribute('data-reject-url') || '#');
+                if (rejectReason && !rejectReason.value) {
+                    rejectReason.value = '';
+                }
+                if (rejectMeta) {
+                    rejectMeta.innerHTML = 'Request <strong>#' + (btn.getAttribute('data-request-id') || '') + '</strong> · '
+                        + (btn.getAttribute('data-partner-name') || 'Partner')
+                        + '<br>Requested: <strong>' + formatMoney(btn.getAttribute('data-requested-amount') || 0) + '</strong>';
+                }
+            });
+            if (rejectModalEl.getAttribute('data-bs-show-on-load') === '1' && window.bootstrap) {
+                bootstrap.Modal.getOrCreateInstance(rejectModalEl).show();
+            }
         }
     });
 })();

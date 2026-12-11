@@ -14,7 +14,8 @@ class PartnerCreditRequestDecisionMail extends Mailable
         public string $partnerName,
         public string $decision,
         public float $amount,
-        public int $requestId
+        public int $requestId,
+        public string $reason = ''
     ) {
     }
 

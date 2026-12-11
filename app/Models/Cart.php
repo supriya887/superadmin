@@ -32,8 +32,18 @@ class Cart extends Model
 
     public const STATUS_CONVERTED = 'converted';
 
+    /** Used after an approved purchase-request cart is placed (cannot place again). */
+    public const STATUS_EXPIRED = 'expired';
+
     /** @var list<string> */
     public const LEGACY_STANDARD_TYPES = ['standard', 'new'];
+
+    /** Cart statuses that must not be used for another place-order. */
+    public const USED_STATUSES = [
+        self::STATUS_CONVERTED,
+        self::STATUS_EXPIRED,
+        'inactive',
+    ];
 
     protected $table = 'carts';
 

@@ -12,6 +12,7 @@ class DeviceToken extends Model
 
     protected $fillable = [
         'partner_id',
+        'device_id',
         'fcm_token',
         'platform',
         'device_name',

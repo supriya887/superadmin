@@ -2,6 +2,7 @@
 
 namespace App\Services;
 
+use App\Models\PersonalAccessToken;
 use App\Models\User;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Hash;
@@ -39,7 +40,9 @@ class AuthService
             ];
         }
 
-        $token = $user->createToken($deviceName)->plainTextToken;
+        $newAccessToken = $user->createToken($deviceName);
+        PersonalAccessToken::stampLoginType($newAccessToken->accessToken, PersonalAccessToken::TYPE_B2C);
+        $token = $newAccessToken->plainTextToken;
 
         return [
             'success' => true,

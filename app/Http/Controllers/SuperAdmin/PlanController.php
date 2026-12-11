@@ -321,7 +321,10 @@ class PlanController extends Controller
                 'customer_limit'=> 'required|numeric|min:1',
                 'status2'       => 'required|in:1,0',
                 'description'   => 'nullable|string',
+                'hsn_sac'       => ['nullable', 'string', 'max:20', 'regex:/^[A-Za-z0-9\-]+$/'],
                 'sr_no'         => $isUpdate ? 'required|integer|min:1' : 'nullable|integer|min:1',
+            ], [
+                'hsn_sac.regex' => 'SAC / HSN code may only contain letters, numbers, and hyphens.',
             ]);
 
             $validator->after(function ($v) use ($request, $provider_id, $providerHasVariant, $dbVariantId, $isUpdate, $planId): void {
@@ -414,6 +417,17 @@ class PlanController extends Controller
                 'status'        => $request->status2,
                 'sr_no'         => $srNo,
             ];
+
+            $hsnSac = trim((string) $request->input('hsn_sac', ''));
+            if ($hsnSac === '') {
+                $hsnSac = trim((string) ($provider->hsn_sac ?? $provider->sac_code ?? $provider->hsn ?? $provider->sac ?? $provider->hsn_code ?? ''));
+            }
+            $hsnSacValue = $hsnSac !== '' ? $hsnSac : null;
+            foreach (['hsn_sac', 'sac_code', 'hsn', 'sac', 'hsn_code'] as $hsnCol) {
+                if (in_array($hsnCol, $planColumns, true)) {
+                    $data[$hsnCol] = $hsnSacValue;
+                }
+            }
 
             if ($isMicrosoft && $hasMicrosoftColumns) {
                 $actualPrice = round((float) $request->actual_price, 2);

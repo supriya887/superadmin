@@ -5,277 +5,262 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="csrf-token" content="{{ csrf_token() }}" />
     <title>{{ $title ?? 'Super Admin' }} | TIZZY Group</title>
-
     <link rel="icon" sizes="32x32" href="{{ asset('home/images/favicon/favicon-32.png') }}">
     <link rel="icon" sizes="16x16" href="{{ asset('home/images/favicon/favicon-16.png') }}">
     <script src="{{ asset('superadmin/js/config.js') }}"></script>
-    <link href="{{ asset('superadmin/css/vendors.min.css') }}" rel="stylesheet" type="text/css" />
-    <link id="app-style" href="{{ asset('superadmin/css/app.min.css') }}" rel="stylesheet" type="text/css" />
     <link href="https://fonts.googleapis.com/css2?family=Baloo+Bhai+2:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-    <link href="{{ asset('superadmin/css/custom.css') }}" rel="stylesheet" type="text/css" />
-
     <!-- Alertify -->
     <link href="https://cdn.jsdelivr.net/npm/alertifyjs@1.14.0/build/css/alertify.min.css" rel="stylesheet" type="text/css" />
     <link href="https://cdn.jsdelivr.net/npm/alertifyjs@1.14.0/build/css/themes/default.min.css" rel="stylesheet" type="text/css" />
     <!-- Select2 -->
     <link href="https://cdn.jsdelivr.net/npm/select2@4.1.0-rc.0/dist/css/select2.min.css" rel="stylesheet" type="text/css" />
     <!-- DataTables -->
-    <!-- Datatables css -->
-    <link href="{{ asset('superadmin/plugins/datatables/responsive.bootstrap5.min.css') }}" rel="stylesheet" type="text/css" />
-    <link href="{{ asset('superadmin/plugins/datatables/buttons.bootstrap5.min.css') }}" rel="stylesheet" type="text/css" />
-    <link href="https://cdn.jsdelivr.net/npm/sweetalert2@11.10.6/dist/sweetalert2.min.css" rel="stylesheet">
-
+    <!-- Lucide Icons -->
+    <script src="https://unpkg.com/lucide@latest"></script>
+    <!-- Superadmin UI CSS -->
+    <link rel="stylesheet" href="{{ asset('superadmin/new/style.css') }}">
+    <link rel="stylesheet" href="{{ asset('superadmin/new/responsive.css') }}">
     @stack('styles')
 </head>
 
 <body>
+@php
+    $adminName = session('userName') ?? session('name') ?? 'Super Admin';
+    $adminRole = session('roleName') ?? session('role') ?? 'Super Admin';
+    $adminInitial = strtoupper(substr(trim($adminName), 0, 1)) ?: 'A';
+    $adminPartnerId = session('partner_id') ?? session('userId') ?? 'P123456';
+@endphp
+
 <div class="wrapper">
 
-    <header class="app-topbar">
-        <div class="container topbar-menu">
-            <div class="d-flex align-items-center gap-2">
+    <!--========================
+        New Header
+    =========================-->
+    <header class="header">
 
-                <div class="logo-topbar">
-                    <a href="{{ route('superadmin.dashboard') }}" class="logo-light">
-                        <span class="logo-lg"><img src="{{ asset('home/images/logo_tagline.png') }}" alt="logo" /></span>
-                        <span class="logo-sm"><img src="{{ asset('home/images/logo_tagline.png') }}" alt="small logo" /></span>
-                    </a>
-                    <a href="{{ route('superadmin.dashboard') }}" class="logo-dark">
-                        <span class="logo-lg"><img src="{{ asset('home/images/logo_tagline.png') }}" alt="dark logo" /></span>
-                        <span class="logo-sm"><img src="{{ asset('home/images/logo_tagline.png') }}" alt="small logo" /></span>
-                    </a>
-                </div>
+        <div class="logo">
+            <a href="{{ route('superadmin.dashboard') }}">
+                <img src="{{ asset('superadmin/new/images/logo.png') }}" alt="TIZZY Group Logo"
+                     onerror="this.onerror=null;this.src='{{ asset('home/images/logo.png') }}';">
+            </a>
+        </div>
 
-                <button class="sidenav-toggle-button btn btn-primary btn-icon mt-2" type="button"
-                    aria-label="Toggle sidebar navigation">
-                    <i class="ti ti-menu-4" aria-hidden="true"></i>
+        <div class="right-main">
+
+            <!-- Sidebar Toggle -->
+            <button type="button" class="sidebar-toggle" id="sidebarToggleBtn" aria-label="Toggle sidebar">
+                <i data-lucide="panel-left-close"></i>
+            </button>
+
+            <!-- Search -->
+            <div class="search-box">
+                <input type="text" id="globalTopSearch" placeholder="Search">
+                <button type="button">
+                    <i data-lucide="search"></i>
                 </button>
-                <button class="topnav-toggle-button px-2" type="button" data-bs-toggle="collapse"
-                    data-bs-target="#topnav-menu" aria-label="Toggle top navigation menu"
-                    aria-controls="topnav-menu" aria-expanded="false">
-                    <i class="ti ti-menu-4" aria-hidden="true"></i>
-                </button>
-                {{-- 
-                <div id="search-box-rounded" class="app-search d-none d-xl-flex">
-                    <input type="search" class="form-control rounded-pill topbar-search" name="search" placeholder="Quick Search..." />
-                    <i class="ti ti-search app-search-icon text-muted"></i>
-                </div>
-
-                <div id="megamenu-columns" class="topbar-item d-none d-md-flex">
-                    <div class="dropdown">
-                        <button class="topbar-link btn fw-medium btn-link dropdown-toggle drop-arrow-none px-2"
-                                data-bs-toggle="dropdown" type="button">
-                            Mega Menu <i class="ti ti-chevron-down ms-1"></i>
-                        </button>
-                        <div class="dropdown-menu dropdown-menu-xxl p-0">
-                            <div class="h-100" style="max-height:380px" data-simplebar="">
-                                <div class="row g-0">
-                                    <div class="col-md-4">
-                                        <div class="p-2">
-                                            <h5 class="mb-1 fw-semibold fs-sm dropdown-header">Dashboard &amp; Analytics</h5>
-                                            <ul class="list-unstyled megamenu-list">
-                                                <li><a href="javascript:void(0);" class="dropdown-item"><i class="ti ti-chevron-right align-middle me-1 text-muted"></i>Sales Dashboard</a></li>
-                                                <li><a href="javascript:void(0);" class="dropdown-item"><i class="ti ti-chevron-right align-middle me-1 text-muted"></i>Marketing Dashboard</a></li>
-                                                <li><a href="javascript:void(0);" class="dropdown-item"><i class="ti ti-chevron-right align-middle me-1 text-muted"></i>Finance Overview</a></li>
-                                                <li><a href="javascript:void(0);" class="dropdown-item"><i class="ti ti-chevron-right align-middle me-1 text-muted"></i>User Analytics</a></li>
-                                                <li><a href="javascript:void(0);" class="dropdown-item"><i class="ti ti-chevron-right align-middle me-1 text-muted"></i>Traffic Insights</a></li>
-                                            </ul>
-                                        </div>
-                                    </div>
-                                    <div class="col-md-4">
-                                        <div class="p-2">
-                                            <h5 class="mb-1 fw-semibold fs-sm dropdown-header">Project Management</h5>
-                                            <ul class="list-unstyled megamenu-list">
-                                                <li><a href="javascript:void(0);" class="dropdown-item"><i class="ti ti-minus align-middle me-1 text-muted"></i>Kanban Workflow</a></li>
-                                                <li><a href="javascript:void(0);" class="dropdown-item"><i class="ti ti-minus align-middle me-1 text-muted"></i>Project Timeline</a></li>
-                                                <li><a href="javascript:void(0);" class="dropdown-item"><i class="ti ti-minus align-middle me-1 text-muted"></i>Task Management</a></li>
-                                                <li><a href="javascript:void(0);" class="dropdown-item"><i class="ti ti-minus align-middle me-1 text-muted"></i>Team Members</a></li>
-                                                <li><a href="javascript:void(0);" class="dropdown-item"><i class="ti ti-minus align-middle me-1 text-muted"></i>Assignments</a></li>
-                                            </ul>
-                                        </div>
-                                    </div>
-                                    <div class="col-md-4">
-                                        <div class="p-2 bg-light bg-opacity-50">
-                                            <h5 class="mb-1 fw-semibold fs-sm dropdown-header">User Management</h5>
-                                            <ul class="list-unstyled megamenu-list">
-                                                <li><a href="javascript:void(0);" class="dropdown-item"><i class="ti ti-chevron-right align-middle me-1 text-muted"></i>User Profiles</a></li>
-                                                <li><a href="javascript:void(0);" class="dropdown-item"><i class="ti ti-chevron-right align-middle me-1 text-muted"></i>Access Control</a></li>
-                                                <li><a href="javascript:void(0);" class="dropdown-item"><i class="ti ti-chevron-right align-middle me-1 text-muted"></i>Security Settings</a></li>
-                                                <li><a href="javascript:void(0);" class="dropdown-item"><i class="ti ti-chevron-right align-middle me-1 text-muted"></i>User Groups</a></li>
-                                                <li><a href="javascript:void(0);" class="dropdown-item"><i class="ti ti-chevron-right align-middle me-1 text-muted"></i>Authentication</a></li>
-                                            </ul>
-                                        </div>
-                                    </div>
-                                </div>
-                            </div>
-                        </div>
-                    </div>
-                </div> --}}
-
             </div>
 
-            <div class="d-flex align-items-center gap-2">
+            <!-- Header Right -->
+            <div class="header-right">
 
-                {{-- <div id="theme-dropdown" class="topbar-item d-none d-sm-flex">
-                    <div class="dropdown">
-                        <button class="topbar-link" data-bs-toggle="dropdown" type="button">
-                            <i class="ti ti-sun topbar-link-icon d-none"      id="theme-icon-light"></i>
-                            <i class="ti ti-moon topbar-link-icon d-none"     id="theme-icon-dark"></i>
-                            <i class="ti ti-sun-moon topbar-link-icon d-none" id="theme-icon-system"></i>
-                        </button>
-                        <div class="dropdown-menu dropdown-menu-end" data-thememode="dropdown">
-                            <label class="dropdown-item cursor-pointer"><input class="form-check-input" type="radio" name="data-bs-theme" value="light" style="display:none" /><i class="ti ti-sun align-middle me-1 fs-16"></i><span class="align-middle">Light</span></label>
-                            <label class="dropdown-item cursor-pointer"><input class="form-check-input" type="radio" name="data-bs-theme" value="dark" style="display:none" /><i class="ti ti-moon align-middle me-1 fs-16"></i><span class="align-middle">Dark</span></label>
-                            <label class="dropdown-item cursor-pointer"><input class="form-check-input" type="radio" name="data-bs-theme" value="system" style="display:none" /><i class="ti ti-sun-moon align-middle me-1 fs-16"></i><span class="align-middle">System</span></label>
-                        </div>
-                    </div>
-                </div>
-
-                <div id="apps-dropdown-grid" class="topbar-item d-none d-xl-flex">
-                    <div class="dropdown">
-                        <button class="topbar-link dropdown-toggle drop-arrow-none" data-bs-toggle="dropdown" type="button" data-bs-auto-close="outside">
-                            <i class="ti ti-apps topbar-link-icon"></i>
-                        </button>
-                        <div class="dropdown-menu dropdown-menu-lg p-2 dropdown-menu-end">
-                            <div class="row align-items-center g-1">
-                                <div class="col-4"><a href="javascript:void(0);" class="dropdown-item border border-dashed rounded text-center py-2"><span class="avatar-sm d-block mx-auto mb-1"><span class="avatar-title text-bg-light rounded-circle"><img src="{{ asset('superadmin/images/logos/google.svg') }}" height="18" alt="" /></span></span><span class="align-middle fw-medium">Google</span></a></div>
-                                <div class="col-4"><a href="javascript:void(0);" class="dropdown-item border border-dashed rounded text-center py-2"><span class="avatar-sm d-block mx-auto mb-1"><span class="avatar-title text-bg-light rounded-circle"><img src="{{ asset('superadmin/images/logos/figma.svg') }}" height="18" alt="" /></span></span><span class="align-middle fw-medium">Figma</span></a></div>
-                                <div class="col-4"><a href="javascript:void(0);" class="dropdown-item border border-dashed rounded text-center py-2"><span class="avatar-sm d-block mx-auto mb-1"><span class="avatar-title text-bg-light rounded-circle"><img src="{{ asset('superadmin/images/logos/slack.svg') }}" height="18" alt="" /></span></span><span class="align-middle fw-medium">Slack</span></a></div>
-                                <div class="col-4"><a href="javascript:void(0);" class="dropdown-item border border-dashed rounded text-center py-2"><span class="avatar-sm d-block mx-auto mb-1"><span class="avatar-title text-bg-light rounded-circle"><img src="{{ asset('superadmin/images/logos/dropbox.svg') }}" height="18" alt="" /></span></span><span class="align-middle fw-medium">Dropbox</span></a></div>
-                                <div class="col-4 text-center"><a href="javascript:void(0);" class="btn btn-sm rounded-circle btn-icon btn-danger"><i class="ti ti-circle-dashed-plus fs-18"></i></a></div>
-                                <div class="col-4"><a href="javascript:void(0);" class="dropdown-item border border-dashed rounded text-center py-2"><span class="avatar-sm d-block mx-auto mb-1"><span class="avatar-title bg-primary-subtle text-primary rounded-circle"><i class="ti ti-calendar fs-18"></i></span></span><span class="align-middle fw-medium">Calendar</span></a></div>
-                                <div class="col-4"><a href="javascript:void(0);" class="dropdown-item border border-dashed rounded text-center py-2"><span class="avatar-sm d-block mx-auto mb-1"><span class="avatar-title bg-primary-subtle text-primary rounded-circle"><i class="ti ti-message-circle fs-18"></i></span></span><span class="align-middle fw-medium">Chat</span></a></div>
-                                <div class="col-4"><a href="javascript:void(0);" class="dropdown-item border border-dashed rounded text-center py-2"><span class="avatar-sm d-block mx-auto mb-1"><span class="avatar-title bg-primary-subtle text-primary rounded-circle"><i class="ti ti-folder fs-18"></i></span></span><span class="align-middle fw-medium">Files</span></a></div>
-                                <div class="col-4"><a href="javascript:void(0);" class="dropdown-item border border-dashed rounded text-center py-2"><span class="avatar-sm d-block mx-auto mb-1"><span class="avatar-title bg-primary-subtle text-primary rounded-circle"><i class="ti ti-users fs-18"></i></span></span><span class="align-middle fw-medium">Team</span></a></div>
-                            </div>
-                        </div>
-                    </div>
-                </div>
-
-                <div id="notification-dropdown-people" class="topbar-item">
-                    <div class="dropdown">
-                        <button class="topbar-link dropdown-toggle drop-arrow-none" data-bs-toggle="dropdown" type="button" data-bs-auto-close="outside">
-                            <i class="ti ti-bell topbar-link-icon animate-ring"></i>
-                            <span class="badge text-bg-danger badge-circle topbar-badge">5</span>
-                        </button>
-                        <div class="dropdown-menu p-0 dropdown-menu-end dropdown-menu-lg">
-                            <div class="px-3 py-2 border-bottom">
-                                <div class="row align-items-center">
-                                    <div class="col"><h6 class="m-0 fs-md fw-semibold">Notifications</h6></div>
-                                    <div class="col text-end"><a href="#!" class="badge badge-soft-success badge-label py-1">07 Notifications</a></div>
-                                </div>
-                            </div>
-                            <div style="max-height:300px" data-simplebar="">
-                                <div class="dropdown-item notification-item py-2 text-wrap" id="msg-1">
-                                    <span class="d-flex align-items-center gap-3">
-                                        <span class="flex-shrink-0 position-relative"><img src="{{ asset('superadmin/images/users/user-4.jpg') }}" class="avatar-md rounded-circle" alt="" /><span class="position-absolute rounded-pill bg-success notification-badge"><i class="ti ti-bell align-middle"></i></span></span>
-                                        <span class="flex-grow-1 text-muted"><span class="fw-medium text-body">Emily Johnson</span> commented on a task in <span class="fw-medium text-body">Design Sprint</span><br /><span class="fs-xs">12 minutes ago</span></span>
-                                        <button type="button" class="flex-shrink-0 text-muted btn btn-link p-0 position-absolute end-0 me-2 d-none noti-close-btn" data-dismissible="#msg-1"><i class="ti ti-square-rounded-x fs-xxl"></i></button>
-                                    </span>
-                                </div>
-                                <div class="dropdown-item notification-item py-2 text-wrap" id="msg-2">
-                                    <span class="d-flex align-items-center gap-3">
-                                        <span class="flex-shrink-0 position-relative"><span class="avatar-md rounded-circle bg-light d-flex align-items-center justify-content-center"><i class="ti ti-database fs-4"></i></span><span class="position-absolute rounded-pill bg-danger notification-badge"><i class="ti ti-alert-circle align-middle"></i></span></span>
-                                        <span class="flex-grow-1 text-muted"><span class="fw-medium text-body">Server #3</span> CPU usage exceeded 90%<br /><span class="fs-xs">Just now</span></span>
-                                        <button type="button" class="flex-shrink-0 text-muted btn btn-link p-0 position-absolute end-0 me-2 d-none noti-close-btn" data-dismissible="#msg-2"><i class="ti ti-square-rounded-x fs-xxl"></i></button>
-                                    </span>
-                                </div>
-                                <div class="dropdown-item notification-item py-2 text-wrap" id="msg-3">
-                                    <span class="d-flex align-items-center gap-3">
-                                        <span class="flex-shrink-0 position-relative"><span class="avatar-md rounded-circle bg-light d-flex align-items-center justify-content-center"><i class="ti ti-rocket fs-4"></i></span><span class="position-absolute rounded-pill bg-success notification-badge"><i class="ti ti-check align-middle"></i></span></span>
-                                        <span class="flex-grow-1 text-muted"><span class="fw-medium text-body">Production Server</span> deployment completed successfully<br /><span class="fs-xs">30 minutes ago</span></span>
-                                        <button type="button" class="flex-shrink-0 text-muted btn btn-link p-0 position-absolute end-0 me-2 d-none noti-close-btn" data-dismissible="#msg-3"><i class="ti ti-square-rounded-x fs-xxl"></i></button>
-                                    </span>
-                                </div>
-                            </div>
-                            <a href="javascript:void(0);" class="dropdown-item text-center text-reset text-decoration-underline link-offset-2 fw-bold notify-item border-top border-light py-2">Read All Messages</a>
-                        </div>
-                    </div>
-                </div>
-
-                <div id="fullscreen-toggler" class="topbar-item d-none d-md-flex">
-                    <button class="topbar-link" type="button" data-toggle="fullscreen">
-                        <i class="ti ti-maximize topbar-link-icon"></i>
-                        <i class="ti ti-minimize topbar-link-icon d-none"></i>
+                <!-- Notification Trigger -->
+                <div class="notification-wrapper">
+                    <button type="button" class="icon-btn notification" id="notificationBtn">
+                        <i data-lucide="bell"></i>
+                        <span class="notification-count">5</span>
                     </button>
                 </div>
 
-                <div id="monochrome-toggler" class="topbar-item d-none d-xl-flex">
-                    <button id="monochrome-mode" class="topbar-link" type="button" data-toggle="monochrome">
-                        <i class="ti ti-palette topbar-link-icon"></i>
+                <!-- Profile -->
+                <div class="profile-wrapper">
+                    <button type="button" class="profile" id="profileBtn">
+                        <div class="avatar">{{ $adminInitial }}</div>
+                        <div class="profile-info">
+                            <h5>{{ $adminName }}</h5>
+                            <small>{{ $adminRole }}</small>
+                        </div>
+                        <i data-lucide="chevron-down" class="profile-arrow"></i>
                     </button>
-                </div>
 
-                <div class="topbar-item d-none d-sm-flex">
-                    <button class="topbar-link btn-theme-setting"
-                            data-bs-toggle="offcanvas" data-bs-target="#theme-settings-offcanvas" type="button">
-                        <i class="ti ti-settings topbar-link-icon"></i>
-                    </button>
-                </div>
+                    <!-- Profile Dropdown -->
+                    <div class="profile-dropdown" id="profileDropdown">
+                        <div class="profile-card">
+                            <div class="profile-pattern"></div>
+                            <div class="profile-content">
+                                <div class="profile-avatar">
+                                    <span>{{ $adminInitial }}</span>
+                                </div>
+                                <h2>{{ $adminName }}</h2>
+                                <div class="profile-meta">
+                                    <span>ID : {{ $adminPartnerId }}</span>
+                                    <span class="admin-badge">{{ $adminRole }}</span>
+                                </div>
+                            </div>
+                        </div>
 
-                <div id="language-selector-rounded" class="topbar-item">
-                    <div class="dropdown">
-                        <button class="topbar-link fw-bold" data-bs-toggle="dropdown" type="button">
-                            <img src="{{ asset('superadmin/images/flags/us.svg') }}" alt="EN" class="rounded-circle me-2" height="18" id="selected-language-image" />
-                            <span id="selected-language-code">EN</span>
-                        </button>
-                        <div class="dropdown-menu dropdown-menu-end">
-                            <a href="javascript:void(0);" class="dropdown-item" data-translator-lang="en"><img src="{{ asset('superadmin/images/flags/us.svg') }}" class="me-1 rounded-circle" height="18" alt="" /><span class="align-middle">English</span></a>
-                            <a href="javascript:void(0);" class="dropdown-item" data-translator-lang="de"><img src="{{ asset('superadmin/images/flags/de.svg') }}" class="me-1 rounded-circle" height="18" alt="" /><span class="align-middle">Deutsch</span></a>
-                            <a href="javascript:void(0);" class="dropdown-item" data-translator-lang="it"><img src="{{ asset('superadmin/images/flags/it.svg') }}" class="me-1 rounded-circle" height="18" alt="" /><span class="align-middle">Italiano</span></a>
-                            <a href="javascript:void(0);" class="dropdown-item" data-translator-lang="es"><img src="{{ asset('superadmin/images/flags/es.svg') }}" class="me-1 rounded-circle" height="18" alt="" /><span class="align-middle">Español</span></a>
-                            <a href="javascript:void(0);" class="dropdown-item" data-translator-lang="hi"><img src="{{ asset('superadmin/images/flags/in.svg') }}" class="me-1 rounded-circle" height="18" alt="" /><span class="align-middle">हिन्दी</span></a>
-                            {{-- <a href="javascript:void(0);" class="dropdown-item" data-translator-lang="zh"><img src="{{ asset('superadmin/images/flags/cn.svg') }}" class="me-1 rounded-circle" height="18" alt="" /><span class="align-middle">中文</span></a> --}}
+                        <div class="profile-menu">
+                            @if(permission(27, 'View'))
+                            <a href="{{ route('superadmin.settings.index') }}">
+                                <i data-lucide="settings"></i>
+                                <span>Settings</span>
+                            </a>
+                            @endif
+
+                            <div class="profile-divider"></div>
+
+                            <a href="{{ route('superadmin.logout') }}" class="logout">
+                                <i data-lucide="log-out"></i>
+                                <span>Logout</span>
+                            </a>
                         </div>
                     </div>
                 </div>
-
-                
 
             </div>
         </div>
     </header>
 
+    <!--========================
+        Notification Overlay & Drawer
+    =========================-->
+    <div class="notification-overlay" id="notificationOverlay"></div>
 
-    @include('superadmin.partials.sidebar')
-
-
-    <main class="content-page fade-in" id="main-content">
-        <div class="container-fluid">
-
-            @yield('content')
-
+    <aside class="notification-sidebar" id="notificationSidebar">
+        <div class="notification-sidebar-header">
+            <div>
+                <h3>Notifications</h3>
+                <p>Recent updates</p>
+            </div>
+            <button type="button" class="notification-close" id="notificationClose">
+                <i data-lucide="x"></i>
+            </button>
         </div>
 
-        <footer class="footer mt-2" role="contentinfo">
-            <div class="container-fluid">
-                <div class="row">
-                    <div class="col-md-12 text-center">
-                        <script>document.write(new Date().getFullYear())</script>
-                        &copy; TIZZY Group
+        <div class="notification-sidebar-body">
+            <a href="{{ url('/superadmin/support/tickets') }}" class="side-notification unread">
+                <div class="side-notification-content">
+                    <div class="side-notification-top">
+                        <h4>Support Tickets</h4>
+                        <span class="notification-dot"></span>
                     </div>
-                    {{-- <div class="col-md-6">
-                        <div class="d-none d-md-flex justify-content-end gap-3">
-                            <a href="javascript:void(0);" class="link-reset">About</a>
-                            <a href="javascript:void(0);" class="link-reset">Support</a>
-                            <a href="{{ route('superadmin.logout') }}" class="link-reset text-danger">Logout</a>
-                        </div>
-                    </div> --}}
+                    <p>Check latest open support tickets.</p>
+                    <small>Just now</small>
                 </div>
-            </div>
-        </footer>
+            </a>
+            <a href="{{ route('superadmin.credit_requests.index') }}" class="side-notification unread">
+                <div class="side-notification-content">
+                    <div class="side-notification-top">
+                        <h4>Credit Requests</h4>
+                        <span class="notification-dot"></span>
+                    </div>
+                    <p>Review pending partner credit requests.</p>
+                    <small>Today</small>
+                </div>
+            </a>
+        </div>
+
+        <div class="notification-sidebar-footer">
+            <button type="button" class="mark-read" id="markAllNotificationsRead">
+                Mark all as read
+            </button>
+            <a href="{{ url('/superadmin/support/tickets') }}">
+                View All
+            </a>
+        </div>
+    </aside>
+
+    <!--========================
+        New Sidebar
+    =========================-->
+    @include('superadmin.partials.sidebar')
+
+    <!--========================
+        Main Content
+    =========================-->
+    <main class="content" id="main-content">
+        @yield('content')
+
+        <!-- New Footer -->
+        <div class="copy-right">
+            <p>&copy; {{ date('Y') }} Tizzy Group. All rights reserved</p>
+        </div>
     </main>
 
+</div>{{-- End dashboard --}}
 
+<!-- Add Credit -->
+<div class="credit-modal" id="creditModal">
+    <div class="credit-modal-box">
+        <button class="credit-close" type="button" data-modal-close>&times;</button>
+        <h2>Add Account Credit</h2>
+        <p class="credit-info">
+            Current allocation: ₹150,691.76 · Available: ₹50,000.00
+        </p>
+        <form>
+            <div class="form-group">
+                <label>Amount to add (₹) <span>*</span></label>
+                <input type="number" placeholder="Eg. 50,000">
+            </div>
+            <div class="form-group">
+                <label>Description <span>*</span></label>
+                <textarea rows="5" placeholder="Reasoning for increase Credit"></textarea>
+            </div>
+            <div class="text-center">
+                <button type="submit" class="submit-btn">Submit</button>
+            </div>
+        </form>
+    </div>
+</div>
 
-    {{-- Theme Customizer Removed To Fix Luxe Theme --}}
+<!-- Approve Credit Allocation -->
+<div class="credit-modal" id="approveCreditModal">
+    <div class="credit-modal-box approve-credit-box">
+        <button class="credit-close" type="button" data-modal-close>&times;</button>
+        <h2>Approve credit allocation</h2>
+        <p class="credit-request-info">Request #10 · Mittal Solanki</p>
+        <p class="credit-request-info">Current allocation: ₹150,691.76 · Available: ₹50,000.00</p>
+        <form>
+            <div class="form-group">
+                <label>Amount to add (₹) <span>*</span></label>
+                <input type="number" placeholder="Eg. 50,000">
+                <small class="form-help">
+                    You can approve a different amount than requested.
+                    This value is added to credit allocation.
+                </small>
+            </div>
+            <div class="form-group">
+                <label>Description <span>*</span></label>
+                <textarea rows="5" placeholder="Reasoning for increase Credit"></textarea>
+            </div>
+            <div class="text-center">
+                <button type="submit" class="submit-btn">Approve</button>
+            </div>
+        </form>
+    </div>
+</div>
 
-</div>{{-- End Wrapper --}}
+<!-- Reject Credit Request Modal -->
+<div class="credit-modal" id="rejectCreditModal">
+    <div class="credit-modal-box reject-credit-box">
+        <button class="credit-close" type="button" data-modal-close>&times;</button>
+        <h2>Reject this credit request?</h2>
+        <p class="credit-request-info">Request #10 · Mittal Solanki</p>
+        <p class="credit-request-info">Reject allocation: ₹150,691.76 · Available: ₹50,000.00</p>
+        <form class="form-group reject-reason">
+            <div class="form-group">
+                <label>rejection reason <span>*</span></label>
+                <textarea rows="5" placeholder="Reasoning for Reject this credit request"></textarea>
+            </div>
+            <div class="text-center">
+                <button type="submit" class="submit-btn">Reject</button>
+            </div>
+        </form>
+    </div>
+</div>
 
-
+<!-- Scripts -->
 <script src="https://cdn.jsdelivr.net/npm/jquery@3.7.1/dist/jquery.min.js"></script>
 <script>
-    // Keep AJAX POSTs in sync with the page CSRF meta (avoids 419 on DataTables / forms).
     $.ajaxSetup({
         headers: {
             'X-CSRF-TOKEN': $('meta[name="csrf-token"]').attr('content')
@@ -284,7 +269,6 @@
 </script>
 @if(session('userId'))
 <script>
-    // Support presence heartbeat: keeps "Active Now" while a visible panel tab is open.
     (function () {
         var url = @json(route('superadmin.support.agents.heartbeat'));
         var token = document.querySelector('meta[name="csrf-token"]');
@@ -307,18 +291,19 @@
     })();
 </script>
 @endif
+
 <script>window.SUPERADMIN_I18N_PATH = @json(asset('superadmin/assets/data/translations/'));</script>
 <script src="{{ asset('superadmin/js/vendors.min.js') }}"></script>
 <script src="{{ asset('superadmin/js/app.js') }}"></script>
+<script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/alertifyjs@1.13.1/build/alertify.min.js"></script>
-
 <script src="https://cdn.jsdelivr.net/npm/select2@4.1.0-rc.0/dist/js/select2.min.js"></script>
+
 <!-- Datatables js -->
 <script src="{{ asset('superadmin/plugins/datatables/dataTables.min.js') }}"></script>
 <script src="{{ asset('superadmin/plugins/datatables/dataTables.bootstrap5.min.js') }}"></script>
 <script src="{{ asset('superadmin/plugins/datatables/dataTables.responsive.min.js') }}"></script>
 <script src="{{ asset('superadmin/plugins/datatables/responsive.bootstrap5.min.js') }}"></script>
-
 <script src="{{ asset('superadmin/plugins/datatables/dataTables.buttons.min.js') }}"></script>
 <script src="{{ asset('superadmin/plugins/datatables/buttons.bootstrap5.min.js') }}"></script>
 <script src="{{ asset('superadmin/plugins/datatables/jszip.min.js') }}"></script>
@@ -327,9 +312,11 @@
 <script src="{{ asset('superadmin/plugins/datatables/buttons.html5.min.js') }}"></script>
 <script src="{{ asset('superadmin/plugins/datatables/buttons.print.min.js') }}"></script>
 
-<!-- Page js -->
+<!-- Page & New UI Scripts -->
 <script src="{{ asset('superadmin/js/pages/datatables-export-data.js') }}"></script>
-<script src="https://cdn.jsdelivr.net/npm/sweetalert2@11.10.6/dist/sweetalert2.all.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/sweetalert2@11.10.6/dist/sweetalert2.min.js"></script>
+<script src="{{ asset('superadmin/new/script.js') }}"></script>
+
 <script>
     (function () {
         if (typeof alertify !== 'undefined') {
@@ -341,6 +328,8 @@
         var errorMsg = @json(session('error'));
         var infoMsg = @json(session('info'));
         var warningMsg = @json(session('warning'));
+        var validationMsg = @json($errors->any() ? $errors->first() : null);
+
         if (successMsg) {
             if (typeof Swal !== 'undefined') {
                 Swal.fire({
@@ -357,17 +346,17 @@
                 alertify.success(successMsg, 12);
             }
         }
-        if (errorMsg) {
+        if (errorMsg || validationMsg) {
             if (typeof Swal !== 'undefined') {
                 Swal.fire({
                     icon: 'error',
-                    title: 'Error',
-                    text: errorMsg,
+                    title: errorMsg ? 'Error' : 'Check the form',
+                    text: errorMsg || validationMsg,
                     confirmButtonText: 'OK',
                     confirmButtonColor: '#1e58b4'
                 });
             } else {
-                alertify.error(errorMsg, 30);
+                alertify.error(errorMsg || validationMsg, 30);
             }
         }
         if (infoMsg) {
@@ -384,12 +373,13 @@
 </script>
 
 <script>
-    function select2(id, title) { 
+    function select2(id, title) {
         $('#'+id).select2({ placeholder: title, allowClear: true });
-     }
-    function select2NoSearch(id, title) { $('#'+id).select2({ minimumResultsForSearch: Infinity, placeholder: title, allowClear: true }); }
-    
-    // Global deleteRowType function using SweetAlert2
+    }
+    function select2NoSearch(id, title) {
+        $('#'+id).select2({ minimumResultsForSearch: Infinity, placeholder: title, allowClear: true });
+    }
+
     function deleteRowType(type, url, successMessage) {
         $(document).on('click', '.btn-soft-danger', function() {
             var id = $(this).attr('id');
@@ -412,89 +402,36 @@
                         },
                         success: function(response) {
                             if (response.success) {
-                                Swal.fire(
-                                    'Deleted!',
-                                    successMessage,
-                                    'success'
-                                );
-                                // Reload the appropriate DataTable
+                                Swal.fire('Deleted!', successMessage, 'success');
                                 if ($('#customerUsersTable').length) {
                                     $('#customerUsersTable').DataTable().ajax.reload();
                                 } else if ($('#partnerCustomersTable').length) {
                                     $('#partnerCustomersTable').DataTable().ajax.reload();
                                 } else if ($('#datatable').length) {
                                     $('#datatable').DataTable().ajax.reload();
-                                }
-                                else {
-                                    // Fallback if other tables exist
+                                } else {
                                     $('.dataTable').DataTable().ajax.reload();
                                 }
                             } else {
-                                Swal.fire(
-                                    'Error!',
-                                    response.error || 'Something went wrong!',
-                                    'error'
-                                );
+                                Swal.fire('Error!', response.error || 'Something went wrong!', 'error');
                             }
                         },
                         error: function(xhr) {
-                            Swal.fire(
-                                'Error!',
-                                'Error deleting ' + type + ': ' + xhr.statusText,
-                                'error'
-                            );
+                            Swal.fire('Error!', 'Error deleting ' + type + ': ' + xhr.statusText, 'error');
                         }
                     });
                 }
             });
         });
     }
-    function datepicker(id) {
-        flatpickr('#' + id, {
-            // mode: "range",
-            dateFormat: "d-m-Y"
-        });
-    }
 
-    function futuredatedisable(id) {
-        flatpickr('#' + id, {
-            dateFormat: "d-m-Y",
-            maxDate: "today"
-        });
-    }
+    function datepicker(id) { flatpickr('#' + id, { dateFormat: "d-m-Y" }); }
+    function futuredatedisable(id) { flatpickr('#' + id, { dateFormat: "d-m-Y", maxDate: "today" }); }
+    function MYdatepicker(id) { flatpickr('#' + id, { dateFormat: "M-Y" }); }
+    function timepicker(id) { flatpickr('#' + id, { enableTime: true, noCalendar: true, dateFormat: "H:i" }); }
+    function Ydatepicker(id) { $('#' + id).datepicker({ showOtherMonths: true, dateFormat: "yy", selectOtherMonths: true }); }
+    function timedatepicker(id) { flatpickr('#' + id, { enableTime: true, dateFormat: "d-m-Y H:i:s" }); }
 
-    function MYdatepicker(id) {
-        flatpickr('#' + id, {
-            // mode: "range",
-            dateFormat: "M-Y"
-        });
-    }
-
-    function timepicker(id) {
-        flatpickr('#' + id, {
-            enableTime: true,
-            noCalendar: true,
-            dateFormat: "H:i",
-            // defaultDate: "02:00"
-        });
-    }
-
-    function Ydatepicker(id) {
-        $('#' + id).datepicker({
-            showOtherMonths: true,
-            dateFormat: "yy",
-            selectOtherMonths: true
-        });
-    }
-
-    function timedatepicker(id) {
-        flatpickr('#' + id, {
-            enableTime: true,
-            dateFormat: "d-m-Y H:i:s",
-        });
-
-    }
-    
     function formSubmit(url, redirect, id = "form") {
         $("#" + id).on("submit", function(e) {
             e.preventDefault();
@@ -506,7 +443,7 @@
                 cache: false,
                 processData: false,
                 dataType: "json",
-                beforeSend: function(data) {
+                beforeSend: function() {
                     $("#spinner").show();
                     $("#submit").attr("disabled", true);
                 },
@@ -524,7 +461,7 @@
                             }
                         });
                     }
-                    if (data.success) { 
+                    if (data.success) {
                         $("#" + id + " .form-control").removeClass("border-danger");
                         $("#" + id + " .text-danger").html(" ");
                         alertify.success(data.success);
@@ -546,36 +483,68 @@
 </script>
 
 <script>
-    // Global Bootstrap modal stacking fix for pages where parent containers
-    // create stacking contexts (e.g. animated/faded wrappers).
-    // Moving modals under <body> prevents "modal behind backdrop" behaviour.
-    document.addEventListener('DOMContentLoaded', function () {
+    document.addEventListener("DOMContentLoaded", function () {
+        if (window.lucide) {
+            lucide.createIcons();
+        }
+
+        // Global Bootstrap modal stacking fix
         function moveModals(root) {
             if (!root) return;
             var modalEls = root.matches && root.matches('.modal') ? [root] : (root.querySelectorAll ? root.querySelectorAll('.modal') : []);
             modalEls.forEach(function (modalEl) {
-                try {
-                    document.body.appendChild(modalEl);
-                } catch (e) {
-                    // ignore
-                }
+                try { document.body.appendChild(modalEl); } catch (e) {}
             });
         }
-
-        // Move existing modals.
         moveModals(document);
-
-        // Also handle dynamically injected modals.
         var observer = new MutationObserver(function (mutations) {
             mutations.forEach(function (m) {
                 m.addedNodes.forEach(function (node) {
-                    if (node && node.nodeType === 1) {
-                        moveModals(node);
-                    }
+                    if (node && node.nodeType === 1) moveModals(node);
                 });
             });
         });
         observer.observe(document.body, { childList: true, subtree: true });
+
+        // Fallback handlers if superadmin/new/script.js is not loaded or misses elements
+        var notifBtn = document.getElementById('notificationBtn');
+        var notifSidebar = document.getElementById('notificationSidebar');
+        var notifOverlay = document.getElementById('notificationOverlay');
+        var notifClose = document.getElementById('notificationClose');
+        if (notifBtn && notifSidebar && notifOverlay) {
+            notifBtn.addEventListener('click', function () {
+                notifSidebar.classList.add('active');
+                notifOverlay.classList.add('active');
+            });
+            var closeNotif = function () {
+                notifSidebar.classList.remove('active');
+                notifOverlay.classList.remove('active');
+            };
+            if (notifClose) notifClose.addEventListener('click', closeNotif);
+            notifOverlay.addEventListener('click', closeNotif);
+        }
+
+        var profileBtn = document.getElementById('profileBtn');
+        var profileDropdown = document.getElementById('profileDropdown');
+        if (profileBtn && profileDropdown) {
+            profileBtn.addEventListener('click', function (e) {
+                e.stopPropagation();
+                profileDropdown.classList.toggle('active');
+            });
+            document.addEventListener('click', function (e) {
+                if (!profileDropdown.contains(e.target) && !profileBtn.contains(e.target)) {
+                    profileDropdown.classList.remove('active');
+                }
+            });
+        }
+
+        // Credit Modals close buttons
+        document.querySelectorAll('[data-modal-close]').forEach(function (btn) {
+            btn.addEventListener('click', function () {
+                var modal = this.closest('.credit-modal');
+                if (modal) modal.classList.remove('active');
+            });
+        });
     });
 </script>
 

@@ -24,6 +24,10 @@ class Provider extends Model
         'has_variant',
         'transfer_type',
         'transfer_detail',
+        'hsn_sac',
+        'sac_code',
+        'hsn',
+        'hsn_code',
     ];
 
     protected $casts = [

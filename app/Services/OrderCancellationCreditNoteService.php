@@ -2,15 +2,19 @@
 
 namespace App\Services;
 
+use App\Mail\CreditNoteIssuedMail;
 use App\Models\InvoiceMst;
 use App\Models\Notification;
+use App\Models\NotificationPreference;
 use App\Models\Order;
 use App\Models\OrderItem;
+use App\Models\Partner;
 use Carbon\Carbon;
 use App\Support\GstSplit;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Facades\Schema;
 
 class OrderCancellationCreditNoteService
@@ -49,6 +53,25 @@ class OrderCancellationCreditNoteService
         $order = Order::query()->whereKey($orderId)->first();
         if (!$order) {
             return ['ok' => false, 'message' => 'Order not found.'];
+        }
+
+        $orderStatus = strtolower(trim((string) ($order->status ?? '')));
+        // Never issue CN for pre-activation cancels (processing/pending).
+        if (in_array($orderStatus, ['processing', 'pending'], true)) {
+            return [
+                'ok' => false,
+                'message' => 'Credit note is not issued for processing/pending orders.',
+            ];
+        }
+        // After status is already cancelled: skip CN when order was never activated
+        // (processing/pending cancel — draft/pending invoices do not count).
+        if (in_array($orderStatus, ['cancelled', 'canceled', 'rejected', 'failed', 'void'], true)) {
+            if (!$this->orderHadActivationTaxInvoice($orderId)) {
+                return [
+                    'ok' => false,
+                    'message' => 'Credit note is not issued for orders cancelled before activation.',
+                ];
+            }
         }
 
         if ($this->existingCreditNoteId($orderId) > 0) {
@@ -950,7 +973,11 @@ class OrderCancellationCreditNoteService
     }
 
     /**
-     * In-app + FCM (+ optional WhatsApp text) when CN is issued / wallet credited.
+     * When CN is issued:
+     * - email always (mandatory)
+     * - SMS if notification_preferences.subscription_sms
+     * - WhatsApp if notification_preferences.subscription_whatsapp
+     * - in-app + FCM always attempted
      *
      * @param  array<string, mixed>  $result
      */
@@ -973,6 +1000,106 @@ class OrderCancellationCreditNoteService
         $walletCredited = !empty($result['wallet_credited']);
         $title = trim($title) !== '' ? trim($title) : 'Order cancelled — credit note generated';
 
+        $partner = Partner::query()->whereKey($partnerId)->first();
+        $partnerName = trim((string) ($partner->name ?? $partner->company_name ?? 'Customer'));
+        $email = trim((string) ($partner->email ?? ''));
+        $mobile = trim((string) ($partner->mobile ?? ''));
+
+        $prefs = null;
+        try {
+            $prefs = NotificationPreference::forPartner($partnerId);
+        } catch (\Throwable $e) {
+            Log::warning('credit_note_prefs_lookup_failed', [
+                'partner_id' => $partnerId,
+                'error' => $e->getMessage(),
+            ]);
+        }
+
+        $smsEnabled = $prefs ? $prefs->isEnabled('subscription', 'sms') : false;
+        $waEnabled = $prefs ? $prefs->isEnabled('subscription', 'whatsapp') : false;
+
+        // Email is mandatory on credit-note issue.
+        if ($email !== '' && filter_var($email, FILTER_VALIDATE_EMAIL)) {
+            try {
+                Mail::to($email)->send(new CreditNoteIssuedMail(
+                    $partnerName,
+                    $cnNo,
+                    $amount,
+                    $orderNo,
+                    $link,
+                    $walletCredited
+                ));
+                Log::info('credit_note_email_sent', [
+                    'order_id' => $orderId,
+                    'partner_id' => $partnerId,
+                    'email' => $email,
+                    'credit_note_no' => $cnNo,
+                ]);
+            } catch (\Throwable $e) {
+                Log::warning('credit_note_email_failed', [
+                    'order_id' => $orderId,
+                    'partner_id' => $partnerId,
+                    'error' => $e->getMessage(),
+                ]);
+            }
+        } else {
+            Log::warning('credit_note_email_skipped_invalid_email', [
+                'order_id' => $orderId,
+                'partner_id' => $partnerId,
+                'email' => $email,
+            ]);
+        }
+
+        if ($smsEnabled && $mobile !== '') {
+            try {
+                $smsOk = app(SmsService::class)->sendCreditNote($mobile, $cnNo, $amount, $orderNo);
+                Log::info('credit_note_sms_result', [
+                    'order_id' => $orderId,
+                    'partner_id' => $partnerId,
+                    'success' => $smsOk,
+                    'subscription_sms' => true,
+                ]);
+            } catch (\Throwable $e) {
+                Log::warning('credit_note_sms_failed', [
+                    'order_id' => $orderId,
+                    'partner_id' => $partnerId,
+                    'error' => $e->getMessage(),
+                ]);
+            }
+        } else {
+            Log::info('credit_note_sms_skipped', [
+                'order_id' => $orderId,
+                'partner_id' => $partnerId,
+                'subscription_sms' => $smsEnabled,
+                'has_mobile' => $mobile !== '',
+            ]);
+        }
+
+        if ($waEnabled && $mobile !== '') {
+            try {
+                $waOk = app(WhatsAppService::class)->sendCreditNote($mobile, $cnNo, $amount, $orderNo);
+                Log::info('credit_note_whatsapp_result', [
+                    'order_id' => $orderId,
+                    'partner_id' => $partnerId,
+                    'success' => $waOk,
+                    'subscription_whatsapp' => true,
+                ]);
+            } catch (\Throwable $e) {
+                Log::warning('credit_note_whatsapp_failed', [
+                    'order_id' => $orderId,
+                    'partner_id' => $partnerId,
+                    'error' => $e->getMessage(),
+                ]);
+            }
+        } else {
+            Log::info('credit_note_whatsapp_skipped', [
+                'order_id' => $orderId,
+                'partner_id' => $partnerId,
+                'subscription_whatsapp' => $waEnabled,
+                'has_mobile' => $mobile !== '',
+            ]);
+        }
+
         $messageParts = [
             'Order #' . $orderNo . '.',
             $reason !== '' ? rtrim($reason, '.') . '.' : '',
@@ -993,6 +1120,7 @@ class OrderCancellationCreditNoteService
                 'message' => $message,
                 'is_read' => 0,
                 'order_id' => $orderId > 0 ? $orderId : null,
+                'module_key' => 'credit_note',
                 'status' => 'active',
                 'created_at' => now(),
             ]);
@@ -1295,7 +1423,7 @@ class OrderCancellationCreditNoteService
 
         $out = $this->loadCreditNotesForOrderIds($orderIds);
 
-        // Backfill missing credit notes for already-cancelled orders.
+        // Backfill missing credit notes only for activated cancels — never for processing/pending.
         $missing = array_values(array_diff($orderIds, array_keys($out)));
         if ($missing !== []) {
             $cancelledOrders = Order::query()
@@ -1306,6 +1434,9 @@ class OrderCancellationCreditNoteService
                 ->all();
 
             foreach ($cancelledOrders as $oid) {
+                if (!$this->orderHadActivationTaxInvoice($oid)) {
+                    continue;
+                }
                 $issued = $this->issueForCancelledOrder($oid, 'Backfill credit note for cancelled order');
                 if (!empty($issued['ok']) && !empty($issued['credit_note_id'])) {
                     $out[$oid] = [
@@ -1321,7 +1452,56 @@ class OrderCancellationCreditNoteService
             }
         }
 
+        // Never return CN payload for pre-activation cancels (even if a bad CN row exists).
+        foreach (array_keys($out) as $oid) {
+            $oid = (int) $oid;
+            $st = strtolower(trim((string) (Order::query()->whereKey($oid)->value('status') ?? '')));
+            if (
+                in_array($st, ['cancelled', 'canceled', 'rejected', 'failed', 'void'], true)
+                && !$this->orderHadActivationTaxInvoice($oid)
+            ) {
+                unset($out[$oid]);
+            }
+        }
+
         return $out;
+    }
+
+    /**
+     * True when the order has a non-CN tax invoice in an activated/paid state.
+     * Pending/draft invoices from processing do not count.
+     */
+    public function orderHadActivationTaxInvoice(int $orderId): bool
+    {
+        if ($orderId <= 0) {
+            return false;
+        }
+
+        try {
+            $billingConn = (new InvoiceMst())->getConnectionName() ?: 'pgsql_billing';
+            if (!Schema::connection($billingConn)->hasTable('invoice_mst')) {
+                return false;
+            }
+
+            $query = InvoiceMst::query()
+                ->where('order_id', $orderId)
+                ->whereRaw("UPPER(TRIM(COALESCE(bill_no_full, invoice_no, bill_no, ''))) NOT LIKE 'CN/%'");
+
+            if (Schema::connection($billingConn)->hasColumn('invoice_mst', 'action_type')) {
+                $query->where(function ($q) {
+                    $q->whereNull('action_type')
+                        ->orWhereRaw("LOWER(TRIM(COALESCE(action_type, ''))) NOT IN ('credit_note')");
+                });
+            }
+
+            $query->whereRaw(
+                "LOWER(TRIM(COALESCE(status, ''))) IN ('paid', 'completed', 'success', 'active', 'issued', 'credited')"
+            );
+
+            return $query->exists();
+        } catch (\Throwable) {
+            return false;
+        }
     }
 
     /**

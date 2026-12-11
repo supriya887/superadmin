@@ -24,6 +24,175 @@ class DashboardController extends Controller
         $this->renewalService = $renewalService;
     }
 
+    private function providerIconUrl(?object $provider): string
+    {
+        $slug = strtolower(trim((string) ($provider->slug ?? '')));
+        $file = match (true) {
+            $slug === 'microsoft-365', str_contains($slug, 'microsoft') => 'microsoft.png',
+            $slug === 'google-workspace', str_contains($slug, 'google') => 'google.png',
+            $slug === 'tizzy', str_contains($slug, 'tizzy') => 'tizzy.png',
+            default => 'tizzy.png',
+        };
+
+        return asset('superadmin/images/' . $file);
+    }
+
+    /**
+     * Order-type scoped metrics + chart + recent rows for B2B / B2C dashboard switch.
+     */
+    private function buildOrderTypeDashboardSlice(array $paidStatusValues, string $orderType): array
+    {
+        $typeSql = $orderType === 'b2b'
+            ? "LOWER(COALESCE(order_type, 'b2c')) = 'b2b'"
+            : "LOWER(COALESCE(order_type, 'b2c')) != 'b2b'";
+
+        $orders = fn () => Order::query()->whereRaw($typeSql);
+        $paidOrders = fn () => Order::query()
+            ->whereRaw($typeSql)
+            ->whereIn(DB::raw('LOWER(status)'), $paidStatusValues);
+
+        $totalOrders = (clone $orders())->count();
+        $revenue = (float) (clone $paidOrders())->sum('total_amount');
+        $monthlyRevenue = (float) (clone $paidOrders())
+            ->whereBetween('created_at', [now()->startOfMonth(), now()->endOfMonth()])
+            ->sum('total_amount');
+        $monthlyOrderCount = (clone $orders())
+            ->whereBetween('created_at', [now()->startOfMonth(), now()->endOfMonth()])
+            ->count();
+        $activeSubscriptions = (clone $orders())
+            ->whereIn(DB::raw('LOWER(status)'), ['active', 'completed', 'paid', 'success'])
+            ->count();
+        $unpaidAmount = (float) (clone $orders())
+            ->whereNotIn(DB::raw('LOWER(status)'), $paidStatusValues)
+            ->sum('total_amount');
+
+        // Chart: weekly / monthly / yearly
+        $weeklyLabels = [];
+        $weeklyRevenue = [];
+        $weeklyOrders = [];
+        for ($i = 6; $i >= 0; $i--) {
+            $day = now()->copy()->subDays($i)->startOfDay();
+            $dayEnd = $day->copy()->endOfDay();
+            $weeklyLabels[] = $day->format('D');
+            $weeklyRevenue[] = round((float) (clone $paidOrders())
+                ->whereBetween('created_at', [$day, $dayEnd])
+                ->sum('total_amount'), 2);
+            $weeklyOrders[] = (int) (clone $orders())
+                ->whereBetween('created_at', [$day, $dayEnd])
+                ->count();
+        }
+
+        $salesGraphLabels = [];
+        $salesGraphRevenue = [];
+        $salesGraphOrders = [];
+        for ($i = 5; $i >= 0; $i--) {
+            $start = now()->copy()->startOfMonth()->subMonths($i);
+            $end = $start->copy()->endOfMonth();
+            $salesGraphLabels[] = $start->format('M');
+            $salesGraphRevenue[] = round((float) (clone $paidOrders())
+                ->whereBetween('created_at', [$start, $end])
+                ->sum('total_amount'), 2);
+            $salesGraphOrders[] = (int) (clone $orders())
+                ->whereBetween('created_at', [$start, $end])
+                ->count();
+        }
+
+        $yearlyLabels = [];
+        $yearlyRevenue = [];
+        $yearlyOrders = [];
+        for ($i = 5; $i >= 0; $i--) {
+            $yearStart = now()->copy()->subYears($i)->startOfYear();
+            $yearEnd = $yearStart->copy()->endOfYear();
+            $yearlyLabels[] = $yearStart->format('Y');
+            $yearlyRevenue[] = round((float) (clone $paidOrders())
+                ->whereBetween('created_at', [$yearStart, $yearEnd])
+                ->sum('total_amount'), 2);
+            $yearlyOrders[] = (int) (clone $orders())
+                ->whereBetween('created_at', [$yearStart, $yearEnd])
+                ->count();
+        }
+
+        $recentOrders = (clone $orders())
+            ->with([
+                'plan' => function ($query) {
+                    $query->select('id', 'provider_id', 'name');
+                },
+                'plan.provider' => function ($query) {
+                    $query->select('id', 'name', 'slug');
+                },
+                'customer:id,company_name,email,mobile',
+            ])
+                ->orderByDesc('created_at')
+            ->take(10)
+            ->get()
+            ->map(function ($order) use ($orderType) {
+                $provider = $order->plan?->provider;
+                $providerName = $provider?->name ?: 'Tizzy';
+                if ($orderType === 'b2b') {
+                    $customerName = $order->customer->company_name ?? ($order->domain_name ?? 'Guest');
+                } else {
+                    $customerName = $order->domain_name ?? ($order->customer->company_name ?? 'Guest');
+                }
+                $status = strtolower(trim((string) ($order->status ?? 'pending')));
+                $badgeClass = match (true) {
+                    in_array($status, ['completed', 'paid', 'success', 'active', 'approved'], true) => 'approved',
+                    in_array($status, ['failed', 'cancelled', 'canceled', 'rejected', 'void'], true) => 'inactive',
+                    default => 'pending',
+                };
+
+                return [
+                    'id' => $order->id,
+                    'order_no' => $order->order_no ?? ('ORD' . $order->id),
+                    'created_at' => optional($order->created_at)->format('d M, Y') ?? '-',
+                    'customer_name' => $customerName,
+                    'domain_name' => $order->domain_name ?? '-',
+                    'plan_name' => optional($order->plan)->name ?? 'Subscription Plan',
+                    'provider_name' => $providerName,
+                    'provider_icon' => $this->providerIconUrl($provider),
+                    'total_amount' => round((float) ($order->total_amount ?? 0), 2),
+                    'order_type' => (string) ($order->order_type ?? $orderType),
+                    'status' => $status,
+                    'badge_class' => $badgeClass,
+                    'view_url' => route('superadmin.orders.details', $order->id),
+                ];
+            })
+            ->values()
+            ->all();
+
+        return [
+            'unpaidAmount' => round($unpaidAmount, 2),
+            'activeSubscriptions' => $activeSubscriptions,
+            'totalOrders' => $totalOrders,
+            'revenue' => round($revenue, 2),
+            'monthlyRevenue' => round($monthlyRevenue, 2),
+            'monthlyOrderCount' => $monthlyOrderCount,
+            'salesGraph' => [
+                'weekly' => [
+                    'labels' => $weeklyLabels,
+                    'salesSeries' => $weeklyRevenue,
+                    'orderCountSeries' => $weeklyOrders,
+                    'periodRevenue' => round(array_sum($weeklyRevenue), 2),
+                    'periodOrders' => (int) array_sum($weeklyOrders),
+                ],
+                'monthly' => [
+                    'labels' => $salesGraphLabels,
+                    'salesSeries' => $salesGraphRevenue,
+                    'orderCountSeries' => $salesGraphOrders,
+                    'periodRevenue' => round($monthlyRevenue, 2),
+                    'periodOrders' => (int) $monthlyOrderCount,
+                ],
+                'yearly' => [
+                    'labels' => $yearlyLabels,
+                    'salesSeries' => $yearlyRevenue,
+                    'orderCountSeries' => $yearlyOrders,
+                    'periodRevenue' => round(!empty($yearlyRevenue) ? (float) end($yearlyRevenue) : 0, 2),
+                    'periodOrders' => !empty($yearlyOrders) ? (int) end($yearlyOrders) : 0,
+                ],
+            ],
+            'recentOrders' => $recentOrders,
+        ];
+    }
+
     /**
      * Get renewals data for dashboard table (same as renewals page)
      */
@@ -101,7 +270,8 @@ class DashboardController extends Controller
         // Uncomment to clear cache temporarily - REMOVE AFTER TESTING
         // Cache::forget('superadmin_dashboard');
 
-        $data = Cache::remember('superadmin_dashboard', 300, function () {
+        // Bust cache after B2B/B2C dashboard switch payloads
+        $data = Cache::remember('superadmin_dashboard_v4', 300, function () {
             $paidStatusValues = ['completed', 'success', 'paid', 'active'];
 
             /*
@@ -112,7 +282,13 @@ class DashboardController extends Controller
             $totalProviders = Provider::count();
             $activeProviders = Provider::whereRaw('LOWER(status) = ?', ['active'])->count();
             $totalPartners = Partner::count();
-            $activePartners = Partner::whereRaw('LOWER(status) = ?', ['active'])->count();
+            // Partners are commonly stored as approved/1 (not only "active")
+            $activePartners = Partner::query()
+                ->where(function ($q) {
+                    $q->whereRaw("LOWER(TRIM(COALESCE(status, ''))) IN ('active', 'approved')")
+                        ->orWhereIn('status', [1, '1']);
+                })
+                ->count();
             $b2bCustomers = Customer::count();
             // Auth DB has no `users` table in this setup — keep B2C at 0 (original behavior).
             $totalCustomersB2C = 0;
@@ -142,7 +318,7 @@ class DashboardController extends Controller
 
             /*
             |--------------------------------------------------------------------------
-            | Monthly Charts Data
+            | Chart Data: Weekly / Monthly / Yearly
             |--------------------------------------------------------------------------
             */
             $monthlyData = [];
@@ -157,6 +333,7 @@ class DashboardController extends Controller
                 $planProviderMap[$plan->id] = $plan->provider_id;
             }
 
+            // ---- Monthly (last 6 months) ----
             for ($i = 5; $i >= 0; $i--) {
                 $start = now()->copy()->startOfMonth()->subMonths($i);
                 $end = $start->copy()->endOfMonth();
@@ -205,10 +382,60 @@ class DashboardController extends Controller
                 $salesGraphOrders[] = $ordersCount;
             }
 
+            // ---- Weekly (last 7 days) ----
+            $weeklyLabels = [];
+            $weeklyRevenue = [];
+            $weeklyOrders = [];
+            for ($i = 6; $i >= 0; $i--) {
+                $day = now()->copy()->subDays($i)->startOfDay();
+                $dayEnd = $day->copy()->endOfDay();
+                $weeklyLabels[] = $day->format('D');
+                $weeklyRevenue[] = round((float) Order::whereIn(DB::raw('LOWER(status)'), $paidStatusValues)
+                    ->whereBetween('created_at', [$day, $dayEnd])
+                    ->sum('total_amount'), 2);
+                $weeklyOrders[] = (int) Order::whereBetween('created_at', [$day, $dayEnd])->count();
+            }
+            $weeklyRevenueTotal = array_sum($weeklyRevenue);
+            $weeklyOrderCount = array_sum($weeklyOrders);
+
+            // ---- Yearly (last 6 years) ----
+            $yearlyLabels = [];
+            $yearlyRevenue = [];
+            $yearlyOrders = [];
+            for ($i = 5; $i >= 0; $i--) {
+                $yearStart = now()->copy()->subYears($i)->startOfYear();
+                $yearEnd = $yearStart->copy()->endOfYear();
+                $yearlyLabels[] = $yearStart->format('Y');
+                $yearlyRevenue[] = round((float) Order::whereIn(DB::raw('LOWER(status)'), $paidStatusValues)
+                    ->whereBetween('created_at', [$yearStart, $yearEnd])
+                    ->sum('total_amount'), 2);
+                $yearlyOrders[] = (int) Order::whereBetween('created_at', [$yearStart, $yearEnd])->count();
+            }
+            $yearlyRevenueTotal = !empty($yearlyRevenue) ? (float) end($yearlyRevenue) : 0.0;
+            $yearlyOrderCount = !empty($yearlyOrders) ? (int) end($yearlyOrders) : 0;
+
             $salesGraph = [
-                'labels' => $salesGraphLabels,
-                'salesSeries' => $salesGraphRevenue,
-                'orderCountSeries' => $salesGraphOrders,
+                'weekly' => [
+                    'labels' => $weeklyLabels,
+                    'salesSeries' => $weeklyRevenue,
+                    'orderCountSeries' => $weeklyOrders,
+                    'periodRevenue' => round($weeklyRevenueTotal, 2),
+                    'periodOrders' => (int) $weeklyOrderCount,
+                ],
+                'monthly' => [
+                    'labels' => $salesGraphLabels,
+                    'salesSeries' => $salesGraphRevenue,
+                    'orderCountSeries' => $salesGraphOrders,
+                    'periodRevenue' => round($monthlyRevenue, 2),
+                    'periodOrders' => (int) $monthlyOrderCount,
+                ],
+                'yearly' => [
+                    'labels' => $yearlyLabels,
+                    'salesSeries' => $yearlyRevenue,
+                    'orderCountSeries' => $yearlyOrders,
+                    'periodRevenue' => round($yearlyRevenueTotal, 2),
+                    'periodOrders' => (int) $yearlyOrderCount,
+                ],
             ];
 
             /*
@@ -236,7 +463,7 @@ class DashboardController extends Controller
                         $query->select('id', 'provider_id', 'name');
                     },
                     'plan.provider' => function ($query) {
-                        $query->select('id', 'name');
+                        $query->select('id', 'name', 'slug');
                     },
                     'customer:id,company_name,email,mobile',
                 ])
@@ -244,7 +471,8 @@ class DashboardController extends Controller
                 ->take(10)
                 ->get()
                 ->map(function ($order) {
-                    $providerName = $order->plan && $order->plan->provider ? $order->plan->provider->name : 'Tizzy';
+                    $provider = $order->plan?->provider;
+                    $providerName = $provider?->name ?: 'Tizzy';
 
                     if ($order->order_type === 'b2b') {
                         $customerName = $order->customer->company_name ?? ($order->domain_name ?? 'Guest');
@@ -257,6 +485,7 @@ class DashboardController extends Controller
                     }
 
                     $order->provider_name = $providerName;
+                    $order->provider_icon = $this->providerIconUrl($provider);
                     $order->customer_name = $customerName;
                     $order->customer_email = $customerEmail;
                     $order->customer_mobile = $customerMobile;
@@ -398,6 +627,30 @@ class DashboardController extends Controller
                 'savings' => array_map(fn ($val) => $val * 0.15, $monthlyTrend),
             ];
 
+            $typeDashboard = [
+                'b2b' => array_merge(
+                    $this->buildOrderTypeDashboardSlice($paidStatusValues, 'b2b'),
+                    [
+                        'partnersOrCustomersLabel' => 'Total Partners',
+                        'partnersOrCustomers' => $totalPartners,
+                        'activePartnersOrCustomersLabel' => 'Active Partners',
+                        'activePartnersOrCustomers' => $activePartners,
+                    ]
+                ),
+                'b2c' => array_merge(
+                    $this->buildOrderTypeDashboardSlice($paidStatusValues, 'b2c'),
+                    [
+                        'partnersOrCustomersLabel' => 'Total Customers',
+                        'partnersOrCustomers' => $totalCustomersB2C,
+                        'activePartnersOrCustomersLabel' => 'B2C Customers',
+                        'activePartnersOrCustomers' => $totalCustomersB2C,
+                    ]
+                ),
+            ];
+
+            // Default page values follow B2B (switch default)
+            $b2bSlice = $typeDashboard['b2b'];
+
             return [
                 'title' => 'Dashboard',
                 'pageTitle' => 'Dashboard',
@@ -410,27 +663,32 @@ class DashboardController extends Controller
                 'totalCustomersB2C' => $totalCustomersB2C,
                 'newRequests' => $newRequests,
                 'newOrders' => $newOrders,
-                'totalOrders' => $totalOrders,
+                'totalOrders' => $b2bSlice['totalOrders'],
                 'peakOrderDay' => $peakOrderDay,
-                'revenue' => $revenue,
-                'monthlyRevenue' => $monthlyRevenue,
-                'monthlyOrderCount' => $monthlyOrderCount,
+                'revenue' => $b2bSlice['revenue'],
+                'monthlyRevenue' => $b2bSlice['monthlyRevenue'],
+                'monthlyOrderCount' => $b2bSlice['monthlyOrderCount'],
                 'monthlyData' => $monthlyData,
-                'recentOrders' => $recentOrders,
+                'recentOrders' => $recentOrders->filter(function ($order) {
+                    return strtolower((string) ($order->order_type ?? '')) === 'b2b';
+                })->values(),
                 'partnersPendingApproval' => $partnersPendingApproval,
-                'invoiceStats' => $invoiceStats,
-                'salesGraph' => $salesGraph,
+                'invoiceStats' => array_merge($invoiceStats, [
+                    'unpaidAmount' => $b2bSlice['unpaidAmount'],
+                ]),
+                'salesGraph' => $b2bSlice['salesGraph'],
                 'providerChart' => $providerChart,
                 'chartData' => $chartData,
                 'txRecent' => $txRecent,
                 'txUpcoming' => $txUpcoming,
                 'dashboardRenewalsData' => $dashboardRenewalsData,
-                'activeSubscriptions' => $activeSubscriptions,
+                'activeSubscriptions' => $b2bSlice['activeSubscriptions'],
                 'renewalsThisMonth' => $renewalsThisMonth,
                 'totalPendingRenewals' => $totalPendingRenewals,
                 'renewalsCompleted' => $renewalsCompleted,
                 'renewalRevenue' => $renewalRevenue,
                 'conversionRate' => $conversionRate,
+                'typeDashboard' => $typeDashboard,
             ];
         });
 
@@ -440,6 +698,9 @@ class DashboardController extends Controller
     public function clearDashboardCache()
     {
         Cache::forget('superadmin_dashboard');
+        Cache::forget('superadmin_dashboard_v2');
+        Cache::forget('superadmin_dashboard_v3');
+        Cache::forget('superadmin_dashboard_v4');
         return back()->with('success', 'Dashboard cache cleared successfully.');
     }
 }

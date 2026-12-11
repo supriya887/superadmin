@@ -1,5 +1,5 @@
 @php
-    $iconBase = 'https://superadmin.tizzygroup.com/superadmin/icons/';
+    $iconBase = 'https://stagingsuperadmin.tizzygroup.com/superadmin/icons/';
     $customerName = trim((string) ($order->customer_name ?? 'Customer'));
     if ($customerName === '') {
         $customerName = 'Customer';

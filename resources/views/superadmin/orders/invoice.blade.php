@@ -559,7 +559,7 @@
 
         // Full-page fill: keep footer near bottom on short invoice pages.
         $planCount = is_countable($items ?? null) ? count($items) : 0;
-        $extraRows = ($discountAmount > 0 ? 1 : 0) + 1; // Remaining Value row always present
+        $extraRows = ($discountAmount > 0 ? 1 : 0) + ((float) $remainingValue > 0 ? 1 : 0);
         if ($gstTotal > 0) {
             $extraRows += ($taxType === 'igst' ? 1 : 2);
         }
@@ -744,21 +744,17 @@
                     </tr>
                 @endforeach
 
-                <tr class="tax-row">
-                    <td class="c-sl"></td>
-                    <td class="tax-label">Remaining Value</td>
-                    <td class="c-subid"></td>
-                    <td class="c-hsn"></td>
-                    <td class="c-qty"></td>
-                    <td class="c-rate"></td>
-                    <td class="c-amt">
-                        @if ((float) $remainingValue > 0)
-                            - {{ number_format((float) $remainingValue, 2) }}
-                        @else
-                            {{ number_format(0, 2) }}
-                        @endif
-                    </td>
-                </tr>
+                @if ((float) $remainingValue > 0)
+                    <tr class="tax-row">
+                        <td class="c-sl"></td>
+                        <td class="tax-label">Remaining Value</td>
+                        <td class="c-subid"></td>
+                        <td class="c-hsn"></td>
+                        <td class="c-qty"></td>
+                        <td class="c-rate"></td>
+                        <td class="c-amt">- {{ number_format((float) $remainingValue, 2) }}</td>
+                    </tr>
+                @endif
 
                 @if ($discountAmount > 0)
                     <tr class="tax-row">

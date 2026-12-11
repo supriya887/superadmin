@@ -119,7 +119,7 @@ class PurchaseRequestService
 
         // 3. Generate checkout link for partner email
         // $partnerBaseUrl = 'http://localhost:3000';
-        $partnerBaseUrl = 'https://partner.tizzygroup.com/';
+        $partnerBaseUrl = 'https://stagingpartner.tizzycloud.com/';
         $cartId = $cart ? (int) $cart->id : 0;
         $reqType = strtolower(trim((string) ($purchaseRequest->request_type ?? 'upgrade')));
 
@@ -231,6 +231,12 @@ class PurchaseRequestService
             . ' has been approved. Please proceed to checkout.';
 
         try {
+            $notificationModuleKey = match($notificationType) {
+                'renew' => 'renewals',
+                'license_add' => 'subscriptions',
+                default => 'dashboard',
+            };
+
             Notification::query()->create([
                 'partner_id' => $partnerId,
                 'title' => $title,
@@ -240,6 +246,7 @@ class PurchaseRequestService
                 'order_sub_id' => $orderSubId > 0 ? $orderSubId : null,
                 'main_cart_id' => $mainCartId > 0 ? $mainCartId : null,
                 'type' => $notificationType !== '' ? $notificationType : null,
+                'module_key' => $notificationModuleKey,
                 'status' => 'active',
                 'created_at' => now(),
             ]);
@@ -250,6 +257,74 @@ class PurchaseRequestService
                 'error' => $e->getMessage(),
             ]);
         }
+    }
+
+    /**
+     * After partner places order from an approved request cart — expire it so it cannot be placed again.
+     */
+    public function expireCartAfterOrderPlaced(int $cartId, ?int $placedOrderId = null): void
+    {
+        if ($cartId <= 0) {
+            return;
+        }
+
+        $cart = Cart::query()->whereKey($cartId)->first();
+        if (!$cart) {
+            return;
+        }
+
+        $hadApprovedRequest = PurchaseRequest::query()
+            ->where('cart_id', $cartId)
+            ->where('status', PurchaseRequest::STATUS_APPROVED)
+            ->exists();
+
+        $update = [
+            // Purchase-request carts → expired; normal carts → converted
+            'status' => $hadApprovedRequest ? Cart::STATUS_EXPIRED : Cart::STATUS_CONVERTED,
+        ];
+
+        if (
+            $placedOrderId
+            && $placedOrderId > 0
+            && Schema::connection('pgsql_billing')->hasColumn('carts', 'order_id')
+        ) {
+            $update['order_id'] = $placedOrderId;
+        }
+
+        Cart::query()->whereKey($cartId)->update($update);
+
+        try {
+            app(PartnerCartService::class)->clearCartPendingAadhaar($cartId);
+        } catch (\Throwable $e) {
+            Log::warning('purchase_request_cart_expire_cleanup_failed', [
+                'cart_id' => $cartId,
+                'error' => $e->getMessage(),
+            ]);
+        }
+
+        Log::info('purchase_request_cart_expired_after_place', [
+            'cart_id' => $cartId,
+            'placed_order_id' => $placedOrderId,
+            'had_approved_request' => $hadApprovedRequest,
+            'status' => $update['status'],
+        ]);
+    }
+
+    /**
+     * Block re-place when cart is already converted/expired/inactive.
+     */
+    public function cartAlreadyPlacedMessage(?Cart $cart): ?string
+    {
+        if (!$cart) {
+            return null;
+        }
+
+        $status = strtolower(trim((string) ($cart->status ?? '')));
+        if (!in_array($status, Cart::USED_STATUSES, true)) {
+            return null;
+        }
+
+        return 'This cart has already been used to place an order and is now expired. Please create a new purchase request.';
     }
 
     private function resolveCartOrderSubId(?Cart $cart): int

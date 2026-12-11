@@ -7,6 +7,8 @@
     $partnerStatusVal = (string) (old('status2', (isset($partner) && ($partner->status ?? '') === 'inactive') ? '0' : '1'));
     $aadhaarMandatoryVal = (string) old('aadhaar_mandatory', $partner->aadhaar_mandatory ?? 'no');
     $discountTypeVal = strtolower(trim((string) old('partner_discount_type', $partner->partner_discount_type ?? '')));
+    $creditLimitVal = old('credit_limit', $partner->credit_limit ?? '');
+    $creditAllocationEditable = empty($readOnly) || !empty($isApproveScreen);
 
     $partnerFieldValue = function (string $field, string $fallback = '') use ($partner) {
         $old = old($field);
@@ -31,217 +33,244 @@
         }
         return $raw !== '' ? $raw : $fallback;
     };
+
+    $pageHeading = !empty($isApproveScreen)
+        ? 'Approve Partner'
+        : (isset($partner) ? 'Edit Partners' : 'Add New Partner');
 @endphp
-<div class="container-fluid">
-    <div class="row">
-        <div class="col-md-8 offset-md-2 mt-2">
-            <div class="card card-primary">
-                <div class="card-header">
-                    <h3 class="card-title">
-                        @if(!empty($isApproveScreen))
-                            Approve Partner
-                        @elseif(isset($partner))
-                            Edit Partner
-                        @else
-                            Add New Partner
-                        @endif
-                    </h3>
-                </div>
-                <form id="partnerForm" method="POST" action="{{ $readOnly ? route('superadmin.b2b_partners.update_status', ['id' => $partner->id]) : '#' }}">
-                    @csrf
-                    @if(isset($partner))
-                        <input type="hidden" name="id" value="{{ $partner->id }}">
-                    @endif
-                    <div class="card-body">
-                        <div class="form-group mt-2">
-                            <label for="name">Name <span class="text-danger">*</span></label>
-                            <input type="text" name="name" class="form-control @if($readOnly) bg-light @endif" id="name" placeholder="Enter Name" value="{{ $partnerFieldValue('name') }}" @if($readOnly) readonly @endif>
-                            <div class="text-danger fs-xs" id="error-name"></div>
-                        </div>
-                        <div class="form-group mt-2">
-                            <label for="email">Email <span class="text-danger">*</span></label>
-                            <input type="email" name="email" class="form-control @if($readOnly) bg-light @endif" id="email" placeholder="Enter Email" value="{{ $partnerFieldValue('email') }}" @if($readOnly) readonly @endif>
-                            <div class="text-danger fs-xs" id="error-email"></div>
-                        </div>
-                        <div class="form-group mt-2">
-                            <label for="mobile">Mobile <span class="text-danger">*</span></label>
-                            <input type="text" name="mobile" class="form-control @if($readOnly) bg-light @endif" id="mobile" placeholder="Enter Mobile" value="{{ old('mobile', $partner->mobile ?? '') }}" @if($readOnly) readonly @endif>
-                            <div class="text-danger fs-xs" id="error-mobile"></div>
-                        </div>
-                        @if(! $readOnly)
-                            <div class="form-group mt-2">
-                                <label for="partner_discount_type">Discount Type <span class="text-danger">*</span></label>
-                                <select name="partner_discount_type" id="partner_discount_type" class="form-control" required>
-                                    <option value="" disabled {{ $discountTypeVal === '' ? 'selected' : '' }}>Select discount type</option>
-                                    @foreach(\App\Support\PartnerDiscountType::options() as $value => $label)
-                                        <option value="{{ $value }}" {{ $discountTypeVal === $value ? 'selected' : '' }}>{{ $label }}</option>
-                                    @endforeach
-                                </select>
-                                <div class="text-danger fs-xs" id="error-partner_discount_type"></div>
-                            </div>
-                        @elseif(isset($partner))
-                            <div class="form-group mt-2">
-                                <label for="partner_discount_type_display">Discount Type</label>
-                                <input type="text" class="form-control bg-light" id="partner_discount_type_display" readonly
-                                       value="{{ \App\Support\PartnerDiscountType::label($discountTypeVal) ?? '—' }}">
-                            </div>
-                        @endif
-                        @php
-                            $creditLimitVal = old('credit_limit', $partner->credit_limit ?? '');
-                            $creditAllocationEditable = empty($readOnly) || !empty($isApproveScreen);
-                        @endphp
-                        <div class="form-group mt-2">
-                            <label for="credit_limit">Credit Allocation (₹) <span class="text-danger">*</span></label>
-                            <input type="number"
-                                   step="0.01"
-                                   min="0"
-                                   name="credit_limit"
-                                   id="credit_limit"
-                                   class="form-control @if(!$creditAllocationEditable) bg-light @endif"
-                                   placeholder="e.g. 100000"
-                                   value="{{ $creditLimitVal }}"
-                                   @if(!$creditAllocationEditable) readonly @endif>
-                            <div class="text-danger fs-xs" id="error-credit_limit"></div>
-                            <small class="text-muted d-block mt-1">
-                                Consumable purchase quota. Activated orders reduce available balance; paying invoices does not restore it.
-                            </small>
-                            @if(isset($partner))
-                                <small class="text-muted d-block">
-                                    Consumed: ₹{{ number_format((float) ($creditUsed ?? 0), 2) }}
-                                    · Available: ₹{{ number_format((float) ($creditAvailable ?? 0), 2) }}
-                                </small>
-                            @endif
-                        </div>
-                        @if(! $readOnly)
-                            <input type="hidden" name="status2" id="status2_submit" value="{{ $partnerStatusVal === '0' ? '0' : '1' }}">
-                            @if(!isset($partner))
-                                <div class="form-group mt-3">
-                                    <label for="status2_display">Partner status (Active / Inactive) <span class="text-danger">*</span></label>
-                                    <select id="status2_display" class="form-control bg-light" tabindex="-1" disabled>
-                                        <option value="1" {{ $partnerStatusVal === '1' || $partnerStatusVal === '' ? 'selected' : '' }}>Active</option>
-                                        <option value="0" {{ $partnerStatusVal === '0' ? 'selected' : '' }}>Inactive</option>
-                                    </select>
-                                    <div class="text-danger fs-xs" id="error-status2"></div>
-                                </div>
-                            @endif
-                        @endif
 
-                        {{-- GSTIN: blur lookup; company block hidden on add until success (same pattern as B2C) --}}
-                        <div class="form-group mt-3">
-                            <label for="gstin">GSTIN <span class="text-danger">*</span></label>
-                            <div class="d-flex align-items-stretch gap-2">
-                                <input type="text" name="gstin" class="form-control text-uppercase @if($readOnly || $restrictedEdit) bg-light @endif" id="gstin" maxlength="15" autocomplete="off"
-                                       placeholder="15-character GSTIN (e.g. 22AAAAA0000A1Z5)"
-                                       value="{{ old('gstin', $partner->gstin ?? '') }}" @if($readOnly || $restrictedEdit) readonly @endif>
-                                <span class="spinner-border spinner-border-sm text-primary align-self-center" id="gstin_spinner" style="display:none;" role="presentation" aria-hidden="true"></span>
-                            </div>
-                            <small class="text-muted d-block mt-1">Company details load when you leave this field (valid 15-character GSTIN).</small>
-                            <div class="text-danger fs-xs mt-1" id="error-gstin"></div>
-                        </div>
-
-                        <div id="b2b_gstin_derived_fields" class="{{ $showGstinDerived ? '' : 'd-none' }}">
-                            {{-- <hr class="my-3"> --}}
-                            {{-- <p class="small text-muted mb-2">Company &amp; registration (from GSTIN lookup)</p> --}}
-                            <div class="form-group mt-2">
-                                <label for="pan_no">PAN No. <span class="text-danger">*</span></label>
-                                <input type="text" name="pan_no" class="form-control bg-light text-uppercase" id="pan_no" placeholder="PAN No." value="{{ strtoupper((string) old('pan_no', $partner->pan_no ?? '')) }}" readonly>
-                                <div class="text-danger fs-xs" id="error-pan_no"></div>
-                            </div>
-
-                            <div class="form-group mt-2">
-                                <label for="aadhaar_mandatory">Aadhaar Mandatory <span class="text-danger">*</span></label>
-                                <select name="aadhaar_mandatory" id="aadhaar_mandatory" class="form-control @if($readOnly) bg-light @endif" @if($readOnly) disabled @endif>
-                                    <option value="yes" {{ $aadhaarMandatoryVal === 'yes' ? 'selected' : '' }}>Yes</option>
-                                    <option value="no" {{ $aadhaarMandatoryVal !== 'yes' ? 'selected' : '' }}>No</option>
-                                </select>
-                                <div class="text-danger fs-xs" id="error-aadhaar_mandatory"></div>
-                            </div>
-
-                            <div class="form-group mt-2">
-                                <label for="company_name">Company Name <span class="text-danger">*</span></label>
-                                <input type="text" name="company_name" class="form-control bg-light" id="company_name" placeholder="Company Name" value="{{ $partnerFieldValue('company_name') }}" readonly>
-                                <div class="text-danger fs-xs" id="error-company_name"></div>
-                            </div>
-                            <div class="form-group mt-2">
-                                <label for="company_address">Company Address <span class="text-danger">*</span></label>
-                                <input type="text" name="company_address" class="form-control bg-light" id="company_address" placeholder="Company Address" value="{{ $partnerFieldValue('company_address') }}" readonly>
-                                <div class="text-danger fs-xs" id="error-company_address"></div>
-                            </div>
-                            <div class="row">
-                                <div class="col-md-6">
-                                    <div class="form-group mt-2">
-                                        <label for="country">Country <span class="text-danger">*</span></label>
-                                        <input type="text" name="country" class="form-control bg-light" id="country" placeholder="Country" value="{{ $partnerFieldValue('country') }}" readonly>
-                                        <div class="text-danger fs-xs" id="error-country"></div>
-                                    </div>
-                                </div>
-                                <div class="col-md-6">
-                                    <div class="form-group mt-2">
-                                        <label for="state">State <span class="text-danger">*</span></label>
-                                        <input type="text" name="state" class="form-control bg-light" id="state" placeholder="State" value="{{ $partnerFieldValue('state') }}" readonly>
-                                        <div class="text-danger fs-xs" id="error-state"></div>
-                                    </div>
-                                </div>
-                            </div>
-                            <div class="row">
-                                <div class="col-md-6">
-                                    <div class="form-group mt-2">
-                                        <label for="city">City <span class="text-danger">*</span></label>
-                                        <input type="text" name="city" class="form-control bg-light" id="city" placeholder="City" value="{{ $partnerFieldValue('city') }}" readonly>
-                                        <div class="text-danger fs-xs" id="error-city"></div>
-                                    </div>
-                                </div>
-                                <div class="col-md-6">
-                                    <div class="form-group mt-2">
-                                        <label for="postcode">Pincode <span class="text-danger">*</span></label>
-                                        <input type="text" name="postcode" class="form-control bg-light" id="postcode" placeholder="Pincode" value="{{ old('postcode', $partner->postcode ?? '') }}" readonly>
-                                        <div class="text-danger fs-xs" id="error-postcode"></div>
-                                    </div>
-                                </div>
-                            </div>
-
-                            {{-- Additional GST-derived fields saved in partners table (add flow) --}}
-                            <input type="hidden" name="legal_name" id="legal_name" value="{{ old('legal_name', $partner->legal_name ?? '') }}">
-                            <input type="hidden" name="trade_name" id="trade_name" value="{{ old('trade_name', $partner->trade_name ?? '') }}">
-                            <input type="hidden" name="address" id="address" value="{{ old('address', $partner->address ?? '') }}">
-                            <input type="hidden" name="pincode" id="pincode" value="{{ old('pincode', $partner->pincode ?? '') }}">
-                            <input type="hidden" name="gst_status" id="gst_status" value="{{ old('gst_status', $partner->gst_status ?? '') }}">
-                            <input type="hidden" name="last_updated" id="last_updated" value="{{ old('last_updated', $partner->last_updated ?? '') }}">
-                            <input type="hidden" name="constitution" id="constitution" value="{{ old('constitution', $partner->constitution ?? '') }}">
-                            <input type="hidden" name="registration_date" id="registration_date" value="{{ old('registration_date', $partner->registration_date ?? '') }}">
-                            <input type="hidden" name="nature_of_business" id="nature_of_business" value="{{ old('nature_of_business', $partner->nature_of_business ?? '') }}">
-                        </div>
-
-                        @if($readOnly)
-                            <div class="form-group mt-2">
-                                <label for="status">Update Status</label>
-                                <select name="status2" id="status2" class="form-control" required>
-                                    <option value="approved" {{ old('status', $partner->status ?? '') == 'approved' ? 'selected' : '' }}>Approve</option>
-                                    <option value="rejected" {{ old('status', $partner->status ?? '') == 'rejected' ? 'selected' : '' }}>Reject</option>
-                                </select>
-                                <div class="text-danger fs-xs" id="error-status2"></div>
-                            </div>
-                        @endif
-                    </div>
-                    <div class="card-footer">
-                        @if($readOnly)
-                            <button type="submit" class="btn btn-sm btn-secondary ml-2" id="approveRejectBtn">
-                                <span class="spinner-border spinner-border-sm me-1" id="spinner" style="display:none;"></span>
-                                Update Status
-                            </button>
-                        @else
-                            <button type="submit" class="btn btn-sm btn-secondary ml-2" id="submitBtn">
-                                <span class="spinner-border spinner-border-sm me-1" id="spinner" style="display:none;"></span>
-                                Submit
-                            </button>
-                        @endif
-                        <a href="{{ url('superadmin/b2b-partners-list') }}" class="btn btn-sm btn-secondary ml-2">Cancel</a>
-                    </div>
-                </form>
-            </div>
+<!-- Page Header -->
+<div class="page-header">
+    <div>
+        <div class="breadcrumb welcome-text">
+            <p>
+                <a href="{{ route('superadmin.dashboard') }}">Dashboard</a>
+                <span>/</span>
+                <a href="{{ url('superadmin/b2b-partners-list') }}">B2B</a>
+                <span>/</span>
+                <a href="{{ url('superadmin/b2b-partners-list') }}">Partners</a>
+                <span>/</span>
+                <span>{{ $pageHeading }}</span>
+            </p>
         </div>
+        <h2>{{ $pageHeading }}</h2>
+    </div>
+
+    <div class="back">
+        <a href="{{ url('superadmin/b2b-partners-list') }}" class="back-btn">
+            <svg xmlns="http://www.w3.org/2000/svg" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M19 12H5"/>
+                <path d="M12 19l-7-7 7-7"/>
+            </svg>
+            <span>Back</span>
+        </a>
     </div>
 </div>
+
+<!-- Form Section -->
+<form id="partnerForm" method="POST" action="{{ $readOnly ? route('superadmin.b2b_partners.update_status', ['id' => $partner->id]) : '#' }}">
+    @csrf
+    @if(isset($partner))
+        <input type="hidden" name="id" value="{{ $partner->id }}">
+    @endif
+
+    <section class="common-form">
+
+        <h3>Contact Details</h3>
+
+        <div class="form-grid">
+
+            <div class="form-group mt-2">
+                <label for="name">Name <span>*</span></label>
+                <input type="text" name="name" id="name" placeholder="Enter Name" value="{{ $partnerFieldValue('name') }}" @if($readOnly) readonly @endif>
+                <div class="text-danger fs-xs" id="error-name"></div>
+            </div>
+
+            <div class="form-group mt-2">
+                <label for="email">Email <span>*</span></label>
+                <input type="email" name="email" id="email" placeholder="Enter Email" value="{{ $partnerFieldValue('email') }}" @if($readOnly) readonly @endif>
+                <div class="text-danger fs-xs" id="error-email"></div>
+            </div>
+
+            <div class="form-group mt-2">
+                <label for="mobile">Mobile Number <span>*</span></label>
+                <input type="tel" name="mobile" id="mobile" placeholder="Enter Mobile Number" value="{{ old('mobile', $partner->mobile ?? '') }}" @if($readOnly) readonly @endif>
+                <div class="text-danger fs-xs" id="error-mobile"></div>
+            </div>
+
+            <!-- @if(! $readOnly)
+                <div class="form-group mt-2">
+                    <label for="partner_discount_type">Discount Type <span>*</span></label>
+                    <select name="partner_discount_type" id="partner_discount_type" required>
+                        <option value="" disabled {{ $discountTypeVal === '' ? 'selected' : '' }}>Select discount type</option>
+                        @foreach(\App\Support\PartnerDiscountType::options() as $value => $label)
+                            <option value="{{ $value }}" {{ $discountTypeVal === $value ? 'selected' : '' }}>{{ $label }}</option>
+                        @endforeach
+                    </select>
+                    <div class="text-danger fs-xs" id="error-partner_discount_type"></div>
+                </div>
+            @elseif(isset($partner))
+                <div class="form-group mt-2">
+                    <label for="partner_discount_type_display">Discount Type</label>
+                    <input type="text" id="partner_discount_type_display" readonly value="{{ \App\Support\PartnerDiscountType::label($discountTypeVal) ?? '—' }}">
+                </div>
+            @endif
+
+            <div class="form-group mt-2">
+                <label for="credit_limit">Credit Allocation (₹) <span>*</span></label>
+                <input type="number"
+                       step="0.01"
+                       min="0"
+                       name="credit_limit"
+                       id="credit_limit"
+                       placeholder="e.g. 100000"
+                       value="{{ $creditLimitVal }}"
+                       @if(!$creditAllocationEditable) readonly @endif>
+                <div class="text-danger fs-xs" id="error-credit_limit"></div>
+                @if(isset($partner))
+                    <small class="text-muted d-block mt-2">
+                        Consumed: ₹{{ number_format((float) ($creditUsed ?? 0), 2) }} · Available: ₹{{ number_format((float) ($creditAvailable ?? 0), 2) }}
+                    </small>
+                @endif
+            </div> -->
+
+            @if(! $readOnly)
+                <input type="hidden" name="status2" id="status2_submit" value="{{ $partnerStatusVal === '0' ? '0' : '1' }}">
+                @if(!isset($partner))
+                    <div class="form-group mt-2">
+                        <label for="status2_display">Partner Status <span>*</span></label>
+                        <select id="status2_display" disabled>
+                            <option value="1" {{ $partnerStatusVal === '1' || $partnerStatusVal === '' ? 'selected' : '' }}>Active</option>
+                            <option value="0" {{ $partnerStatusVal === '0' ? 'selected' : '' }}>Inactive</option>
+                        </select>
+                        <div class="text-danger fs-xs" id="error-status2"></div>
+                    </div>
+                @endif
+            @else
+                <div class="form-group mt-2">
+                    <label for="status2">Update Status <span>*</span></label>
+                    <select name="status2" id="status2" required>
+                        <option value="approved" {{ old('status', $partner->status ?? '') == 'approved' ? 'selected' : '' }}>Approve</option>
+                        <option value="rejected" {{ old('status', $partner->status ?? '') == 'rejected' ? 'selected' : '' }}>Reject</option>
+                    </select>
+                    <div class="text-danger fs-xs" id="error-status2"></div>
+                </div>
+            @endif
+
+        </div>
+
+        <br>
+
+        <h3>Company Details</h3>
+
+        <div class="form-grid">
+
+            <div class="form-group mt-2">
+                <label for="gstin">GSTIN <span>*</span></label>
+                <div class="gstin-group">
+                    <input type="text"
+                           name="gstin"
+                           id="gstin"
+                           maxlength="15"
+                           autocomplete="off"
+                           style="text-transform: uppercase;"
+                           placeholder="Enter 15-character GSTIN"
+                           value="{{ old('gstin', $partner->gstin ?? '') }}"
+                           @if($readOnly || $restrictedEdit) readonly @endif>
+                    @if(!($readOnly || $restrictedEdit))
+                        <button type="button" id="gstinSearchBtn">
+                            <span class="spinner-border spinner-border-sm me-1" id="gstin_spinner" style="display:none;" role="presentation" aria-hidden="true"></span>
+                            Search
+                        </button>
+                    @endif
+                </div>
+                <div class="text-danger fs-xs mt-2" id="error-gstin"></div>
+            </div>
+
+            <div id="b2b_gstin_derived_fields" class="{{ $showGstinDerived ? '' : 'd-none' }}" style="{{ $showGstinDerived ? 'display: contents;' : '' }}">
+
+                <div class="form-group mt-2">
+                    <label for="company_name">Company Name <span>*</span></label>
+                    <input type="text" name="company_name" id="company_name" placeholder="Company Name" value="{{ $partnerFieldValue('company_name') }}" readonly>
+                    <div class="text-danger fs-xs" id="error-company_name"></div>
+                </div>
+
+                <div class="form-group mt-2">
+                    <label for="pan_no">PAN No. <span>*</span></label>
+                    <input type="text" name="pan_no" id="pan_no" style="text-transform: uppercase;" placeholder="PAN No." value="{{ strtoupper((string) old('pan_no', $partner->pan_no ?? '')) }}" readonly>
+                    <div class="text-danger fs-xs" id="error-pan_no"></div>
+                </div>
+
+                <div class="form-group mt-2">
+                    <label for="aadhaar_mandatory">Aadhaar Mandatory <span>*</span></label>
+                    <select name="aadhaar_mandatory" id="aadhaar_mandatory" @if($readOnly) disabled @endif>
+                        <!-- <option value="yes" {{ $aadhaarMandatoryVal === 'yes' ? 'selected' : '' }}>YES</option> -->
+                        <option value="no" {{ $aadhaarMandatoryVal !== 'yes' ? 'selected' : '' }}>NO</option>
+                    </select>
+                    <div class="text-danger fs-xs" id="error-aadhaar_mandatory"></div>
+                </div>
+
+                <div class="form-group mt-2">
+                    <label for="company_address">Company Address <span>*</span></label>
+                    <input type="text" name="company_address" id="company_address" placeholder="Company Address" value="{{ $partnerFieldValue('company_address') }}" readonly>
+                    <div class="text-danger fs-xs" id="error-company_address"></div>
+                </div>
+
+                <div class="form-group mt-2">
+                    <label for="country">Country <span>*</span></label>
+                    <input type="text" name="country" id="country" placeholder="Enter Country" value="{{ $partnerFieldValue('country') }}" readonly>
+                    <div class="text-danger fs-xs" id="error-country"></div>
+                </div>
+
+                <div class="form-group mt-2">
+                    <label for="state">State <span>*</span></label>
+                    <input type="text" name="state" id="state" placeholder="Enter State" value="{{ $partnerFieldValue('state') }}" readonly>
+                    <div class="text-danger fs-xs" id="error-state"></div>
+                </div>
+
+                <div class="form-group mt-2">
+                    <label for="city">City <span>*</span></label>
+                    <input type="text" name="city" id="city" placeholder="Enter City" value="{{ $partnerFieldValue('city') }}" readonly>
+                    <div class="text-danger fs-xs" id="error-city"></div>
+                </div>
+
+                <div class="form-group mt-2">
+                    <label for="postcode">Pincode <span>*</span></label>
+                    <input type="text" name="postcode" id="postcode" placeholder="Enter Pincode" value="{{ old('postcode', $partner->postcode ?? '') }}" readonly>
+                    <div class="text-danger fs-xs" id="error-postcode"></div>
+                </div>
+
+                {{-- Additional GST-derived hidden fields saved in partners table --}}
+                <input type="hidden" name="legal_name" id="legal_name" value="{{ old('legal_name', $partner->legal_name ?? '') }}">
+                <input type="hidden" name="trade_name" id="trade_name" value="{{ old('trade_name', $partner->trade_name ?? '') }}">
+                <input type="hidden" name="address" id="address" value="{{ old('address', $partner->address ?? '') }}">
+                <input type="hidden" name="pincode" id="pincode" value="{{ old('pincode', $partner->pincode ?? '') }}">
+                <input type="hidden" name="gst_status" id="gst_status" value="{{ old('gst_status', $partner->gst_status ?? '') }}">
+                <input type="hidden" name="last_updated" id="last_updated" value="{{ old('last_updated', $partner->last_updated ?? '') }}">
+                <input type="hidden" name="constitution" id="constitution" value="{{ old('constitution', $partner->constitution ?? '') }}">
+                <input type="hidden" name="registration_date" id="registration_date" value="{{ old('registration_date', $partner->registration_date ?? '') }}">
+                <input type="hidden" name="nature_of_business" id="nature_of_business" value="{{ old('nature_of_business', $partner->nature_of_business ?? '') }}">
+
+            </div>
+
+        </div>
+
+        <div class="submit-wrap">
+            @if($readOnly)
+                <button type="submit" class="submit-btn" id="approveRejectBtn">
+                    <span class="spinner-border spinner-border-sm me-1" id="spinner" style="display:none;"></span>
+                    Update Status
+                </button>
+            @else
+                <button type="submit" class="submit-btn" id="submitBtn">
+                    <span class="spinner-border spinner-border-sm me-1" id="spinner" style="display:none;"></span>
+                    {{ isset($partner) ? 'Save Changes' : 'Submit' }}
+                </button>
+            @endif
+        </div>
+
+    </section>
+</form>
 @endsection
 
 @push('scripts')
@@ -300,14 +329,14 @@
         }
 
         function hideDerivedSection() {
-            $('#b2b_gstin_derived_fields').addClass('d-none');
+            $('#b2b_gstin_derived_fields').addClass('d-none').css('display', '');
             if (!restrictedEdit) {
                 clearDerivedValues();
             }
         }
 
         function showDerivedSection() {
-            $('#b2b_gstin_derived_fields').removeClass('d-none');
+            $('#b2b_gstin_derived_fields').removeClass('d-none').css('display', 'contents');
         }
 
         function formatDisplayName(value) {
@@ -386,7 +415,7 @@
             lastFetchedGstin = normalizeGstin($('#gstin').val());
         }
 
-        function onGstinBlur() {
+        function triggerGstinLookup(forceSearch) {
             if (readOnly || $('#gstin').prop('readonly')) {
                 return;
             }
@@ -396,7 +425,13 @@
                 $('#gstin').val(gstin);
             }
             if (!gstin) {
-                setGstinError('');
+                if (forceSearch) {
+                    var reqMsg = 'Please enter a 15-character GSTIN.';
+                    setGstinError(reqMsg);
+                    alertify.error(reqMsg);
+                } else {
+                    setGstinError('');
+                }
                 if (!restrictedEdit) {
                     hideDerivedSection();
                 }
@@ -414,14 +449,19 @@
                 return;
             }
             setGstinError('');
-            if (gstin === lastFetchedGstin && $('#b2b_gstin_derived_fields').is(':visible') && $('#company_name').val()) {
+            if (!forceSearch && gstin === lastFetchedGstin && $('#b2b_gstin_derived_fields').is(':visible') && $('#company_name').val()) {
                 return;
             }
             fetchGstinDetails(gstin);
         }
 
         if (!readOnly && !$('#gstin').prop('readonly')) {
-            $('#gstin').on('blur', onGstinBlur);
+            $('#gstin').on('blur', function () {
+                triggerGstinLookup(false);
+            });
+            $('#gstinSearchBtn').on('click', function () {
+                triggerGstinLookup(true);
+            });
         }
 
         $('#name').on('blur', function () {
@@ -448,7 +488,7 @@
             submitButton.find('#spinner').show();
 
             $('.text-danger.fs-xs').text('').hide();
-            $('.form-control').removeClass('is-invalid');
+            $('#partnerForm input, #partnerForm select').removeClass('is-invalid');
 
             var postUrl = readOnly
                 ? $(this).attr('action')

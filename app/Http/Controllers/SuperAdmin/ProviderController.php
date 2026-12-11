@@ -6,6 +6,7 @@ use App\Http\Controllers\Controller;
 use App\Models\Plan;
 use App\Models\Provider;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Support\Str;
@@ -100,6 +101,9 @@ class ProviderController extends Controller
             'has_variant'  => 'required|in:yes,no',
             'transfer_type'  => 'required|in:code,link',
             'transfer_detail' => 'required_if:transfer_type,link|nullable|string|max:500',
+            'hsn_sac'       => ['nullable', 'string', 'max:20', 'regex:/^[A-Za-z0-9\-]+$/'],
+        ], [
+            'hsn_sac.regex' => 'HSN / SAC code may only contain letters, numbers, and hyphens.',
         ]);
 
         if ($validator->fails()) {
@@ -116,6 +120,7 @@ class ProviderController extends Controller
                 'has_variant'  => $error->first('has_variant'),
                 'transfer_type'  => $error->first('transfer_type'),
                 'transfer_detail' => $error->first('transfer_detail'),
+                'hsn_sac'       => $error->first('hsn_sac'),
             ]);
         }
 
@@ -132,6 +137,15 @@ class ProviderController extends Controller
             'transfer_detail' =>  $request->transfer_detail,
         ];
 
+        $providerColumns = Schema::connection('pgsql_product')->getColumnListing('providers');
+        $hsnSac = trim((string) $request->input('hsn_sac', ''));
+        $hsnSacValue = $hsnSac !== '' ? $hsnSac : null;
+        foreach (['hsn_sac', 'sac_code', 'hsn', 'sac', 'hsn_code'] as $hsnCol) {
+            if (in_array($hsnCol, $providerColumns, true)) {
+                $data[$hsnCol] = $hsnSacValue;
+            }
+        }
+
 
         if ($request->hasFile('logo')) {
             if ($isUpdate) {
@@ -145,14 +159,31 @@ class ProviderController extends Controller
 
         if ($isUpdate) {
             Provider::where('id', $id)->update($data);
+            $savedProviderId = (int) $id;
             $json = [
                 'success' => 'Provider updated successfully.',
             ];
         } else {
-            Provider::create($data);
+            $created = Provider::create($data);
+            $savedProviderId = (int) $created->id;
             $json = [
                 'success' =>  'Provider added successfully.',
             ];
+        }
+
+        // Backfill blank plan HSN/SAC values under this provider without overwriting custom overrides.
+        if ($hsnSacValue !== null && $savedProviderId > 0) {
+            $planCols = Schema::connection('pgsql_product')->getColumnListing('plans');
+            foreach (['hsn_sac', 'sac_code', 'hsn', 'sac', 'hsn_code'] as $planHsnCol) {
+                if (in_array($planHsnCol, $planCols, true)) {
+                    Plan::query()
+                        ->where('provider_id', $savedProviderId)
+                        ->where(function ($q) use ($planHsnCol): void {
+                            $q->whereNull($planHsnCol)->orWhere($planHsnCol, '');
+                        })
+                        ->update([$planHsnCol => $hsnSacValue]);
+                }
+            }
         }
 
         return response()->json($json);

@@ -167,7 +167,56 @@ class PurchaseRequest extends Controller
 
     public function purchase_requests_show(int $id)
     {
-        $purchaseRequest = PurchaseRequestModel::with(['customer', 'plan', 'cart', 'order', 'order.plan'])->findOrFail($id);
-        return view('superadmin.purchase_requests.show', compact('purchaseRequest'));
+        $purchaseRequest = PurchaseRequestModel::with([
+            'partner',
+            'customer',
+            'plan',
+            'cart.items.plan',
+            'order.items.plan',
+            'order.plan',
+        ])->findOrFail($id);
+
+        // Fallback: order linked on cart when purchase_requests.order_id is empty
+        $oldOrder = $purchaseRequest->order;
+        if (!$oldOrder && (int) ($purchaseRequest->cart?->order_id ?? 0) > 0) {
+            $oldOrder = \App\Models\Order::query()
+                ->with(['items.plan', 'plan'])
+                ->find((int) $purchaseRequest->cart->order_id);
+        }
+
+        $orderItems = collect($oldOrder?->items ?? []);
+        $orderPlans = $orderItems
+            ->map(fn ($item) => $item->plan)
+            ->filter()
+            ->unique('id')
+            ->values();
+
+        $currentPlan = $oldOrder?->plan
+            ?? $orderItems->first()?->plan
+            ?? null;
+
+        $previousPlan = null;
+        if ((int) ($purchaseRequest->order_sub_id ?? 0) > 0) {
+            $subItem = $orderItems->firstWhere('id', (int) $purchaseRequest->order_sub_id)
+                ?? \App\Models\OrderItem::query()->with('plan')->find((int) $purchaseRequest->order_sub_id);
+            $previousPlan = $subItem?->plan;
+        }
+        if (!$previousPlan) {
+            $previousPlan = $currentPlan;
+        }
+
+        $cart = $purchaseRequest->cart;
+        $cartItems = collect($cart?->items ?? []);
+
+        return view('superadmin.purchase_requests.show', compact(
+            'purchaseRequest',
+            'oldOrder',
+            'orderItems',
+            'orderPlans',
+            'currentPlan',
+            'previousPlan',
+            'cart',
+            'cartItems'
+        ));
     }
 }

@@ -743,10 +743,12 @@ class SuperAdminOrderController extends Controller
         }
 
         $isActiveBefore = in_array($statusBeforeSave, ['completed', 'paid', 'success', 'active'], true);
-        if ($reqStatus === 'rejected' && !$isActiveBefore) {
+        $isPreActiveBefore = in_array($statusBeforeSave, ['pending', 'processing'], true);
+        // Superadmin may cancel pending/processing; Active still uses cancellation policy downstream.
+        if ($reqStatus === 'rejected' && !$isActiveBefore && !$isPreActiveBefore) {
             return response()->json([
                 'error' => true,
-                'message' => 'Cancel is allowed only after the order is Active.',
+                'message' => 'This order cannot be cancelled in its current status.',
             ], 422);
         }
 
@@ -1188,6 +1190,7 @@ class SuperAdminOrderController extends Controller
                 'message' => 'Order #' . $orderNo . ' is now active.',
                 'is_read' => 0,
                 'order_id' => $orderId,
+                'module_key' => 'dashboard',
                 'status' => 'active',
                 'created_at' => now(),
             ]);

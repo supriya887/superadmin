@@ -44,6 +44,7 @@ use App\Services\SandboxAadhaarService;
 use Illuminate\Support\Facades\Route;
 use Illuminate\Http\Request;  // ADD THIS LINE
 use Symfony\Component\HttpFoundation\BinaryFileResponse;
+use App\Http\Controllers\SuperAdmin\BlogController;
 
 /**
  * Serve public-disk files when symlink/mirror is missing.
@@ -168,46 +169,50 @@ Route::get('/storage/{path}', function (string $path) {
 // Route::get('/', [HomeController::class, 'index']);
 
 // Google Play Data Safety — account deletion request info page (request only; no hard delete)
+Route::get('/', function () {
+    return redirect('/superadmin/login');
+});
+
 Route::get('/account-deletion', function () {
     return view('public.account_deletion');
 })->name('account.deletion');
-// Route::get('/contact', [HomeController::class, 'contact'])->name('contact');
-// Route::get('/partner', [HomeController::class, 'partner'])->name('partner');
+Route::get('/contact', [HomeController::class, 'contact'])->name('contact');
+Route::get('/partner', [HomeController::class, 'partner'])->name('partner');
 // // about
-// Route::get('about', [HomeController::class, 'about'])->name('about');
-// Route::get('/tizzy-mail', [HomeController::class, 'tizzy_mail'])->name('tizzy_mail');
-// Route::get('/microsoft-365', [HomeController::class, 'microsoft_365'])->name('microsoft_365');
+Route::get('about', [HomeController::class, 'about'])->name('about');
+Route::get('/tizzy-mail', [HomeController::class, 'tizzy_mail'])->name('tizzy_mail');
+Route::get('/microsoft-365', [HomeController::class, 'microsoft_365'])->name('microsoft_365');
 // // migration
-// Route::get('migration', [HomeController::class, 'migration'])->name('migration');
+Route::get('migration', [HomeController::class, 'migration'])->name('migration');
 // // cloud-microsoft-365
-// Route::get('cloud-microsoft-365', [HomeController::class, 'cloud_microsoft_365'])->name('cloud_microsoft_365');
-// Route::get('google-workspace', [HomeController::class, 'google_workspace'])->name('google_workspace');
+Route::get('cloud-microsoft-365', [HomeController::class, 'cloud_microsoft_365'])->name('cloud_microsoft_365');
+Route::get('google-workspace', [HomeController::class, 'google_workspace'])->name('google_workspace');
 // // verify-email
 // Route::get('verify-email', [AuthController::class, 'verify_email'])->name('verify-email');
 // Route::middleware(['userAuth'])->group(function () {
-// Route::get('dashboard', [HomeController::class, 'dashboard'])->name('dashboard');
-// Route::post('user-logout', [AuthController::class, 'logout'])->name('user_logout');
+Route::get('dashboard', [HomeController::class, 'dashboard'])->name('dashboard');
+Route::post('user-logout', [AuthController::class, 'logout'])->name('user_logout');
 // });
-// Route::post('/generate-qr', [HomeController::class, 'generateQr'])->name('generate.qr');
-// Route::get('user-login', [HomeController::class, 'user_login'])->name('user_login');
+Route::post('/generate-qr', [HomeController::class, 'generateQr'])->name('generate.qr');
+Route::get('user-login', [HomeController::class, 'user_login'])->name('user_login');
 // Route::post('user-login-validation', [AuthController::class, 'loginPost'])->name('user-login-validation');
-// Route::get('user-register', [HomeController::class, 'user_register'])->name('user_register');
+Route::get('user-register', [HomeController::class, 'user_register'])->name('user_register');
 // Route::post('register-validation', [AuthController::class, 'register_validation'])->name('register-validation');
 // Route::post('verify-otp', [AuthController::class, 'verifyOtp'])->name('verify-otp');
 // Route::post('resend-otp', [AuthController::class, 'resendOtp'])->name('resend-otp');
 // Route::get('verification-success', function () {return view('home.verification_success');})->name('verification-success');
-// Route::get('payment', [HomeController::class, 'payment'])->name('payment');
-// Route::get('payment/{id}', [HomeController::class, 'payment'])->name('payment');
-// Route::get('checkout/{order_id}', [HomeController::class, 'checkout'])->name('checkout');
+Route::get('payment', [HomeController::class, 'payment'])->name('payment');
+Route::get('payment/{id}', [HomeController::class, 'payment'])->name('payment');
+Route::get('checkout/{order_id}', [HomeController::class, 'checkout'])->name('checkout');
 // Route::get('purchase-order/{order}', [OrderController::class, 'purchaseOrder'])->name('purchase-order.show');
 // Route::get('purchase-order/{order}/pdf', [OrderController::class, 'generatePurchaseOrderPdf'])->name('purchase-order.pdf');
-// Route::get('select-plan/{id}', [HomeController::class, 'select_plan'])->name('select-plan');
+Route::get('select-plan/{id}', [HomeController::class, 'select_plan'])->name('select-plan');
 // Route::post('verify-payment', [OrderController::class, 'verifyPayment'])->name('verify-payment');
 // Route::get('payment-success/{id}', [OrderController::class, 'paymentSuccess'])->name('payment-success');
 // // Route::get('/login', [Login::class, 'login'])->name('userlogin')->middleware('adminLogin');
 // Route::get('logout', [AuthController::class, 'logout'])->name('user.logout');
-// Route::get('plan', [HomeController::class, 'plan'])->name('plan');
-// Route::get('kyc-registration', [HomeController::class, 'kycRegistration'])->name('registration');
+Route::get('plan', [HomeController::class, 'plan'])->name('plan');
+Route::get('kyc-registration', [HomeController::class, 'kycRegistration'])->name('registration');
 Route::match(['get', 'post'], '/sms-demo', [SmsDemoController::class, 'sendDemoSms'])->name('sms-demo');
 // Route::get('/test/send-otp', [PartnerController::class, 'sendOtponmobile']);
 // // patners home
@@ -407,6 +412,12 @@ Route::prefix('superadmin')->name('superadmin.')->group(function () {
     Route::post('/categories/save', [SuperCategoryController::class, 'save'])->name('categories.save');
     Route::post('/categories/delete', [SuperCategoryController::class, 'delete'])->name('categories.delete');
 
+    Route::get('blogs', [BlogController::class, 'index'])->name('blogs.index');
+    Route::get('blogs/form', [BlogController::class, 'form'])->name('blogs.form');
+    Route::get('blogs/{id}', [BlogController::class, 'form'])->name('blogs.edit');
+    Route::post('blogs/save', [BlogController::class, 'save'])->name('blogs.save');
+    Route::delete('blogs/{id}', [BlogController::class, 'destroy'])->name('blogs.destroy');
+    
     Route::get('/products',    [StubController::class, 'products'])->name('products.index');
     Route::get('/plans',       [StubController::class, 'plans'])->name('plans.index');
     Route::get('/variants',    [StubController::class, 'variants'])->name('variants.index');
@@ -514,6 +525,7 @@ Route::prefix('superadmin')->name('superadmin.')->group(function () {
     Route::get('/b2b-partner-add', [B2bPartnerController::class, 'add_partner'])->name('b2b_partners.add');
     Route::get('/b2b-partner-edit/{id}', [B2bPartnerController::class, 'add_partner'])->name('b2b_partners.edit');
     Route::get('/partners-credit-history/{id}', [B2bPartnerController::class, 'creditHistory'])->name('b2b_partners.credit_history');
+    Route::get('/partners-pending-place-orders/{id}', [B2bPartnerController::class, 'pendingPlaceOrders'])->name('b2b_partners.pending_place_orders');
     Route::post('/partners-credit-history-apply/{id}', [B2bPartnerController::class, 'creditHistoryApply'])->name('admin.partners.credit_history.apply');
     Route::post('/partners-credit-history-limit/{id}', [B2bPartnerController::class, 'creditHistoryUpdateLimit'])->name('admin.partners.credit_history.update_limit');
     Route::post('/partners-credit-history-discount/{id}', [B2bPartnerController::class, 'creditHistoryUpdateDiscount'])->name('admin.partners.credit_history.update_discount');
@@ -600,5 +612,6 @@ Route::prefix('superadmin')->name('superadmin.')->group(function () {
     Route::post('/partner-logs-table', [PartnerLoginLogController::class, 'table'])->name('partner_logs.table');
     Route::get('/domaintransferrequests', [DomainTransferController::class, 'index'])->name('domaintransferrequests');
     Route::get('/po-detail/{id}',[BillingController::class,'po_details'])->name('po_details');
+    Route::post('/orders/{id}/update-domain', [BillingController::class, 'updateDomain'])->name('orders.update-domain');
     });
 });

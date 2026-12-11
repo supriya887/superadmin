@@ -20,6 +20,7 @@ class CreditRequest extends Model
         'status',
         'remarks',
         'admin_note',
+        'rejection_reason',
     ];
 
     protected $casts = [

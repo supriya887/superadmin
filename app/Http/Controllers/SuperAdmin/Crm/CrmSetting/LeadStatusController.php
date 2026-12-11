@@ -37,7 +37,7 @@ class LeadStatusController extends Controller
     {
         $request->validate([
             'name' => 'required|string|max:255',
-            'description' => 'nullable|string',
+            'description' => 'required|string',
         ]);
 
         $leadStatus = new CrmLeadStatus();
@@ -72,7 +72,7 @@ class LeadStatusController extends Controller
     {
         $request->validate([
             'name' => 'required|string|max:255',
-            'description' => 'nullable|string',
+            'description' => 'required|string',
         ]);
 
         $leadStatus = CrmLeadStatus::findOrFail($id);

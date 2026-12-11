@@ -44,10 +44,10 @@
                                 <div class="card-body">
                                     <div class="auth-brand text-center mb-4 position-relative">
                                         <a href="{{ route('superadmin.login') }}" class="logo-dark">
-                                            <img src="{{ url('home/images/logo.png') }}" alt="dark logo" />
+                                            <img src="{{ url('superadmin/crm/images/logo.png') }}" alt="dark logo" />
                                         </a>
                                         <a href="{{ route('superadmin.login') }}" class="logo-light">
-                                            <img src="{{ url('home/images/logo.png') }}" alt="logo" />
+                                            <img src="{{ url('superadmincrm/images/logo.png') }}" alt="logo" />
                                         </a>
                                         <h4 class="fw-bold text-dark mt-3">Super Admin Panel</h4>
                                         <p class="text-muted w-lg-75 mx-auto">Enter your credentials to access the Super Admin area.</p>

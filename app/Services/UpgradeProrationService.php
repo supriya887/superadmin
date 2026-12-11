@@ -21,7 +21,7 @@ class UpgradeProrationService
             return 0;
         }
 
-        return max(1, (int) $start->diffInDays($end));
+        return max(1, (int) round(($end->getTimestamp() - $start->getTimestamp()) / 86400));
     }
 
     /**
@@ -50,7 +50,7 @@ class UpgradeProrationService
             return $totalDays;
         }
 
-        $usedDays = max(0, (int) $start->diffInDays($now));
+        $usedDays = max(0, (int) round(($now->getTimestamp() - $start->getTimestamp()) / 86400));
 
         return max(0, min($totalDays, $totalDays - $usedDays));
     }
@@ -81,6 +81,19 @@ class UpgradeProrationService
                     'current_upgrade_licenses' => $upgradeLicenses,
                     'current_licenses' => $currentLicensesOverride,
                 ], static fn ($v) => $v !== null && $v !== ''));
+
+                $lineRemaining = $this->sourceLineRemainingDays($sourceItem);
+                if ((int) ($calc['remaining_days'] ?? 0) <= 0 && $lineRemaining > 0) {
+                    return $this->resolveFromSourceLine(
+                        $sourceOrder,
+                        $sourceItem,
+                        $newUnitPrice,
+                        $upgradeLicenses,
+                        $gstRate,
+                        $couponPercent,
+                        $currentLicensesOverride
+                    );
+                }
 
                 return $this->normalizePlanChangePricing(
                     $calc,
@@ -227,6 +240,26 @@ class UpgradeProrationService
         ]);
     }
 
+    private function sourceLineRemainingDays(?OrderItem $sourceItem): int
+    {
+        if (!$sourceItem) {
+            return 0;
+        }
+
+        $startRaw = $sourceItem->subscription_start_date ?? null;
+        $endRaw = $sourceItem->subscription_end_date ?? null;
+        if (!empty($startRaw) && !empty($endRaw)) {
+            $start = Carbon::parse(substr((string) $startRaw, 0, 10))->startOfDay();
+            $end = Carbon::parse(substr((string) $endRaw, 0, 10))->startOfDay();
+            $remaining = self::subscriptionRemainingDays($start, $end);
+            if ($remaining > 0) {
+                return $remaining;
+            }
+        }
+
+        return max(0, (int) ($sourceItem->remaining_days ?? 0));
+    }
+
     private function resolveFromSourceLine(
         ?Order $sourceOrder,
         ?OrderItem $sourceItem,
@@ -322,16 +355,30 @@ class UpgradeProrationService
                 }
             }
 
-            $start = !empty($sourceOrder->subscription_start_date)
-                ? Carbon::parse((string) $sourceOrder->subscription_start_date)->startOfDay()
-                : Carbon::parse((string) $sourceOrder->created_at)->startOfDay();
-            $end = !empty($sourceOrder->subscription_end_date)
-                ? Carbon::parse((string) $sourceOrder->subscription_end_date)->startOfDay()
+            // The subscription line being changed owns the term. The parent order
+            // dates can be a new checkout date and would zero out remaining days.
+            $startRaw = $sourceItem?->subscription_start_date
+                ?? $sourceOrder->subscription_start_date
+                ?? $sourceOrder->created_at
+                ?? null;
+            $endRaw = $sourceItem?->subscription_end_date
+                ?? $sourceOrder->subscription_end_date
+                ?? null;
+            // Stored line remaining wins when parent-order dates would zero the term.
+            $storedLineRemaining = (int) ($sourceItem?->remaining_days ?? 0);
+            $start = !empty($startRaw)
+                ? Carbon::parse(substr((string) $startRaw, 0, 10))->startOfDay()
+                : Carbon::now()->startOfDay();
+            $end = !empty($endRaw)
+                ? Carbon::parse(substr((string) $endRaw, 0, 10))->startOfDay()
                 : app(RenewalService::class)->subscriptionEndDate($start, $sourceOrder->duration ?? '12 month')->startOfDay();
             $now = Carbon::now()->startOfDay();
             // totalDays from start→end (364/365), remaining = total − used
             $totalPlanDays = max(1, self::subscriptionTotalDays($start, $end));
             $remainingDays = self::subscriptionRemainingDays($start, $end, $now);
+            if ($remainingDays <= 0 && $storedLineRemaining > 0 && $now->lessThan($end)) {
+                $remainingDays = min($totalPlanDays, $storedLineRemaining);
+            }
         } elseif ($currentLicensesOverride !== null && $currentLicensesOverride > 0) {
             $currentLicenses = max(1, $currentLicensesOverride);
         }

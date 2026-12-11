@@ -44,7 +44,7 @@ return [
         'channel' => env('JMD_SMS_CHANNEL', 'Promo'),
         'dcs' => env('JMD_SMS_DCS', '0'),
         'flashsms' => env('JMD_SMS_FLASHSMS', '0'),
-        'route' => env('JMD_SMS_ROUTE', '##'),
+        'route' => env('JMD_SMS_ROUTE', '07'),
         'peid' => env('JMD_SMS_PEID', '##'),
     ],
 
@@ -114,6 +114,14 @@ return [
             // Order Completed (NEW)
             'completed' => env('WHATSAPP_TEMPLATE_COMPLETED', 'order_completed'),
             'completed_id' => env('WHATSAPP_TEMPLATE_COMPLETED_ID', ''),
+
+            // Partner registration approved
+            'partner_approved' => env('WHATSAPP_TEMPLATE_PARTNER_APPROVED', 'partner_registration_approved'),
+            'partner_approved_id' => env('WHATSAPP_TEMPLATE_PARTNER_APPROVED_ID', ''),
+
+            // Credit note — var1 CN no, var2 amount, var3 order
+            'credit_note' => env('WHATSAPP_TEMPLATE_CREDIT_NOTE', 'credit_note'),
+            'credit_note_id' => env('WHATSAPP_TEMPLATE_CREDIT_NOTE_ID', ''),
         ],
     ],
 
@@ -265,6 +273,20 @@ return [
     'geoip' => [
         'url' => env('GEOIP_LOOKUP_URL', 'https://ipwho.is/{ip}?fields=success,city,region,country'),
         'timeout' => (int) env('GEOIP_LOOKUP_TIMEOUT', 3),
+    ],
+
+    /*
+    |--------------------------------------------------------------------------
+    | Tally integration API
+    |--------------------------------------------------------------------------
+    | Used by middleware tally.api (VerifyTallyApiKey).
+    | Clients send: Authorization: Bearer <key>  or  X-Tally-Api-Key: <key>
+    */
+    'tally' => [
+        'api_key' => env('TALLY_API_KEY', ''),
+        'company_legal_name' => env('TALLY_COMPANY_LEGAL_NAME', ''),
+        'company_gstin' => env('TALLY_COMPANY_GSTIN', ''),
+        'company_state_code' => env('TALLY_COMPANY_STATE_CODE', ''),
     ],
 
 ];

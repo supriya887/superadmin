@@ -118,6 +118,21 @@ return [
             'sslmode' => 'prefer',
         ],
 
+        // 7. Customer DB
+        'pgsql_customer' => [
+            'driver'         => 'pgsql',
+            'url'            => env('DATABASE_URL'),
+            'host'           => env('DB_HOST_CUSTOMER', '127.0.0.1'),
+            'port'           => env('DB_PORT_CUSTOMER', '5432'),
+            'database'       => env('DB_DATABASE_CUSTOMER', 'tizzy_customer_db'),
+            'username'       => env('DB_USERNAME_CUSTOMER', 'dbadmin'),
+            'password'       => env('DB_PASSWORD_CUSTOMER', ''),
+            'charset'        => 'utf8',
+            'prefix'         => '',
+            'prefix_indexes' => true,
+            'search_path'    => 'public',
+            'sslmode'        => 'require',
+        ],
     ],
     /*
     |--------------------------------------------------------------------------

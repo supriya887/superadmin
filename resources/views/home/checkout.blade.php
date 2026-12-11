@@ -280,15 +280,11 @@
                                 <input type="hidden" name="promo_code" id="form_promo_code">
                                 <div class="row g-3">
                                     <div class="col-md-6">
-                                        <label class="form-label">First Name <span class="text-danger">*</span></label>
+                                        <label class="form-label">Full Name <span class="text-danger">*</span></label>
                                         <input type="text" class="form-control" name="first_name" id="first_name">
                                         <div class="text-danger" id="error-first_name"></div>
                                     </div>
-                                    <div class="col-md-6">
-                                        <label class="form-label">Last Name <span class="text-danger">*</span></label>
-                                        <input type="text" class="form-control" name="last_name" id="last_name">
-                                        <div class="text-danger" id="error-last_name"></div>
-                                    </div>
+                                    
                                     <div class="col-md-6">
                                         <label class="form-label">Email address <span class="text-danger">*</span></label>
                                         <input type="email" class="form-control" name="email" id="email">
@@ -302,33 +298,7 @@
                                         </div>
                                         <div class="text-danger" id="error-mobile"></div>
                                     </div>
-                                    <div class="col-md-6">
-                                        <label class="form-label">Country <span class="text-danger">*</span></label>
-                                        <select class="form-select form-control" name="country" id="country_select">
-                                            <option value="101" selected>India</option>
-                                        </select>
-                                        <div class="text-danger" id="error-country"></div>
-                                    </div>
-                                    <div class="col-md-6">
-                                        <label class="form-label">State <span class="text-danger">*</span></label>
-                                        <select class="form-select form-control" name="state" id="state_select">
-                                            <option value="">Select State</option>
-                                        </select>
-                                        <div class="text-danger" id="error-state"></div>
-                                    </div>
-
-                                    <div class="col-md-6">
-                                        <label class="form-label">City <span class="text-danger">*</span></label>
-                                        <select class="form-select form-control" name="city" id="city_select">
-                                            <option value="">Select City</option>
-                                        </select>
-                                        <div class="text-danger" id="error-city"></div>
-                                    </div>
-                                    <div class="col-md-6">
-                                        <label class="form-label">Postcode <span class="text-danger">*</span></label>
-                                        <input type="text" class="form-control" name="postcode" id="postcode">
-                                        <div class="text-danger" id="error-postcode"></div>
-                                    </div>
+                                    
                                     <div class="col-12">
                                         <div class="form-check">
                                             <input class="form-check-input" type="checkbox" id="companyDetails"

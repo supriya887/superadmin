@@ -87,8 +87,7 @@ html {
 body {
     overflow-y: auto;
     -webkit-overflow-scrolling: touch;
-    transition: all .3s ease;
-    font-family: "Baloo Bhai 2";
+    font-family: "Baloo Bhai 2"!important;
     background: #f4f7fb;
     color: #222
 }
@@ -316,7 +315,9 @@ input[type="number"] {
    Notification Item
 ========================================= */
 .side-notification {
-    display: block;
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
     padding: 18px 22px;
     border-bottom: 1px solid #edf0f3;
     text-decoration: none;
@@ -327,6 +328,29 @@ input[type="number"] {
 }
 .side-notification.unread {
     background: #fbfdff;
+}
+.side-notification-content {
+    flex: 1;
+    min-width: 0;
+    text-decoration: none;
+    color: inherit;
+}
+.fu-notif-del {
+    flex: 0 0 auto;
+    width: 28px;
+    height: 28px;
+    margin: -4px -6px 0 0;
+    border: 0;
+    border-radius: 6px;
+    background: transparent;
+    color: #94a3b8;
+    font-size: 20px;
+    line-height: 1;
+    cursor: pointer;
+}
+.fu-notif-del:hover {
+    background: #fee2e2;
+    color: #dc2626;
 }
 /* =========================================
    Notification Top
@@ -644,7 +668,7 @@ font-size: var(--font-size-16px);
     width: 84%;
     min-height: calc(100vh - 74px);
     padding: 30px 6%;
-    transition: all 0.2s ease;
+    transition: margin-left 0.2s ease, width 0.2s ease;
 }
 .full-content {
     margin-left: 5%;
@@ -1660,7 +1684,8 @@ table {
 .inactive,
 .overdue,
 .high,
-.escalated {
+.escalated,
+.rejected {
     background: #F7577E;
     color: #fff
 }
@@ -1684,7 +1709,7 @@ table {
     gap: 10px;
     justify-content: center
 }
-.status-col,
+.status-col,.invoice
 .amount {
     width: 100%;
     text-align: center
@@ -1716,9 +1741,6 @@ table {
     color: var(--white)
 }
 @media(max-width:991px) {
-    .table-head {
-        display: none
-    }
     .order-row {
         grid-template-columns: 1fr;
         gap: 16px
@@ -2120,7 +2142,7 @@ table {
     display: inline-flex;
     align-items: center;
     gap: 6px;
-    padding: 8px 10px;
+    padding: 8px 20px;
     border: 1px solid #d9d9d9;
     border-radius: 999px;
     background: #fff;
@@ -2128,7 +2150,7 @@ table {
     text-decoration: none;
     font-size: var(--font-size-14px);
     font-weight: 500;
-    font-family: Arial, sans-serif;
+
     transition: all .3s ease
 }
 .back {
@@ -2166,6 +2188,7 @@ table {
     border-radius: 999px;
     padding: 7px 24px;
     font-size: var(--font-size-14px);
+    font-family: "Baloo Bhai 2";
     font-weight: 600;
     cursor: pointer;
     margin-top: -15px;
@@ -2258,7 +2281,7 @@ button.filter-btn.is-open {
 }
 .date-input input,
 .date-input select {
-    width: 100%;
+    width: 150px;
     height: 38px;
     box-sizing: border-box;
     padding: 0 38px 0 12px;
@@ -2428,13 +2451,14 @@ button.filter-btn.is-open {
 }
 .form-grid {
     display: grid;
-    grid-template-columns: repeat(2, 1fr);
+    grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 20px 30px;
     width: 100%
 }
 .form-group {
     display: flex;
-    flex-direction: column
+    flex-direction: column;
+    min-width: 0
 }
 .form-group label {
     font-size: var(--font-size-14px);
@@ -2831,15 +2855,7 @@ textarea {
     }
 }
 @media (max-width:768px) {
-    .stats-grid {
-        grid-template-columns: repeat(2, 1fr)
-    }
-    .summary-card {
-        padding: 18px
-    }
-    .stat-content h2 {
-        font-size: 20px
-    }
+
 }
 @media (max-width:480px) {
     .stats-grid {
@@ -2888,15 +2904,7 @@ textarea {
         flex-direction: column;
         align-items: flex-start
     }
-    .sales-filter {
-        width: 100%;
-        justify-content: space-between
-    }
-    .sales-filter button {
-        flex: 1;
-        text-align: center;
-        padding: 10px 12px
-    }
+
     .financial-chart {
         height: 300px
     }

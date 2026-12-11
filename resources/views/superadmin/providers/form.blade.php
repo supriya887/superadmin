@@ -134,6 +134,20 @@
                         </div>
                     </div>
 
+                    @php
+                        $providerHsnVal = old('hsn_sac', isset($update) ? ($update->hsn_sac ?? $update->sac_code ?? $update->hsn ?? $update->sac ?? $update->hsn_code ?? '') : '');
+                    @endphp
+                    <div class="col-lg-4 mb-3">
+                        <div class="form-group">
+                            <label>HSN / SAC Code</label>
+                            <input class="form-control" type="text" name="hsn_sac" id="hsn_sac"
+                                value="{{ $providerHsnVal }}"
+                                maxlength="20" placeholder="e.g. 998315">
+                            <small class="text-muted">Default HSN/SAC fallback for plans under this provider.</small>
+                            <div class="text-danger" id="error-hsn_sac"></div>
+                        </div>
+                    </div>
+
                     <div class="col-lg-4 mb-3">
                         <div class="form-group">
                             <label>Logo</label>

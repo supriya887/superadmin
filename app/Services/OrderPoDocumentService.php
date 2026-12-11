@@ -554,6 +554,93 @@ class OrderPoDocumentService
         ];
     }
 
+    /**
+     * Generate a masked version of the PO PDF for an order (sensitive customer details masked with 'XXXX').
+     *
+     * @return array{ok: bool, public_url?: string, po_number?: string, error?: string}
+     */
+    public function generateMaskedPoPdf(int $orderId): array
+    {
+        if ($orderId <= 0) {
+            return ['ok' => false, 'error' => 'Invalid order id.'];
+        }
+
+        try {
+            $billing = app(\App\Http\Controllers\SuperAdmin\BillingController::class);
+            $stored = $billing->saveOrderPoPdfDocument($orderId, true);
+            if ($stored === null || empty($stored['public_url'])) {
+                return ['ok' => false, 'error' => 'Could not generate masked PO PDF.'];
+            }
+
+            $maskedUrl = (string) $stored['public_url'];
+            $poNumber = (string) ($stored['po_number'] ?? '');
+
+            $poDetail = OrderPoDetail::query()->where('order_id', $orderId)->first();
+            if ($poDetail) {
+                $cols = Schema::connection($poDetail->getConnectionName())->getColumnListing('order_po_details');
+                $update = [];
+                if (in_array('po_document_url_for_user', $cols, true)) {
+                    $update['po_document_url_for_user'] = $maskedUrl;
+                }
+                if (in_array('po_masked_document_url', $cols, true)) {
+                    $update['po_masked_document_url'] = $maskedUrl;
+                }
+                if ($update !== []) {
+                    $poDetail->update($update);
+                }
+            }
+
+            return [
+                'ok' => true,
+                'public_url' => $maskedUrl,
+                'po_number' => $poNumber,
+            ];
+        } catch (\Throwable $e) {
+            Log::error('generateMaskedPoPdf failed', [
+                'order_id' => $orderId,
+                'error' => $e->getMessage(),
+            ]);
+
+            return ['ok' => false, 'error' => $e->getMessage()];
+        }
+    }
+
+    /**
+     * Generate a masked version of the PO PDF for a draft cart.
+     *
+     * @return array{ok: bool, public_url?: string, po_number?: string, error?: string}
+     */
+    public function generateMaskedCartPoPdf(int $cartId): array
+    {
+        if ($cartId <= 0) {
+            return ['ok' => false, 'error' => 'Invalid cart id.'];
+        }
+
+        try {
+            $billing = app(\App\Http\Controllers\SuperAdmin\BillingController::class);
+            $stored = $billing->saveCartPoPdfDocument($cartId, true);
+            if ($stored === null || empty($stored['public_url'])) {
+                return ['ok' => false, 'error' => 'Could not generate masked cart PO PDF.'];
+            }
+
+            $maskedUrl = (string) $stored['public_url'];
+            $poNumber = (string) ($stored['po_number'] ?? '');
+
+            return [
+                'ok' => true,
+                'public_url' => $maskedUrl,
+                'po_number' => $poNumber,
+            ];
+        } catch (\Throwable $e) {
+            Log::error('generateMaskedCartPoPdf failed', [
+                'cart_id' => $cartId,
+                'error' => $e->getMessage(),
+            ]);
+
+            return ['ok' => false, 'error' => $e->getMessage()];
+        }
+    }
+
     public function normalizeMode(?string $mode): string
     {
         $mode = strtolower(trim((string) $mode));

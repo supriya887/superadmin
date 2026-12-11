@@ -24,7 +24,22 @@ document.addEventListener("DOMContentLoaded", function () {
 
         const toast = document.getElementById("leadToast");
 
-        if (!toast) return;
+        if (!toast) {
+            if (typeof Swal !== "undefined") {
+                Swal.fire({
+                    icon: "success",
+                    title: title || "Success",
+                    text: message || "",
+                    toast: true,
+                    position: "top-end",
+                    showConfirmButton: false,
+                    showCloseButton: true,
+                    timer: 8000,
+                    timerProgressBar: true
+                });
+            }
+            return;
+        }
 
         const toastTitle = document.getElementById("toastTitle");
         const toastMessage = document.getElementById("toastMessage");
@@ -43,9 +58,11 @@ document.addEventListener("DOMContentLoaded", function () {
 
         window.toastTimer = setTimeout(function () {
             toast.classList.remove("show");
-        }, 3500);
+        }, 5000);
 
     }
+
+    window.showCrmToast = showToast;
 
 
     function closeToast() {
@@ -2324,81 +2341,7 @@ if (confirmQuotation) {
        FOLLOW-UP FORM
     ========================================================= */
 
-    const followupForm =
-        document.getElementById(
-            "followupForm"
-        );
-
-
-    if (followupForm) {
-
-        followupForm.addEventListener(
-            "submit",
-            function (e) {
-
-                e.preventDefault();
-
-
-                if (!followupForm.checkValidity()) {
-
-                    followupForm.reportValidity();
-
-                    return;
-
-                }
-
-
-                const category =
-                    document.getElementById(
-                        "leadCategory"
-                    )?.value;
-
-
-                const status =
-                    document.getElementById(
-                        "leadStatus"
-                    )?.value;
-
-
-                const datetime =
-                    document.getElementById(
-                        "followupDateTime"
-                    )?.value;
-
-
-                const note =
-                    document.getElementById(
-                        "followupNote"
-                    )?.value.trim();
-
-
-                /*
-                 * Backend save yahan add kar sakte ho.
-                 */
-
-
-                addActivity(
-                    `Follow-up scheduled. Status: ${status}.`,
-                    formatActivityDate(datetime)
-                );
-
-
-                showToast(
-                    "Follow-up Saved",
-                    "Follow-up has been scheduled successfully."
-                );
-
-
-                /*
-                 * Note:
-                 * Form reset nahi kar rahe because
-                 * selected values visible rehne chahiye.
-                 */
-
-            }
-        );
-
-    }
+    /* Real follow-up forms post to the server; toast is shown after redirect via session flash. */
 
 
 
@@ -2710,7 +2653,7 @@ document.addEventListener("DOMContentLoaded", function () {
          */
         header.addEventListener("click", function () {
 
-            quotation.classList.toggle("closed");
+            quotation.classList.toggle("is-collapsed");
 
         });
 

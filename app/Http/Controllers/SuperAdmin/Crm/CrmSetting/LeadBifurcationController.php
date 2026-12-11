@@ -55,7 +55,7 @@ class LeadBifurcationController extends Controller
         $this->ensureTableExists();
 
         $data['pageTitle'] = 'Lead Bifurcation';
-        $data['bifurcations'] = CrmLeadBifurcation::orderBy('id', 'asc')->get();
+        $data['bifurcations'] = CrmLeadBifurcation::orderByDesc('id')->get();
         $data['totalCategories'] = CrmLeadBifurcation::count();
         return view('superadmin.crm.crmsetting.lead-bifurcation.index', $data);
     }
@@ -72,7 +72,7 @@ class LeadBifurcationController extends Controller
 
         $request->validate([
             'name' => 'required|string|max:255',
-            'description' => 'nullable|string',
+            'description' => 'required|string',
         ]);
 
         $bifurcation = new CrmLeadBifurcation();
@@ -99,7 +99,7 @@ class LeadBifurcationController extends Controller
 
         $request->validate([
             'name' => 'required|string|max:255',
-            'description' => 'nullable|string',
+            'description' => 'required|string',
         ]);
 
         $bifurcation = CrmLeadBifurcation::find($id);

@@ -11,6 +11,8 @@ use App\Models\Plan;
 use Illuminate\Support\Facades\Session;
 use Illuminate\Support\Facades\Crypt;
 use App\Models\Order;
+use App\Models\Provider;
+use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Route;
@@ -79,7 +81,110 @@ class HomeController extends Controller
 
     public function dashboard()
     {
-        return view('home.dashboard');
+        $user = Auth::user();
+        $userId = (int) ($user->id ?? session('partnerId') ?? 0);
+
+        $paidStatuses = ['completed', 'success', 'paid', 'active', 'processing'];
+        $unpaidStatuses = ['pending', 'in_cart', 'failed', 'cancelled'];
+
+        $ordersQuery = Order::query()->where('user_id', $userId);
+
+        $totalOrders = (clone $ordersQuery)->count();
+        $monthlyOrders = (clone $ordersQuery)
+            ->whereBetween('created_at', [now()->startOfMonth(), now()->endOfMonth()])
+            ->count();
+
+        $totalSpent = (float) (clone $ordersQuery)
+            ->whereIn(DB::raw('LOWER(COALESCE(status, \'\'))'), $paidStatuses)
+            ->sum('total_amount');
+
+        $monthlySpent = (float) (clone $ordersQuery)
+            ->whereIn(DB::raw('LOWER(COALESCE(status, \'\'))'), $paidStatuses)
+            ->whereBetween('created_at', [now()->startOfMonth(), now()->endOfMonth()])
+            ->sum('total_amount');
+
+        $unpaidAmount = (float) (clone $ordersQuery)
+            ->whereIn(DB::raw('LOWER(COALESCE(status, \'\'))'), $unpaidStatuses)
+            ->sum('total_amount');
+
+        $activeSubscriptions = (clone $ordersQuery)
+            ->whereIn(DB::raw('LOWER(COALESCE(status, \'\'))'), ['active', 'completed', 'processing', 'paid', 'success'])
+            ->count();
+
+        $activeDomains = (int) (clone $ordersQuery)
+            ->whereNotNull('domain_name')
+            ->where('domain_name', '!=', '')
+            ->selectRaw('COUNT(DISTINCT domain_name) as domain_count')
+            ->value('domain_count');
+
+        $planIds = (clone $ordersQuery)
+            ->whereNotNull('plan_id')
+            ->pluck('plan_id')
+            ->unique()
+            ->filter()
+            ->values()
+            ->all();
+
+        $providerIds = [];
+        if ($planIds !== []) {
+            $providerIds = \App\Models\Plan::query()
+                ->whereIn('id', $planIds)
+                ->whereNotNull('provider_id')
+                ->pluck('provider_id')
+                ->unique()
+                ->values();
+        }
+
+        $totalProviders = $providerIds->count();
+        $activeProviders = $totalProviders > 0
+            ? Provider::query()->whereIn('id', $providerIds)->whereRaw('LOWER(status) = ?', ['active'])->count()
+            : 0;
+
+        $recentOrders = Order::query()
+            ->with(['plan:id,name,provider_id', 'plan.provider:id,name'])
+            ->where('user_id', $userId)
+            ->orderByDesc('created_at')
+            ->limit(10)
+            ->get();
+
+        $renewals = Order::query()
+            ->with(['plan:id,name,provider_id', 'plan.provider:id,name'])
+            ->where('user_id', $userId)
+            ->whereNotNull('subscription_end_date')
+            ->whereDate('subscription_end_date', '>=', now()->toDateString())
+            ->orderBy('subscription_end_date')
+            ->limit(10)
+            ->get();
+
+        $chartLabels = [];
+        $chartValues = [];
+        for ($i = 5; $i >= 0; $i--) {
+            $start = now()->copy()->startOfMonth()->subMonths($i);
+            $end = $start->copy()->endOfMonth();
+            $chartLabels[] = $start->format('M');
+            $chartValues[] = round((float) Order::query()
+                ->where('user_id', $userId)
+                ->whereIn(DB::raw('LOWER(COALESCE(status, \'\'))'), $paidStatuses)
+                ->whereBetween('created_at', [$start, $end])
+                ->sum('total_amount'), 2);
+        }
+
+        return view('home.dashboard', [
+            'user' => $user,
+            'unpaidAmount' => $unpaidAmount,
+            'activeSubscriptions' => $activeSubscriptions,
+            'activeDomains' => $activeDomains,
+            'totalOrders' => $totalOrders,
+            'monthlyOrders' => $monthlyOrders,
+            'totalSpent' => $totalSpent,
+            'monthlySpent' => $monthlySpent,
+            'totalProviders' => $totalProviders,
+            'activeProviders' => $activeProviders,
+            'recentOrders' => $recentOrders,
+            'renewals' => $renewals,
+            'chartLabels' => $chartLabels,
+            'chartValues' => $chartValues,
+        ]);
     }
 
     public function user_login()
@@ -774,4 +879,6 @@ class HomeController extends Controller
             ]
         ]);
     }
+
+    
 }

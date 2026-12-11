@@ -8,7 +8,7 @@
     $iconStyle = (string) ($style ?? 'vertical-align:middle;margin-right:8px;border:0;display:inline-block;');
     $appUrl = rtrim((string) config('app.url'), '/');
     if ($appUrl === '' || str_contains($appUrl, 'localhost') || str_contains($appUrl, '127.0.0.1')) {
-        $appUrl = 'https://superadmin.tizzygroup.com';
+        $appUrl = 'https://stagingsuperadmin.tizzygroup.com';
     }
     $iconSrc = $appUrl . '/emails/icons/' . $iconFile;
 @endphp

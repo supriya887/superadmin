@@ -52,6 +52,9 @@
                 @if($lead->follow_up_date)
                     <p>Next follow-up: <strong>{{ $lead->follow_up_date->format('d M Y, g:i A') }}</strong></p>
                 @endif
+                @if(!empty($lead->meeting_link) && ($lead->follow_up_type ?? '') === 'meeting')
+                    <p>Meeting: <a href="{{ $lead->meeting_link }}" target="_blank" rel="noopener">{{ $lead->meeting_link }}</a></p>
+                @endif
             </div>
 
             <div class="card-header" style="margin-top:18px;">
@@ -63,6 +66,12 @@
                     <div class="followup-log-item">
                         <div class="followup-log-top">
                             <strong>
+                                @php $fuType = strtolower(trim((string) ($row->follow_up_type ?? ''))); @endphp
+                                @if($fuType === 'call' || $fuType === 'meeting')
+                                    <span class="badge {{ $fuType === 'meeting' ? 'active' : 'inactive' }}" style="margin-right:6px;">
+                                        {{ $fuType === 'meeting' ? 'Meeting' : 'Call' }}
+                                    </span>
+                                @endif
                                 @if($row->follow_up_date)
                                     {{ \Carbon\Carbon::parse($row->follow_up_date)->format('d M Y, g:i A') }}
                                 @else
@@ -76,6 +85,11 @@
                         <p>{{ $row->assigned_to ?: 'Unassigned' }}</p>
                         @if($row->note)
                             <p class="followup-log-note">{{ $row->note }}</p>
+                        @endif
+                        @if(!empty($row->meeting_link) && $fuType === 'meeting')
+                            <p class="followup-log-note">
+                                <a href="{{ $row->meeting_link }}" target="_blank" rel="noopener">Join meeting</a>
+                            </p>
                         @endif
                         @if($row->created_at)
                             <small>Added {{ \Carbon\Carbon::parse($row->created_at)->format('d M Y, g:i A') }}</small>
@@ -114,6 +128,18 @@
                     </select>
                 </div>
                 <div class="form-group">
+                    <label>Follow Up Type</label>
+                    <select name="follow_up_type" id="followUpTypeFu">
+                        <option value="">Select Type</option>
+                        <option value="call">Call</option>
+                        <option value="meeting">Meeting</option>
+                    </select>
+                </div>
+                <div class="form-group" id="meetingLinkWrapFu" style="display:none;">
+                    <label>Meeting Link</label>
+                    <input type="url" name="meeting_link" placeholder="https://meet.google.com/...">
+                </div>
+                <div class="form-group">
                     <label>Follow Up Date & Time</label>
                     <div class="date-input">
                         <input type="datetime-local" name="follow_up_date">
@@ -130,4 +156,19 @@
         </div>
     </section>
 </div>
+<script>
+document.addEventListener('DOMContentLoaded', function () {
+    function bindMeetingLink(selectId, wrapId) {
+        var sel = document.getElementById(selectId);
+        var wrap = document.getElementById(wrapId);
+        if (!sel || !wrap) return;
+        var sync = function () {
+            wrap.style.display = sel.value === 'meeting' ? '' : 'none';
+        };
+        sel.addEventListener('change', sync);
+        sync();
+    }
+    bindMeetingLink('followUpTypeFu', 'meetingLinkWrapFu');
+});
+</script>
 @endsection

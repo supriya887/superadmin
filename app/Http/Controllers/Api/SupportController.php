@@ -15,6 +15,7 @@ use App\Models\SupportAttachment;
 use App\Models\SupportTicket;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use Throwable;
@@ -439,10 +440,44 @@ class SupportController extends Controller
     public function reply_message(Request $request): JsonResponse
     {
         try {
-            if ($request->hasFile('attachments') && !is_array($request->file('attachments'))) {
-                $request->files->set('attachments', [$request->file('attachments')]);
+            // Normalize single file / attachments[] → list of UploadedFile.
+            // Do NOT cast UploadedFile with (array) — that turns it into property strings.
+            $incoming = $request->file('attachments');
+            $attachmentFiles = [];
+            if ($incoming instanceof UploadedFile) {
+                $attachmentFiles = [$incoming];
+            } elseif (is_array($incoming)) {
+                foreach ($incoming as $item) {
+                    if ($item instanceof UploadedFile) {
+                        $attachmentFiles[] = $item;
+                    }
+                }
             }
-            if (!$request->hasFile('attachments')) {
+            if ($attachmentFiles !== []) {
+                $request->files->set('attachments', $attachmentFiles);
+            }
+
+            // PHP may accept the field but mark the file invalid when over upload_max_filesize.
+            foreach ($attachmentFiles as $uploaded) {
+                if ($uploaded->isValid()) {
+                    continue;
+                }
+                $uploadError = (int) $uploaded->getError();
+                if (in_array($uploadError, [UPLOAD_ERR_INI_SIZE, UPLOAD_ERR_FORM_SIZE], true)) {
+                    return response()->json([
+                        'success' => false,
+                        'message' => 'Each attachment must not be greater than 20 MB.',
+                        'data' => null,
+                    ], 422);
+                }
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Attachment upload failed. Please try again.',
+                    'data' => null,
+                ], 422);
+            }
+
+            if ($attachmentFiles === []) {
                 $request->request->remove('attachments');
                 $request->files->remove('attachments');
             }
@@ -457,10 +492,18 @@ class SupportController extends Controller
             ];
             if ($request->hasFile('attachments')) {
                 $rules['attachments'] = ['array', 'max:5'];
-                $rules['attachments.*'] = ['file', 'max:5120', 'extensions:jpg,jpeg,png,gif,pdf,doc,docx,xls,xlsx,txt,zip'];
+                // max is in kilobytes: 20480 = 20 MB (same as create-ticket)
+                $rules['attachments.*'] = [
+                    'file',
+                    'max:20480',
+                    'mimes:jpg,jpeg,png,gif,pdf,doc,docx,xls,xlsx,txt,zip',
+                ];
             }
 
-            $request->validate($rules);
+            $request->validate($rules, [
+                'attachments.*.max' => 'Each attachment must not be greater than 20 MB.',
+                'attachments.*.mimes' => 'Attachment type is not allowed.',
+            ]);
 
             $partnerId = (int) $request->partner_id;
             $ticketId = (int) $request->ticket_id;
@@ -543,9 +586,11 @@ class SupportController extends Controller
                 $activity = SupportActivity::create($payload);
 
                 if ($request->hasFile('attachments') && Schema::connection('pgsql_support')->hasTable('ticket_attachments')) {
-                    foreach ($request->file('attachments') as $file) {
-                        if (!$file || !$file->isValid()) {
-                            continue;
+                    $filesToStore = $request->file('attachments');
+                    $filesToStore = $filesToStore instanceof UploadedFile ? [$filesToStore] : (array) $filesToStore;
+                    foreach ($filesToStore as $file) {
+                        if (!$file instanceof UploadedFile || !$file->isValid()) {
+                            throw new \RuntimeException('Attachment upload failed. Each file must be 20 MB or less.');
                         }
                         $storedPath = $file->store('support-tickets/' . $ticket->id, 'public');
                         $attachPayload = [

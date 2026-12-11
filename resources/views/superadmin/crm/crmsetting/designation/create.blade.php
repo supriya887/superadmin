@@ -56,14 +56,6 @@
                     style="width: 100%; border: 1px solid #cbd5e1; border-radius: 8px; padding: 10px 14px; font-size: 13.5px; box-sizing: border-box; outline: none;">
             </div>
 
-            <div style="margin-bottom: 20px;">
-                <label style="display: block; font-size: 13px; font-weight: 600; color: #334155; margin-bottom: 8px;">
-                    Employee Count
-                </label>
-                <input type="number" name="employee_count" value="{{ old('employee_count', 0) }}" min="0"
-                    style="width: 100%; border: 1px solid #cbd5e1; border-radius: 8px; padding: 10px 14px; font-size: 13.5px; box-sizing: border-box; outline: none;">
-            </div>
-
             <div style="margin-bottom: 24px;">
                 <label style="display: block; font-size: 13px; font-weight: 600; color: #334155; margin-bottom: 8px;">
                     Description

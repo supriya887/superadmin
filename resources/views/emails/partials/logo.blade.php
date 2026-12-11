@@ -1,6 +1,6 @@
 {{-- Shared email logo — always has a real HTTPS src; CID only when mailable opts in --}}
 @php
-    $defaultLogoUrl = 'https://superadmin.tizzygroup.com/superadmin/provider-logo/idn7VlSxIb1DDHeVfcTbekBNJGTVu0DJkufL0ARk.png';
+    $defaultLogoUrl = 'https://stagingsuperadmin.tizzygroup.com/superadmin/provider-logo/idn7VlSxIb1DDHeVfcTbekBNJGTVu0DJkufL0ARk.png';
     $fallbackLogoUrl = trim((string) ($logoUrl ?? ''));
     if ($fallbackLogoUrl === '') {
         $fallbackLogoUrl = $defaultLogoUrl;

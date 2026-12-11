@@ -1066,10 +1066,39 @@ class CustomerApi extends Controller
             ], 422);
         }
 
+        $customer = Customer::query()->find($customerIdPlain);
+        if (!$customer) {
+            return response()->json([
+                'error' => true,
+                'message' => 'Customer not found',
+            ], 404);
+        }
+
+        $partnerId = (int) ($request->input('partner_id') ?: $customer->partner_id);
+        $customerId = (int) $customer->id;
+
         $validator = Validator::make($request->all(), [
             'name' => 'required|string|max:255',
-            'email' => 'required|string|email|max:255|unique:pgsql_billing.customers,email,' . $customerIdPlain,
-            'mobile' => 'required|digits:10|unique:pgsql_billing.customers,mobile,' . $customerIdPlain,
+            'email' => [
+                'required',
+                'string',
+                'email',
+                'max:255',
+                Rule::unique('pgsql_billing.customers', 'email')
+                    ->ignore($customerId, 'id')
+                    ->where(fn ($q) => $q->where('partner_id', $partnerId)),
+            ],
+            'mobile' => [
+                'required',
+                'digits:10',
+                Rule::unique('pgsql_billing.customers', 'mobile')
+                    ->ignore($customerId, 'id')
+                    ->where(fn ($q) => $q->where('partner_id', $partnerId)),
+            ],
+        ], [
+            'email.unique' => 'Email address is already in use.',
+            'mobile.unique' => 'Mobile number is already in use.',
+            'mobile.digits' => 'Mobile number must be exactly 10 digits.',
         ]);
 
         if ($validator->fails()) {
@@ -1080,14 +1109,6 @@ class CustomerApi extends Controller
                 'email'  => $errors->first('email'),
                 'mobile' => $errors->first('mobile'),
             ]);
-        }
-
-        $customer = Customer::find($customerIdPlain);
-        if (!$customer) {
-            return response()->json([
-                'error' => true,
-                'message' => 'Customer not found',
-            ], 404);
         }
 
         $customer->update([

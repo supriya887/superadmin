@@ -23,6 +23,7 @@ use App\Services\B2bSubscriptionRenewalService;
 use App\Services\B2bSubscriptionUpgradeService;
 use App\Services\PartnerAadhaarVerificationService;
 use App\Services\PartnerCartService;
+use App\Services\PurchaseRequestService;
 use App\Services\RenewalService;
 use App\Services\SmsService;
 use App\Services\UpgradeProrationService;
@@ -38,6 +39,7 @@ use App\Support\AadhaarVerificationGateway;
 use App\Support\GstSplit;
 use App\Support\OrderDomainHelper;
 use Carbon\Carbon;
+use Illuminate\Http\Exceptions\PostTooLargeException;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\UploadedFile;
@@ -92,9 +94,16 @@ class OrderGenerationController extends Controller
 
     public function generateNewOrder(Request $request): JsonResponse
     {
-        $this->normalizePoDocumentUpload($request);
+        if ($tooLarge = $this->requestEntityTooLargeResponseIfNeeded($request)) {
+            return $tooLarge;
+        }
 
-        // Allow place flow without explicit partner_id (resolve from token/cart).
+        try {
+            $this->normalizePoDocumentUpload($request);
+        } catch (PostTooLargeException $e) {
+            return $this->requestEntityTooLargeResponse();
+        }
+
         $resolvedPartnerId = $this->resolvePartnerIdFromRequest($request) ?? 0;
         if ($resolvedPartnerId > 0 && !$request->filled('partner_id')) {
             $request->merge(['partner_id' => $resolvedPartnerId]);
@@ -109,28 +118,28 @@ class OrderGenerationController extends Controller
             }
         }
 
-        $validated = $request->validate(array_merge([
-            'partner_id' => ['required', 'integer', Rule::exists(Partner::class, 'id')],
-            'main_cart_id' => ['required', 'integer', Rule::exists(Cart::class, 'id')],
-            'po_mode' => ['nullable', 'in:generated,uploaded'],
-            'po_number' => ['nullable', 'string', 'max:100'],
-            'po_date' => ['nullable', 'date'],
-            // Final place from partner. Without this, PO/draft stays in cart only.
-            'place_order' => ['nullable', 'boolean'],
-            'finalize' => ['nullable', 'boolean'],
-            'confirm_place' => ['nullable', 'boolean'],
-        ], $this->poDocumentValidationRules(false)));
-
-        $partnerId = (int) $validated['partner_id'];
-        $poMode = app(\App\Services\OrderPoDocumentService::class)
-            ->normalizeMode((string) ($validated['po_mode'] ?? 'generated'));
-        // File present ⇒ treat as upload even if FE omitted/mis-sent po_mode.
-        if ($request->hasFile('po_document')) {
-            $poMode = \App\Services\OrderPoDocumentService::MODE_UPLOADED;
+        try {
+            $validated = $request->validate(array_merge([
+                'partner_id' => ['required', 'integer', Rule::exists(Partner::class, 'id')],
+                'main_cart_id' => ['required', 'integer', Rule::exists(Cart::class, 'id')],
+                'po_mode' => ['nullable', 'in:generated,uploaded'],
+                'po_number' => ['nullable', 'string', 'max:100'],
+                'po_date' => ['nullable', 'date'],
+                'place_order' => ['nullable', 'boolean'],
+                'finalize' => ['nullable', 'boolean'],
+                'confirm_place' => ['nullable', 'boolean'],
+            ], $this->poDocumentValidationRules(false)));
+        } catch (ValidationException $e) {
+            if ($this->isRequestEntityTooLargeValidation($e)) {
+                return $this->requestEntityTooLargeResponse();
+            }
+            throw $e;
         }
 
+        $partnerId = (int) $validated['partner_id'];
+
         $cartQuery = Cart::query()
-            ->with(['items.plan'])
+            ->with(['items.plan', 'customer'])
             ->where('partner_id', $partnerId);
 
         if (!empty($validated['main_cart_id'])) {
@@ -147,10 +156,14 @@ class OrderGenerationController extends Controller
         }
 
         $cartId = (int) ($parentCart->id ?? 0);
+        $poMode = $this->resolveRequestedPoMode($request, $cartId);
+        
+        // Generates regular and masked PO files
         $uploadError = $this->storeUploadedPoOnCartIfNeeded($request, $cartId, $poMode);
         if ($uploadError !== null) {
             return $uploadError;
         }
+
         $customerId = (int) ($parentCart->customer_id ?? 0);
         $requestDomain = OrderDomainHelper::normalizeStored($request->input('domain_name'));
         $domainName = app(PartnerCartService::class)->cartDomainNameString($parentCart);
@@ -164,28 +177,19 @@ class OrderGenerationController extends Controller
             $parentCart->domain_name = $domainName;
             $parentCart->save();
         }
+
         $companyName = '';
         if ($customerId > 0) {
             $companyName = trim((string) ($this->customers->newQuery()->whereKey($customerId)->value('company_name') ?? ''));
         }
 
-        // eSign removed — never gate on aadhaar_mandatory. Place Order is the only gate.
         $signRequiredFlag = 'no';
-        $signRequired = false;
-
         $gstRate = (float) ($parentCart->gst_percentage ?? 18);
         $applyGst = (float) ($parentCart->gst_amount ?? 0) > 0 || $gstRate > 0;
         $cartGrandTotal = round((float) ($parentCart->grand_total ?? 0), 2);
         $cartGstAmount = round((float) ($parentCart->gst_amount ?? 0), 2);
         $cartDiscount = round((float) ($parentCart->discount_amount ?? 0), 2);
-        $cartProRata = round((float) ($parentCart->pro_rata_adjustment ?? 0), 2);
         $couponName = !empty($parentCart->coupen) ? strtoupper(trim((string) $parentCart->coupen)) : '';
-        $cartType = strtolower(trim((string) ($parentCart->type ?? 'standard')));
-        $orderCategory = match ($cartType) {
-            Cart::TYPE_UPGRADE => 'upgrade',
-            'license_add' => 'addon',
-            default => 'new',
-        };
 
         $lineRows = [];
         foreach ($parentCart->items as $cartLine) {
@@ -196,6 +200,7 @@ class OrderGenerationController extends Controller
             $licenses = max(1, (int) $cartLine->licenses);
             $unitPrice = round((float) ($cartLine->unit_price ?? 0), 2);
             $lineGross = round((float) ($cartLine->grand_total ?? ($unitPrice * $licenses)), 2);
+
             $lineRows[] = [
                 'cartLine' => $cartLine,
                 'plan' => $plan,
@@ -213,26 +218,16 @@ class OrderGenerationController extends Controller
         }
         $cartSubtotalPreview = round(array_sum(array_column($lineRows, 'lineGrand')), 2);
 
-        // --- Get provider_id from plan table for the 1st plan (as asked) ---
-        $firstPlan = null;
-        if (!empty($lineRows)) {
+        $providerIdFromPlan = !empty($parentCart->provider_id) ? (int) $parentCart->provider_id : null;
+        if (!$providerIdFromPlan) {
             $firstPlan = $lineRows[0]['plan'] ?? null;
-        }
-        $providerIdFromPlan = null;
-        if ($firstPlan && isset($firstPlan->provider_id)) {
-            $providerIdFromPlan = (int) $firstPlan->provider_id;
-        } else {
-            // If provider_id is not available from eager load, fallback to DB fetch.
-            $firstPlanId = $firstPlan->id ?? null;
-            if ($firstPlanId) {
-                $providerIdFromPlan = (int) (Plan::query()->where('id', $firstPlanId)->value('provider_id') ?? null);
+            if ($firstPlan && isset($firstPlan->provider_id)) {
+                $providerIdFromPlan = (int) $firstPlan->provider_id;
             }
         }
-        // If provider ID still not set, fallback to partnerId if required by system
         if (!$providerIdFromPlan) {
             $providerIdFromPlan = $partnerId;
         }
-        // ---------------------------------------------------------------
 
         // Not a final Place Order → keep PO/draft in cart only. Never insert into orders / SuperAdmin.
         if (!$this->wantsFinalPlace($request)) {
@@ -309,6 +304,10 @@ class OrderGenerationController extends Controller
             $draftOrder = $this->orders->newQuery()->whereKey($existingDraftId)->first();
             $draftPo = $this->orderPoDetails->newQuery()->where('order_id', $existingDraftId)->first();
 
+            $existingPoLink = $draftPo?->po_document_url ?? null;
+            $existingPoMasked = $draftPo?->po_document_url_for_user ?? $draftPo?->po_masked_document_url ?? ($existingPoLink ? str_replace('.pdf', '-masked.pdf', $existingPoLink) : null);
+            $existingPoNumber = $this->cleanPoNumberDisplay((string) ($draftPo?->po_number ?? ''));
+
             return response()->json([
                 'success' => true,
                 'message' => 'Order generated successfully.',
@@ -329,9 +328,32 @@ class OrderGenerationController extends Controller
                     'gst' => round((float) ($draftOrder->gst_amount ?? $cartGstAmount), 2),
                     'coupon_name' => $couponName,
                     'coupon_discount' => round((float) ($draftOrder->discount_amount ?? $cartDiscount), 2),
-                    'po_link' => $draftPo?->po_document_url ?? null,
-                    'po_number' => $draftPo?->po_number ?? null,
+                    'po_link' => $existingPoLink,
+                    // 'po_link_for_user' => $existingPoMasked,
+                    'po_masked_document_url' => $existingPoMasked,
+                    // 'po_masked_link' => $existingPoMasked,
+                    'po_number' => $existingPoNumber,
                     'cart_id' => $cartId,
+                    'documents' => ($existingPoNumber !== '' || !empty($existingPoLink)) ? array_values(array_filter([
+                        [
+                            'type' => 'purchase_order',
+                            'title' => 'Purchase Order',
+                            'name' => $existingPoNumber,
+                            'label' => $existingPoNumber,
+                            'po_number' => $existingPoNumber,
+                            'link' => $existingPoLink,
+                            'url' => $existingPoLink,
+                        ],
+                        !empty($existingPoMasked) ? [
+                            'type' => 'purchase_order_masked',
+                            'title' => 'Purchase Order (Masked)',
+                            'name' => $existingPoNumber,
+                            'label' => 'Masked PO',
+                            'po_number' => $existingPoNumber,
+                            'link' => $existingPoMasked,
+                            'url' => $existingPoMasked,
+                        ] : null,
+                    ])) : [],
                     'orders' => [[
                         'order_id' => $existingDraftId,
                         'order_no' => (string) ($draftOrder->order_no ?? ''),
@@ -345,8 +367,12 @@ class OrderGenerationController extends Controller
                         'coupon_name' => $couponName,
                         'coupon_discount' => round((float) ($draftOrder->discount_amount ?? $cartDiscount), 2),
                         'po' => [
-                            'po_number' => (string) ($draftPo?->po_number ?? ''),
+                            'po_number' => $existingPoNumber,
                             'journey_status' => (string) ($draftPo?->journey_status ?? 'po_pending'),
+                            'po_link' => $existingPoLink,
+                            // 'po_link_for_user' => $existingPoMasked,
+                            'po_masked_document_url' => $existingPoMasked,
+                            'po_masked_link' => $existingPoMasked,
                         ],
                     ]],
                 ],
@@ -399,6 +425,9 @@ class OrderGenerationController extends Controller
             ->computeSubscriptionEnd(Carbon::parse($subscriptionStartDate), $firstLine['plan'])
             ->toDateString();
         $licenseAddParentOrderId = 0;
+        $orderCategory = (string) ($validated['order_category'] ?? $request->input('order_category', 'new'));
+        $cartProRata = round((float) ($parentCart->pro_rata_adjustment ?? 0), 2);
+
         if ($orderCategory === 'addon') {
             $licenseAddParentOrderId = (int) ($parentCart->order_id ?? 0);
             if ($licenseAddParentOrderId > 0) {
@@ -549,6 +578,7 @@ class OrderGenerationController extends Controller
 
         $poLink = null;
         $poNumber = null;
+        $poLinkForUser = null;
         $poError = null;
         $order = null;
         $poRow = null;
@@ -560,10 +590,12 @@ class OrderGenerationController extends Controller
             if (!empty($poStored['ok'])) {
                 $poLink = $poStored['public_url'] ?? null;
                 $poNumber = $poStored['po_number'] ?? null;
+                $poLinkForUser = $poStored['public_url_for_user'] ?? $poRow?->po_document_url_for_user ?? $poRow?->po_masked_document_url ?? null;
             } else {
                 $poError = (string) ($poStored['error'] ?? 'PO link could not be created.');
                 $poLink = $poRow?->po_document_url ?? null;
                 $poNumber = $poRow?->po_number ?? null;
+                $poLinkForUser = $poRow?->po_document_url_for_user ?? $poRow?->po_masked_document_url ?? null;
             }
         } catch (\Throwable $e) {
             $poError = $e->getMessage();
@@ -575,6 +607,11 @@ class OrderGenerationController extends Controller
             $poRow = $this->orderPoDetails->newQuery()->where('order_id', $orderId)->first();
             $poLink = $poRow?->po_document_url ?? null;
             $poNumber = $poRow?->po_number ?? null;
+            $poLinkForUser = $poRow?->po_document_url_for_user ?? $poRow?->po_masked_document_url ?? null;
+        }
+
+        if (empty($poLinkForUser) && !empty($poLink)) {
+            $poLinkForUser = str_replace('.pdf', '-masked.pdf', $poLink);
         }
 
         $resolvedDomain = $this->resolveDomainNameForOrder($order, $cartId) ?: (string) ($domainName ?? '');
@@ -609,7 +646,7 @@ class OrderGenerationController extends Controller
             $remainingCartPlans = CartItem::query()->where('cart_id', $cartId)->count();
             if ($remainingDrafts === [] || $remainingCartPlans <= 0) {
                 CartItem::query()->where('cart_id', $cartId)->delete();
-                $this->carts->newQuery()->whereKey($cartId)->update(['status' => 'converted']);
+                app(PurchaseRequestService::class)->expireCartAfterOrderPlaced($cartId, $orderId);
                 // Successful purchase → wipe all draft links so getCartDetails shows empty / no draft.
                 $this->forgetDraftCartLink($cartId, 0);
                 $priorDraftIds = [];
@@ -706,6 +743,9 @@ class OrderGenerationController extends Controller
                     'po_number' => (string) ($poRow?->po_number ?? ''),
                     'journey_status' => (string) ($poRow?->journey_status ?? 'po_pending'),
                     'po_link' => $poLink,
+                    // 'po_link_for_user' => $poLinkForUser,
+                    'po_masked_document_url' => $poLinkForUser,
+                    'po_masked_link' => $poLinkForUser,
                 ],
             ];
             $plansOut[] = [
@@ -804,6 +844,9 @@ class OrderGenerationController extends Controller
                 'sign_required' => $signRequiredFlag,
                 'aadhaar_pending' => true,
                 'po_link' => $primaryDraftPo?->po_document_url ?? $poLink,
+                // 'po_link_for_user' => $primaryDraftPo?->po_document_url_for_user ?? $primaryDraftPo?->po_masked_document_url ?? $poLinkForUser,
+                'po_masked_document_url' => $primaryDraftPo?->po_document_url_for_user ?? $primaryDraftPo?->po_masked_document_url ?? $poLinkForUser,
+                'po_masked_link' => $primaryDraftPo?->po_document_url_for_user ?? $primaryDraftPo?->po_masked_document_url ?? $poLinkForUser,
                 'po_number' => $primaryDraftPo?->po_number ?? $poNumber,
                 'cart_id' => $cartId,
                 'company_name' => $companyName,
@@ -815,6 +858,9 @@ class OrderGenerationController extends Controller
                 'coupon_discount' => round((float) ($primaryDraftOrder->discount_amount ?? $cartDiscount), 2),
             ] : null,
             'po_link' => $poLink,
+            // 'po_link_for_user' => $poLinkForUser,
+            'po_masked_document_url' => $poLinkForUser,
+            'po_masked_link' => $poLinkForUser,
             'po_number' => $this->cleanPoNumberDisplay((string) ($poNumber ?? '')),
             'po_document_name' => $this->cleanPoNumberDisplay((string) ($poNumber ?? '')),
             'document_name' => $this->cleanPoNumberDisplay((string) ($poNumber ?? '')),
@@ -855,15 +901,26 @@ class OrderGenerationController extends Controller
         $responseData['subscriptionId'] = (string) ($responseData['subscription_id'] ?? '');
         $poClean = $this->cleanPoNumberDisplay((string) ($responseData['po_number'] ?? ''));
         if ($poClean !== '' || !empty($poLink)) {
-            $responseData['documents'] = [[
-                'type' => 'purchase_order',
-                'title' => 'Purchase Order',
-                'name' => $poClean,
-                'label' => $poClean,
-                'po_number' => $poClean,
-                'link' => $poLink,
-                'url' => $poLink,
-            ]];
+            $responseData['documents'] = array_values(array_filter([
+                [
+                    'type' => 'purchase_order',
+                    'title' => 'Purchase Order',
+                    'name' => $poClean,
+                    'label' => $poClean,
+                    'po_number' => $poClean,
+                    'link' => $poLink,
+                    'url' => $poLink,
+                ],
+                !empty($poLinkForUser) ? [
+                    'type' => 'purchase_order_masked',
+                    'title' => 'Purchase Order (Masked)',
+                    'name' => $poClean,
+                    'label' => 'Masked PO',
+                    'po_number' => $poClean,
+                    'link' => $poLinkForUser,
+                    'url' => $poLinkForUser,
+                ] : null,
+            ]));
         }
         if ($poError !== null && $poError !== '') {
             $responseData['po_error'] = $poError;
@@ -894,14 +951,23 @@ class OrderGenerationController extends Controller
                         )
                     )),
             'data' => $responseData,
-        ], $isDraft ? 200 : 201);
+        ], 200);
     }
 
     public function generateRenewOrder(Request $request): JsonResponse
     {
-        $this->normalizePoDocumentUpload($request);
+        if ($tooLarge = $this->requestEntityTooLargeResponseIfNeeded($request)) {
+            return $tooLarge;
+        }
 
-        $validated = $request->validate(array_merge([
+        try {
+            $this->normalizePoDocumentUpload($request);
+        } catch (PostTooLargeException $e) {
+            return $this->requestEntityTooLargeResponse();
+        }
+
+        try {
+            $validated = $request->validate(array_merge([
             'partner_id' => ['required', 'integer', Rule::exists(Partner::class, 'id')],
             'order_id' => ['nullable', 'integer', Rule::exists(Order::class, 'id')],
             'subscription_id' => ['nullable', 'integer', Rule::exists(Order::class, 'id')],
@@ -918,18 +984,20 @@ class OrderGenerationController extends Controller
             'finalize' => ['nullable', 'boolean'],
             'confirm_place' => ['nullable', 'boolean'],
         ], $this->poDocumentValidationRules(false)));
+        } catch (ValidationException $e) {
+            if ($this->isRequestEntityTooLargeValidation($e)) {
+                return $this->requestEntityTooLargeResponse();
+            }
+            throw $e;
+        }
 
         $partnerId = (int) $validated['partner_id'];
-        $poMode = app(\App\Services\OrderPoDocumentService::class)
-            ->normalizeMode((string) ($validated['po_mode'] ?? 'generated'));
-        if ($request->hasFile('po_document')) {
-            $poMode = \App\Services\OrderPoDocumentService::MODE_UPLOADED;
-        }
         // eSign removed — Place Order is the only gate.
         $signRequired = false;
 
         $subscriptionIdHint = (int) ($validated['subscription_id'] ?? $validated['order_id'] ?? 0);
         $cartId = (int) ($validated['main_cart_id'] ?? $validated['cart_id'] ?? 0);
+        $poMode = $this->resolveRequestedPoMode($request, $cartId);
         $uploadError = $this->storeUploadedPoOnCartIfNeeded($request, $cartId, $poMode);
         if ($uploadError !== null) {
             return $uploadError;
@@ -992,8 +1060,7 @@ class OrderGenerationController extends Controller
 
             $this->orders->newQuery()->whereKey($existingDraftId)->update(['status' => self::STATUS_PROCESSING]);
             if ($cartId > 0) {
-                app(PartnerCartService::class)->clearCartPendingAadhaar($cartId);
-                $this->carts->newQuery()->whereKey($cartId)->update(['status' => 'converted']);
+                app(PurchaseRequestService::class)->expireCartAfterOrderPlaced($cartId, $existingDraftId);
                 $this->forgetDraftCartLink($cartId, $existingDraftId);
             }
             $this->sendProcessingOrderNotifications($existingDraftId);
@@ -1029,15 +1096,17 @@ class OrderGenerationController extends Controller
             ], 200);
         }
 
-        if (!empty($validated['main_cart_id'])) {
-            $cartStatus = (string) $this->carts->newQuery()
-                ->where('partner_id', $partnerId)
-                ->whereKey((int) $validated['main_cart_id'])
-                ->value('status');
-            if (strtolower($cartStatus) === 'converted') {
+        if ($cartId > 0) {
+            $renewCart = $this->carts->newQuery()->whereKey($cartId)->first();
+            $alreadyPlacedMsg = app(PurchaseRequestService::class)->cartAlreadyPlacedMessage($renewCart);
+            if ($alreadyPlacedMsg !== null) {
                 return response()->json([
                     'success' => false,
-                    'message' => 'Order already created for this cart.',
+                    'message' => $alreadyPlacedMsg,
+                    'data' => [
+                        'main_cart_id' => $cartId,
+                        'status' => (string) ($renewCart->status ?? ''),
+                    ],
                 ], 422);
             }
         }
@@ -1268,13 +1337,8 @@ class OrderGenerationController extends Controller
             $this->rememberDraftCartLink($orderId, $cartId);
         } elseif ($cartId > 0 && in_array($orderStatus, [self::STATUS_PROCESSING, self::STATUS_PENDING], true)) {
             app(PartnerCartService::class)->clearSupersededConvertedCarts($partnerId, Cart::TYPE_RENEW, $cartId);
-            app(PartnerCartService::class)->clearCartPendingAadhaar($cartId);
+            app(PurchaseRequestService::class)->expireCartAfterOrderPlaced($cartId, $orderId);
             $this->rememberDraftCartLink($orderId, $cartId);
-            $cartUpdate = ['status' => 'converted'];
-            if (Schema::connection('pgsql_billing')->hasColumn('carts', 'order_id')) {
-                $cartUpdate['order_id'] = $orderId;
-            }
-            $this->carts->newQuery()->whereKey($cartId)->update($cartUpdate);
             if (Schema::connection('pgsql_billing')->hasColumn('orders', 'cart_id')) {
                 $this->orders->newQuery()->whereKey($orderId)->update(['cart_id' => $cartId]);
             }
@@ -1323,14 +1387,23 @@ class OrderGenerationController extends Controller
                     ? 'Renewal order generated with uploaded PO.'
                     : 'Renewal order generated successfully.'),
             'data' => $renewData,
-        ], 201);
+        ], $renewFinalPlaceFailed ? 422 : 200);
     }
 
     public function generateUpgradeOrder(Request $request): JsonResponse
     {
-        $this->normalizePoDocumentUpload($request);
+        if ($tooLarge = $this->requestEntityTooLargeResponseIfNeeded($request)) {
+            return $tooLarge;
+        }
 
-        $validated = $request->validate(array_merge([
+        try {
+            $this->normalizePoDocumentUpload($request);
+        } catch (PostTooLargeException $e) {
+            return $this->requestEntityTooLargeResponse();
+        }
+
+        try {
+            $validated = $request->validate(array_merge([
             'partner_id' => ['required', 'integer', Rule::exists(Partner::class, 'id')],
             'main_cart_id' => ['nullable', 'integer', Rule::exists(Cart::class, 'id')],
             'order_sub_id' => ['nullable', 'integer'],
@@ -1343,13 +1416,14 @@ class OrderGenerationController extends Controller
             'finalize' => ['nullable', 'boolean'],
             'confirm_place' => ['nullable', 'boolean'],
         ], $this->poDocumentValidationRules(false)));
+        } catch (ValidationException $e) {
+            if ($this->isRequestEntityTooLargeValidation($e)) {
+                return $this->requestEntityTooLargeResponse();
+            }
+            throw $e;
+        }
 
         $partnerId = (int) $validated['partner_id'];
-        $poMode = app(\App\Services\OrderPoDocumentService::class)
-            ->normalizeMode((string) ($validated['po_mode'] ?? 'generated'));
-        if ($request->hasFile('po_document')) {
-            $poMode = \App\Services\OrderPoDocumentService::MODE_UPLOADED;
-        }
         $orderSubId = (int) ($validated['order_sub_id'] ?? $request->input('order_sub_id', 0));
         $cart = $this->resolvePlanChangeCart($partnerId, $validated, $request);
 
@@ -1360,6 +1434,12 @@ class OrderGenerationController extends Controller
             return $this->fail("{$label} cart not found. Add plan to cart first.", 422);
         }
 
+        $alreadyPlacedMsg = app(PurchaseRequestService::class)->cartAlreadyPlacedMessage($cart);
+        if ($alreadyPlacedMsg !== null) {
+            return $this->fail($alreadyPlacedMsg, 422);
+        }
+
+        $poMode = $this->resolveRequestedPoMode($request, (int) $cart->id);
         $uploadError = $this->storeUploadedPoOnCartIfNeeded($request, (int) $cart->id, $poMode);
         if ($uploadError !== null) {
             return $uploadError;
@@ -1496,6 +1576,7 @@ class OrderGenerationController extends Controller
         }
 
         $upgradeService = app(B2bSubscriptionUpgradeService::class);
+        $subscriptionId = 0;
 
         try {
             $subscriptionId = (int) ($cart->order_id ?? 0);
@@ -1541,6 +1622,7 @@ class OrderGenerationController extends Controller
                 'taxable_amount' => $cartTaxable,
                 'gst_amount' => $cartGst > 0 ? $cartGst : $calc['gst_amount'],
                 'payable_amount' => $cartPayable > 0 ? $cartPayable : $calc['payable_amount'],
+                'skip_credit_check' => true,
                 'skip_invoice' => true,
                 'force_pending' => true,
             ];
@@ -1567,6 +1649,7 @@ class OrderGenerationController extends Controller
         $order = $result['order'];
         $orderId = (int) ($order->id ?? 0);
         $previousSubId = 0;
+        $parentSubscriptionId = $subscriptionId;
 
         try {
             if ($orderId > 0) {
@@ -1574,15 +1657,14 @@ class OrderGenerationController extends Controller
                 if ($previousSubId <= 0 && $orderSubId > 0) {
                     $previousSubId = $orderSubId;
                 }
-                if ($previousSubId <= 0 && $subscriptionId > 0) {
+                if ($previousSubId <= 0 && $parentSubscriptionId > 0) {
                     $previousSubId = (int) OrderItem::query()
-                        ->where('order_id', $subscriptionId)
+                        ->where('order_id', $parentSubscriptionId)
                         ->where('status', '!=', 'delete')
                         ->orderBy('id')
                         ->value('id');
                 }
 
-                // Persist link on the CH order itself (needed when parent_order_sub_id was missing).
                 if ($previousSubId > 0 && (int) ($order->parent_order_sub_id ?? 0) <= 0) {
                     $this->orders->newQuery()->whereKey($orderId)->update([
                         'parent_order_sub_id' => $previousSubId,
@@ -1607,8 +1689,7 @@ class OrderGenerationController extends Controller
             $poNumber = null;
             $poError = null;
 
-            // Keep cart items until Place Order finishes successfully (convert after order + PO).
-            $baseOrderId = (int) ($order->parent_order_id ?? $subscriptionId);
+            $baseOrderId = (int) ($order->parent_order_id ?? $parentSubscriptionId);
             if ($orderId > 0 && $baseOrderId > 0) {
                 try {
                     $baseOrder = Order::query()->find($baseOrderId);
@@ -1638,7 +1719,6 @@ class OrderGenerationController extends Controller
                 }
             }
 
-            // Always sync previous_order_sub_id after item seed (create path used to miss this).
             if ($orderId > 0 && $previousSubId > 0) {
                 OrderItem::query()
                     ->where('order_id', $orderId)
@@ -1682,8 +1762,6 @@ class OrderGenerationController extends Controller
                 throw new \RuntimeException($poError);
             }
 
-            // Finalize only after PO + items succeed — then move to processing.
-            // Downgrade: always set a fresh subscription term (today → +duration). Do not keep parent dates.
             if ($orderId > 0) {
                 $statusUpdate = ['status' => self::STATUS_PROCESSING];
                 if ($isDowngrade) {
@@ -1711,7 +1789,6 @@ class OrderGenerationController extends Controller
 
             $orderRow = $orderId > 0 ? $this->orders->newQuery()->whereKey($orderId)->first() : null;
 
-            // Place succeeded — convert this upgrade/partial-upgrade cart so the email link cannot reuse it.
             if ($cartId > 0 && $orderId > 0) {
                 try {
                     app(PartnerCartService::class)->clearSupersededConvertedCarts(
@@ -1734,15 +1811,12 @@ class OrderGenerationController extends Controller
                     (int) ($validated['main_cart_id'] ?? $request->input('main_cart_id') ?? 0),
                     (int) ($request->input('cart_id') ?? 0),
                 ])));
-                Cart::query()
-                    ->whereIn('id', $cartIdsToConvert)
-                    ->where('partner_id', $partnerId)
-                    ->update(['status' => Cart::STATUS_CONVERTED]);
+                $prService = app(PurchaseRequestService::class);
+                foreach ($cartIdsToConvert as $cid) {
+                    $prService->expireCartAfterOrderPlaced((int) $cid, $orderId);
+                }
 
                 try {
-                    if (Schema::connection('pgsql_billing')->hasColumn('carts', 'order_id')) {
-                        Cart::query()->whereKey($cartId)->update(['order_id' => $orderId]);
-                    }
                     if (Schema::connection('pgsql_billing')->hasColumn('orders', 'cart_id')) {
                         $this->orders->newQuery()->whereKey($orderId)->update(['cart_id' => $cartId]);
                     }
@@ -1755,7 +1829,6 @@ class OrderGenerationController extends Controller
                 }
             }
 
-            // Send processing notifications for upgrade/downgrade orders
             if ($orderRow) {
                 $this->sendProcessingOrderNotifications($orderId);
             }
@@ -1772,16 +1845,16 @@ class OrderGenerationController extends Controller
                 $plan
             );
             $billingCycle = (string) ($billingPayload['billing_cycle'] ?? '12 Months');
-            $subscriptionId = '';
+            $subscriptionDisplay = '';
             $orderItemRow = $orderId > 0
                 ? OrderItem::query()->where('order_id', $orderId)->orderBy('id')->first()
                 : null;
             if ($orderItemRow) {
-                $subscriptionId = $this->normalizeSubscriptionIdDisplay(
+                $subscriptionDisplay = $this->normalizeSubscriptionIdDisplay(
                     trim((string) ($orderItemRow->subscription_id ?? ''))
                 );
-                if ($subscriptionId === '') {
-                    $subscriptionId = $this->ensureOrderItemSubscriptionId($orderItemRow);
+                if ($subscriptionDisplay === '') {
+                    $subscriptionDisplay = $this->ensureOrderItemSubscriptionId($orderItemRow);
                 }
             }
             $summary = $result['summary'] ?? $calc ?? [];
@@ -1817,8 +1890,8 @@ class OrderGenerationController extends Controller
                 'gst_amount' => $gstAmount,
                 'domain_name' => $domainName,
                 'domain' => $domainName,
-                'subscription_id' => $subscriptionId,
-                'subscription_no' => $subscriptionId,
+                'subscription_id' => $subscriptionDisplay,
+                'subscription_no' => $subscriptionDisplay,
                 'billing_cycle' => $billingCycle,
                 'duration' => $billingCycle,
                 'subscription_start_date' => $billingPayload['subscription_start_date'] ?? null,
@@ -1856,8 +1929,8 @@ class OrderGenerationController extends Controller
                 'base_order_category' => (string) ($baseOrderAfter->order_category ?? ''),
                 'domain_name' => $domainName,
                 'domain' => $domainName,
-                'subscription_id' => $subscriptionId,
-                'subscription_no' => $subscriptionId,
+                'subscription_id' => $subscriptionDisplay,
+                'subscription_no' => $subscriptionDisplay,
                 'billing_cycle' => $billingCycle,
                 'billingCycle' => $billingCycle,
                 'duration' => $billingCycle,
@@ -1881,18 +1954,21 @@ class OrderGenerationController extends Controller
                 'order_sub_id' => $previousSubId > 0 ? $previousSubId : ($orderSubId > 0 ? $orderSubId : null),
                 'summary' => $summary,
             ];
+
             return response()->json([
                 'success' => true,
-                'message' => "{$changeLabel} order generated successfully.",
+                'message' => $poMode === \App\Services\OrderPoDocumentService::MODE_UPLOADED
+                    ? "{$changeLabel} order generated with uploaded PO."
+                    : "{$changeLabel} order generated successfully.",
                 'data' => $upgradeData,
-            ], 201);
+            ], 200);
         } catch (\Throwable $e) {
             if ($orderId > 0) {
                 $this->rollbackFailedPlaceOrderAttempt(
                     $partnerId,
                     $cartId,
                     $orderId,
-                    $subscriptionId > 0 ? $subscriptionId : null
+                    $parentSubscriptionId > 0 ? $parentSubscriptionId : null
                 );
             }
 
@@ -1921,10 +1997,6 @@ class OrderGenerationController extends Controller
         }
     }
 
-    /**
-     * Send notifications for processing orders
-     * This is called when order is in 'processing' state
-     */
     public function sendProcessingOrderNotifications(int $orderId): void
     {
         $order = $this->orders->newQuery()->whereKey($orderId)->first();
@@ -2015,11 +2087,6 @@ class OrderGenerationController extends Controller
             return;
         }
 
-        // New orders are notified after activation, when the invoice PDF exists.
-        if (strtolower(trim($category)) === WhatsAppService::CATEGORY_NEW) {
-            return;
-        }
-
         try {
             $orderNo = (string) ($order->order_no ?? $order->id ?? '');
             $amount = round((float) (
@@ -2029,38 +2096,19 @@ class OrderGenerationController extends Controller
                 ?? 0
             ), 2);
 
-            // Get plan name
-            $planName = (string) ($order->plan_name ?? '');
-            if ($planName === '' && !empty($order->plan_id)) {
-                $planName = (string) ($this->plans->newQuery()->whereKey((int) $order->plan_id)->value('name') ?? '');
-            }
-
-            // WhatsApp: text/template only — no invoice/PO attachment
-            $context = [
+            // Place → processing: always processing template (never renew/upgrade).
+            // Renew confirmation WhatsApp is sent only when SuperAdmin activates.
+            $waOk = $this->whatsAppService->sendOrderProcessing($mobile, $orderNo, [
                 'amount' => $amount,
-                'plan_name' => $planName,
-                'details' => 'Your order is being processed',
-                'transaction_id' => $orderNo,
                 'status' => 'processing',
-            ];
-            if (in_array($category, [
-                WhatsAppService::CATEGORY_RENEWAL,
-                WhatsAppService::CATEGORY_UPGRADE,
-                WhatsAppService::CATEGORY_DOWNGRADE,
-            ], true) && !empty($order->subscription_end_date)) {
-                try {
-                    $context['end_date'] = Carbon::parse((string) $order->subscription_end_date)->format('d M, Y');
-                } catch (\Throwable $e) {
-                    $context['end_date'] = (string) $order->subscription_end_date;
-                }
-            }
-
-            $this->whatsAppService->sendOrderNotification(
-                $mobile,
-                $orderNo,
-                $category !== '' ? $category : WhatsAppService::CATEGORY_PROCESSING,
-                $context
-            );
+            ]);
+            Log::info('order_processing_whatsapp_result', [
+                'partner_id' => $partnerId,
+                'order_id' => (int) ($order->id ?? 0),
+                'order_no' => $orderNo,
+                'category' => $category,
+                'success' => $waOk,
+            ]);
         } catch (\Throwable $e) {
             Log::warning('order_processing_whatsapp_failed', [
                 'partner_id' => $partnerId,
@@ -2087,15 +2135,6 @@ class OrderGenerationController extends Controller
         }
 
         $userEmail = trim((string) ($partner->email ?? ''));
-        // Fallback: customer email on the order when partner email is missing.
-        if ($userEmail === '' || !filter_var($userEmail, FILTER_VALIDATE_EMAIL)) {
-            $customerId = (int) ($order->user_id ?? 0);
-            if ($customerId > 0) {
-                $userEmail = trim((string) (
-                    $this->customers->newQuery()->whereKey($customerId)->value('email') ?? ''
-                ));
-            }
-        }
         if ($userEmail === '' || !filter_var($userEmail, FILTER_VALIDATE_EMAIL)) {
             Log::warning('order_processing_email_skip_invalid_email', [
                 'partner_id' => $partnerId,
@@ -2865,8 +2904,9 @@ class OrderGenerationController extends Controller
     {
         $this->normalizePoDocumentUpload($request);
         $poService = app(\App\Services\OrderPoDocumentService::class);
+        $poMode = $poService->normalizeMode($poMode);
 
-        // Fresh file on this request wins.
+        // Fresh uploaded PDF always wins, even if FE sent po_mode=generated.
         if ($request->hasFile('po_document')) {
             return $poService->attachUploadedPo(
                 $orderId,
@@ -2876,8 +2916,12 @@ class OrderGenerationController extends Controller
             );
         }
 
-        // Place Order after cart draft: reuse the PO already saved on the cart
-        // (do not regenerate a system PDF over an uploaded partner PO).
+        // Explicit generate mode: create a fresh system PO when no file was sent.
+        if ($poMode === \App\Services\OrderPoDocumentService::MODE_GENERATED) {
+            return $this->createOrderPo($orderId, true);
+        }
+
+        // Upload mode only: reuse PO already saved on the cart (partner-uploaded).
         $cartId = (int) ($request->input('main_cart_id') ?? $request->input('cart_id') ?? 0);
         if ($cartId <= 0 && $orderId > 0) {
             $cartId = (int) (Cache::get('draft_order_cart_' . $orderId, 0) ?: 0);
@@ -2902,7 +2946,7 @@ class OrderGenerationController extends Controller
             return ['ok' => false, 'error' => 'Please upload a PDF purchase order.'];
         }
 
-        return $this->createOrderPo($orderId);
+        return $this->createOrderPo($orderId, true);
     }
 
     /**
@@ -3016,13 +3060,14 @@ class OrderGenerationController extends Controller
     }
 
     /** @return array{ok: bool, public_url?: string, po_number?: string, error?: string} */
-    protected function createOrderPo(int $orderId): array
+    protected function createOrderPo(int $orderId, bool $forceGenerate = false): array
     {
         if ($orderId <= 0) {
             return ['ok' => false, 'error' => 'Invalid order id for PO generation.'];
         }
 
-        if (app(\App\Services\OrderPoDocumentService::class)->isUploadedPo($orderId)) {
+        // When forceGenerate=true (po_mode=generated), ignore any previously uploaded PO.
+        if (!$forceGenerate && app(\App\Services\OrderPoDocumentService::class)->isUploadedPo($orderId)) {
             $poRow = $this->orderPoDetails->newQuery()->where('order_id', $orderId)->first();
 
             return [
@@ -3075,6 +3120,12 @@ class OrderGenerationController extends Controller
             $publicUrl = (string) $stored['public_url'];
             $poNumber = trim((string) ($stored['po_number'] ?? $poNumber));
 
+            // Generate masked PO PDF for user sharing (sensitive details masked with 'XXXX')
+            $storedMasked = $billing->saveOrderPoPdfDocument($orderId, true);
+            $poLinkForUser = !empty($storedMasked['public_url'])
+                ? (string) $storedMasked['public_url']
+                : str_replace('.pdf', '-masked.pdf', $publicUrl);
+
             // PDF ready = PO step done. No Aadhaar needed → journey complete (placed).
             if ($aadhaarVerified || !$signRequired) {
                 $journeyStatus = 'placed';
@@ -3085,6 +3136,8 @@ class OrderGenerationController extends Controller
             $poUpdate = [
                 'po_number' => $poNumber,
                 'po_document_url' => $publicUrl,
+                'po_document_url_for_user' => $poLinkForUser,
+                'po_masked_document_url' => $poLinkForUser,
                 'journey_status' => $journeyStatus,
                 'po_mode' => 'generated',
                 'updated_at' => now(),
@@ -3095,6 +3148,14 @@ class OrderGenerationController extends Controller
                 $poUpdate['sign_required'] = $signRequired ? 'yes' : 'no';
             } else {
                 $poUpdate['status'] = 'processing';
+            }
+
+            $cols = Schema::connection($this->orderPoDetails->getConnectionName())->getColumnListing('order_po_details');
+            if (!in_array('po_document_url_for_user', $cols, true)) {
+                unset($poUpdate['po_document_url_for_user']);
+            }
+            if (!in_array('po_masked_document_url', $cols, true)) {
+                unset($poUpdate['po_masked_document_url']);
             }
 
             if ($poRow) {
@@ -3123,6 +3184,7 @@ class OrderGenerationController extends Controller
             return [
                 'ok' => true,
                 'public_url' => $publicUrl,
+                'public_url_for_user' => $poLinkForUser,
                 'po_number' => $poNumber,
                 'po_mode' => 'generated',
             ];
@@ -3791,11 +3853,21 @@ class OrderGenerationController extends Controller
             'success' => true,
             'message' => (string) ($otpResult['message'] ?? 'Aadhaar verified successfully. Order generated.'),
             'data' => $data,
-        ], $newOrderId > 0 ? 201 : 200);
+        ], 200);
     }
 
     public function placeOrderWithoutAadhaar(Request $request): JsonResponse
     {
+        if ($tooLarge = $this->requestEntityTooLargeResponseIfNeeded($request)) {
+            return $tooLarge;
+        }
+
+        try {
+            $this->normalizePoDocumentUpload($request);
+        } catch (PostTooLargeException $e) {
+            return $this->requestEntityTooLargeResponse();
+        }
+
         // Normalize FE quirks: order_id may be cart_id for drafts (is_temp_order).
         $rawOrderId = $request->input('order_id', $request->input('ordId', data_get($request->all(), 'data.order_id')));
         $maybeCartFromOrderId = (int) ($rawOrderId ?? 0);
@@ -3868,15 +3940,24 @@ class OrderGenerationController extends Controller
             ]);
         }
 
-        $validated = $request->validate([
-            'partner_id' => ['nullable', 'integer', 'min:1'],
-            'main_cart_id' => ['nullable', 'integer', 'min:1'],
-            'cart_id' => ['nullable', 'integer', 'min:1'],
-            'pending_ref_id' => ['nullable', 'string', 'max:64'],
-            'temp_order_no' => ['nullable', 'string', 'max:64'],
-            'order_no' => ['nullable', 'string', 'max:64'],
-            'po_mode' => ['nullable', 'in:generated,uploaded'],
-        ]);
+        try {
+            $validated = $request->validate(array_merge([
+                'partner_id' => ['nullable', 'integer', 'min:1'],
+                'main_cart_id' => ['nullable', 'integer', 'min:1'],
+                'cart_id' => ['nullable', 'integer', 'min:1'],
+                'pending_ref_id' => ['nullable', 'string', 'max:64'],
+                'temp_order_no' => ['nullable', 'string', 'max:64'],
+                'order_no' => ['nullable', 'string', 'max:64'],
+                'po_mode' => ['nullable', 'in:generated,uploaded'],
+                'po_number' => ['nullable', 'string', 'max:100'],
+                'po_date' => ['nullable', 'date'],
+            ], $this->poDocumentValidationRules(false)));
+        } catch (ValidationException $e) {
+            if ($this->isRequestEntityTooLargeValidation($e)) {
+                return $this->requestEntityTooLargeResponse();
+            }
+            throw $e;
+        }
 
         $partnerId = (int) ($validated['partner_id'] ?? $partnerId);
         $cartId = (int) ($validated['main_cart_id'] ?? $validated['cart_id'] ?? $cartId);
@@ -4024,12 +4105,17 @@ class OrderGenerationController extends Controller
             'finalize' => 1,
             'confirm_place' => 1,
         ];
-        $poMode = $validated['po_mode'] ?? $request->input('po_mode');
-        if ($poMode !== null && $poMode !== '') {
-            $merge['po_mode'] = $poMode;
+        $poMode = $this->resolveRequestedPoMode($request, $cartId);
+        $uploadError = $this->storeUploadedPoOnCartIfNeeded($request, $cartId, $poMode);
+        if ($uploadError !== null) {
+            return $uploadError;
         }
+        $savedCartPoMeta = $cartService->getCartPoMeta($cartId);
+        $merge['po_mode'] = $poMode;
         if ($request->filled('po_number')) {
             $merge['po_number'] = $request->input('po_number');
+        } elseif (!empty($savedCartPoMeta['po_number'])) {
+            $merge['po_number'] = $savedCartPoMeta['po_number'];
         }
         if ($request->filled('po_date')) {
             $merge['po_date'] = $request->input('po_date');
@@ -4135,7 +4221,9 @@ class OrderGenerationController extends Controller
                 'sign_required' => 'no',
             ]);
 
-            $cartPoMeta = $cartService->getCartPoMeta($cartId);
+            $cartPoMeta = (is_array($savedCartPoMeta) && ($savedCartPoMeta['po_link'] ?? '') !== '')
+                ? $savedCartPoMeta
+                : $cartService->getCartPoMeta($cartId);
             if (($cartPoMeta['po_mode'] ?? '') === 'uploaded' && ($cartPoMeta['po_link'] ?? '') !== '') {
                 $stored = app(\App\Services\OrderPoDocumentService::class)->applyStoredUploadedPoToOrder(
                     $newOrderId,
@@ -4145,7 +4233,9 @@ class OrderGenerationController extends Controller
                 );
                 if (!empty($stored['ok'])) {
                     $data['po_link'] = $stored['public_url'] ?? ($data['po_link'] ?? null);
+                    $data['final_po_link'] = $data['po_link'];
                     $data['po_number'] = (string) ($stored['po_number'] ?? ($data['po_number'] ?? ''));
+                    $data['po_mode'] = \App\Services\OrderPoDocumentService::MODE_UPLOADED;
                 }
             }
         }
@@ -4222,6 +4312,7 @@ class OrderGenerationController extends Controller
         );
 
         $poNumberClean = $this->cleanPoNumberDisplay((string) ($data['po_number'] ?? ''));
+        $data['po_mode'] = (string) ($data['po_mode'] ?? $poMode ?? 'generated');
         $data['po_number'] = $poNumberClean;
         $data['po_document_name'] = $poNumberClean;
         $data['document_name'] = $poNumberClean;
@@ -4320,11 +4411,13 @@ class OrderGenerationController extends Controller
             }
         }
 
+        // Always 200 on success — load/monitoring tools often assert only HTTP 200
+        // (201 Created is valid REST but gets counted as failure in many load configs).
         return response()->json([
             'success' => true,
             'message' => (string) ($createBody['message'] ?? 'Order placed successfully.'),
             'data' => $data,
-        ], $newOrderId > 0 ? 201 : ($createResponse->getStatusCode() ?: 200));
+        ], 200);
     }
 
     /**
@@ -5254,15 +5347,27 @@ class OrderGenerationController extends Controller
         $this->markCartPendingAadhaar($cartId, $flow);
 
         $poLink = null;
+        $poLinkForUser = null;
         $poNumber = null;
         $poError = null;
 
         $pendingRef = null;
         if ($cartId > 0) {
-            $poResult = $this->createCartPoWithoutOrder($cartId, true);
+            $requestedPoMode = app(\App\Services\OrderPoDocumentService::class)
+                ->normalizeMode((string) ($extra['po_mode'] ?? 'generated'));
+            $poResult = $this->createCartPoWithoutOrder($cartId, true, $requestedPoMode);
             $poLink = $poResult['po_link'] ?? null;
+            $poLinkForUser = $poResult['po_link_for_user'] ?? null;
             $poNumber = $poResult['po_number'] ?? null;
             $poError = $poResult['error'] ?? null;
+
+            if (empty($poLinkForUser)) {
+                $meta = app(PartnerCartService::class)->getCartPoMeta($cartId);
+                $poLinkForUser = $meta['po_masked_document_url'] ?? null;
+            }
+            if (empty($poLinkForUser) && !empty($poLink)) {
+                $poLinkForUser = str_replace('.pdf', '-masked.pdf', $poLink);
+            }
 
             $cartRow = $this->carts->newQuery()->whereKey($cartId)->first();
             $partnerIdForRef = (int) ($cartRow->partner_id ?? 0);
@@ -5271,9 +5376,32 @@ class OrderGenerationController extends Controller
             }
         }
 
-        $cartTotals = $cartId > 0 ? $this->carts->newQuery()->whereKey($cartId)->first() : null;
+        // carts.subtotal may not exist on older billing schemas — pick safe columns only.
+        $cartTotals = null;
+        $subtotal = round((float) ($extra['subtotal'] ?? 0), 2);
+        $gstAmount = round((float) ($extra['gst_amount'] ?? 0), 2);
+        $discountAmount = round((float) ($extra['discount_amount'] ?? 0), 2);
+        $totalAmount = round((float) ($extra['total_amount'] ?? $extra['grand_total'] ?? 0), 2);
+        if ($cartId > 0 && (!isset($extra['subtotal']) || !isset($extra['total_amount']))) {
+            $cartCols = ['id', 'gst_amount', 'discount_amount', 'grand_total'];
+            if (Schema::connection('pgsql_billing')->hasColumn('carts', 'subtotal')) {
+                $cartCols[] = 'subtotal';
+            }
+            $cartTotals = $this->carts->newQuery()->whereKey($cartId)->first($cartCols);
+            if ($cartTotals) {
+                $gstAmount = round((float) ($cartTotals->gst_amount ?? $gstAmount), 2);
+                $discountAmount = round((float) ($cartTotals->discount_amount ?? $discountAmount), 2);
+                $totalAmount = round((float) ($cartTotals->grand_total ?? $totalAmount), 2);
+                if (isset($cartTotals->subtotal)) {
+                    $subtotal = round((float) $cartTotals->subtotal, 2);
+                } elseif ($subtotal <= 0 && $totalAmount > 0) {
+                    $subtotal = round(max(0, $totalAmount - $gstAmount + $discountAmount), 2);
+                }
+            }
+        }
         // Until Place Order: expose cart_id as ordId so FE can call place with that id.
         $tempOrdId = $cartId > 0 ? $cartId : 0;
+        $poNumberClean = $this->cleanPoNumberDisplay((string) ($poNumber ?? ''));
 
         // Temp PND only — never a real orders-table row / TNX order_no.
         $responseData = array_merge([
@@ -5294,13 +5422,16 @@ class OrderGenerationController extends Controller
             'company_name' => $companyName,
             'subscription_id' => '',
             'po_link' => $poLink,
-            'po_number' => $poNumber,
+            // 'po_link_for_user' => $poLinkForUser,
+            'po_masked_document_url' => $poLinkForUser,
+            'po_masked_link' => $poLinkForUser,
+            'po_number' => $poNumberClean,
             'cart_id' => $cartId > 0 ? $cartId : null,
-            'subtotal' => round((float) ($cartTotals->subtotal ?? 0), 2),
-            'gst_amount' => round((float) ($cartTotals->gst_amount ?? 0), 2),
-            'discount_amount' => round((float) ($cartTotals->discount_amount ?? 0), 2),
-            'total_amount' => round((float) ($cartTotals->grand_total ?? 0), 2),
-            'plan_amount' => round((float) ($cartTotals->subtotal ?? $cartTotals->grand_total ?? 0), 2),
+            'subtotal' => $subtotal,
+            'gst_amount' => $gstAmount,
+            'discount_amount' => $discountAmount,
+            'total_amount' => $totalAmount,
+            'plan_amount' => $subtotal > 0 ? $subtotal : $totalAmount,
             'plans' => [],
             'orders' => [],
         ], $extra);
@@ -5317,10 +5448,12 @@ class OrderGenerationController extends Controller
         $responseData['place_order_required'] = true;
         $responseData['order_id'] = $tempOrdId;
         $responseData['ordId'] = $tempOrdId;
-        if ($poLink) {
-            $responseData['po_link'] = $poLink;
-            $responseData['po_number'] = $poNumber;
-        }
+        $responseData['po_link'] = $poLink;
+        // $responseData['po_link_for_user'] = $poLinkForUser;
+        $responseData['po_masked_document_url'] = $poLinkForUser;
+        // $responseData['po_masked_link'] = $poLinkForUser;
+        $responseData['po_number'] = $poNumberClean;
+
         $cartPoMeta = $cartId > 0 ? app(PartnerCartService::class)->getCartPoMeta($cartId) : null;
         if ($cartPoMeta !== null) {
             $responseData['po_mode'] = (string) ($cartPoMeta['po_mode'] ?? ($extra['po_mode'] ?? 'generated'));
@@ -5331,91 +5464,71 @@ class OrderGenerationController extends Controller
             $responseData['temp_order_no'] = $pendingRef;
         }
 
+        $docs = [];
+        if ($poNumberClean !== '' || !empty($poLink)) {
+            $docs[] = [
+                'type' => 'purchase_order',
+                'title' => 'Purchase Order',
+                'name' => $poNumberClean,
+                'label' => $poNumberClean,
+                'po_number' => $poNumberClean,
+                'link' => $poLink,
+                'url' => $poLink,
+            ];
+            if (!empty($poLinkForUser)) {
+                $docs[] = [
+                    'type' => 'purchase_order_masked',
+                    'title' => 'Purchase Order (Masked)',
+                    'name' => $poNumberClean,
+                    'label' => 'Masked PO',
+                    'po_number' => $poNumberClean,
+                    'link' => $poLinkForUser,
+                    'url' => $poLinkForUser,
+                ];
+            }
+        }
+        $responseData['documents'] = $docs;
+
         if ($poError !== null && $poError !== '') {
             $responseData['po_error'] = $poError;
         }
 
-        // Review Order / order-details: always expose enrollment type on draft cart responses.
-        if (trim((string) ($responseData['enrollment_type'] ?? '')) === '') {
-            $responseData['enrollment_type'] = $this->resolveEnrollmentType(
-                $cartTotals,
-                (string) ($extra['order_category'] ?? $extra['order_type'] ?? $flow ?? '')
-            );
-        }
-        $responseData['order_type'] = (string) (
-            $responseData['order_type']
-            ?? $extra['order_category']
-            ?? $extra['order_type']
-            ?? ($cartTotals->type ?? $flow)
-            ?? 'new'
-        );
-
-        // Always expose domain + remaining_value on root + each plan (cart → parent subscription fallback).
-        $domainName = trim((string) ($responseData['domain_name'] ?? $responseData['domain'] ?? ''));
-        if ($domainName === '' && $cartId > 0) {
-            $domainName = $this->resolveDomainNameForOrder(null, $cartId);
-            if ($domainName === '') {
-                $parentId = (int) ($responseData['parent_order_id'] ?? 0);
-                if ($parentId <= 0) {
-                    $parentId = (int) ($this->carts->newQuery()->whereKey($cartId)->value('order_id') ?? 0);
-                }
-                if ($parentId > 0) {
-                    $domainName = trim((string) (
-                        $this->orders->newQuery()->whereKey($parentId)->value('domain_name') ?? ''
-                    ));
-                }
-            }
-        }
-        $responseData['domain_name'] = $domainName;
-        $responseData['domain'] = $domainName;
-
-        $remainingValue = round((float) ($responseData['remaining_value'] ?? $responseData['pro_rata_adjustment'] ?? 0), 2);
-        if ($remainingValue <= 0 && $cartTotals) {
-            $remainingValue = round((float) ($cartTotals->pro_rata_adjustment ?? 0), 2);
-        }
-        $cartSubtotal = round((float) ($responseData['subtotal'] ?? $cartTotals->subtotal ?? 0), 2);
-        $appliedProRata = round((float) ($responseData['applied_pro_rata'] ?? 0), 2);
-        if ($appliedProRata <= 0 && $remainingValue > 0) {
-            $appliedProRata = $cartSubtotal > 0 ? round(min($remainingValue, $cartSubtotal), 2) : $remainingValue;
-        }
-        $responseData['remaining_value'] = $remainingValue;
-        $responseData['remaining_credit'] = $remainingValue;
-        $responseData['pro_rata_adjustment'] = $remainingValue;
-        $responseData['applied_pro_rata'] = $appliedProRata;
-
-        if (!empty($responseData['plans']) && is_array($responseData['plans'])) {
-            foreach ($responseData['plans'] as $i => $planRow) {
-                if (!is_array($planRow)) {
-                    continue;
-                }
-                if (trim((string) ($responseData['plans'][$i]['domain_name'] ?? '')) === '') {
-                    $responseData['plans'][$i]['domain_name'] = $domainName;
-                }
-                if (trim((string) ($responseData['plans'][$i]['domain'] ?? '')) === '') {
-                    $responseData['plans'][$i]['domain'] = $domainName;
-                }
-                if (round((float) ($responseData['plans'][$i]['remaining_value'] ?? 0), 2) <= 0) {
-                    $responseData['plans'][$i]['remaining_value'] = $remainingValue;
-                }
-                if (round((float) ($responseData['plans'][$i]['remaining_credit'] ?? 0), 2) <= 0) {
-                    $responseData['plans'][$i]['remaining_credit'] = $remainingValue;
-                }
-                if (round((float) ($responseData['plans'][$i]['pro_rata_adjustment'] ?? 0), 2) <= 0) {
-                    $responseData['plans'][$i]['pro_rata_adjustment'] = $remainingValue;
-                }
-                if (round((float) ($responseData['plans'][$i]['applied_pro_rata'] ?? 0), 2) <= 0) {
-                    $responseData['plans'][$i]['applied_pro_rata'] = $appliedProRata;
-                }
-            }
-        }
-
         return response()->json([
             'success' => true,
-            'message' => $message !== ''
-                ? $message
-                : 'Draft PO saved in cart. Call place_order=1 to place the order.',
+            'message' => $message,
             'data' => $responseData,
         ], 200);
+    }
+
+    /**
+     * File upload wins. Otherwise use explicit po_mode, then any PO already saved on the cart.
+     */
+    protected function resolveRequestedPoMode(Request $request, int $cartId = 0): string
+    {
+        if ($request->hasFile('po_document')) {
+            return \App\Services\OrderPoDocumentService::MODE_UPLOADED;
+        }
+
+        $explicit = strtolower(trim((string) $request->input('po_mode', '')));
+        if (in_array($explicit, [
+            \App\Services\OrderPoDocumentService::MODE_UPLOADED,
+            \App\Services\OrderPoDocumentService::MODE_GENERATED,
+        ], true)) {
+            return $explicit;
+        }
+
+        if ($cartId > 0) {
+            $meta = app(PartnerCartService::class)->getCartPoMeta($cartId);
+            if (
+                is_array($meta)
+                && ($meta['po_mode'] ?? '') === \App\Services\OrderPoDocumentService::MODE_UPLOADED
+                && ($meta['po_link'] ?? '') !== ''
+            ) {
+                return \App\Services\OrderPoDocumentService::MODE_UPLOADED;
+            }
+        }
+
+        return \App\Services\OrderPoDocumentService::MODE_GENERATED;
     }
 
     /**
@@ -5448,7 +5561,7 @@ class OrderGenerationController extends Controller
         if (empty($stored['ok'])) {
             return response()->json([
                 'success' => false,
-                'message' => (string) ($stored['error'] ?? 'PO upload failed.'),
+                'message' => (string) ($stored['error'] ?? 'Could not attach uploaded PO file to cart.'),
             ], 422);
         }
 
@@ -5456,30 +5569,40 @@ class OrderGenerationController extends Controller
     }
 
     /**
-     * @return array{ok: bool, po_link: ?string, po_number: ?string, error: ?string}
+     * @return array{ok: bool, po_link: ?string, po_link_for_user: ?string, po_number: ?string, error: ?string}
      */
-    protected function createCartPoWithoutOrder(int $cartId, bool $forceRefresh = false): array
+    protected function createCartPoWithoutOrder(int $cartId, bool $forceRefresh = false, ?string $requestedMode = null): array
     {
         if ($cartId <= 0) {
-            return ['ok' => false, 'po_link' => null, 'po_number' => null, 'error' => 'Invalid cart id.'];
+            return ['ok' => false, 'po_link' => null, 'po_link_for_user' => null, 'po_number' => null, 'error' => 'Invalid cart id.'];
         }
 
         $cartService = app(PartnerCartService::class);
+        $poService = app(\App\Services\OrderPoDocumentService::class);
         $cartAmount = round((float) ($this->carts->newQuery()->whereKey($cartId)->value('grand_total') ?? 0), 2);
         $cachedAmount = Cache::get('cart_po_amount_' . $cartId);
         $existing = $cartService->getCartPoMeta($cartId);
-        $poMode = strtolower(trim((string) ($existing['po_mode'] ?? 'generated')));
+        $existingMode = strtolower(trim((string) ($existing['po_mode'] ?? 'generated')));
+        $requestedMode = $requestedMode !== null
+            ? $poService->normalizeMode($requestedMode)
+            : null;
+
+        // po_mode=generated → always build a new system PO; ignore any prior uploaded file.
+        $forceGenerated = $requestedMode === \App\Services\OrderPoDocumentService::MODE_GENERATED;
 
         // Partner-uploaded PO must never be overwritten by a system-generated PDF,
-        // even when forceRefresh=true (cartPendingAadhaarResponse always forces refresh).
+        // unless the request explicitly asks for generated mode.
         if (
-            $existing !== null
+            !$forceGenerated
+            && $existing !== null
             && ($existing['po_link'] ?? '') !== ''
-            && $poMode === 'uploaded'
+            && $existingMode === 'uploaded'
         ) {
             return [
                 'ok' => true,
                 'po_link' => (string) $existing['po_link'],
+
+                'po_link_for_user' => (string) ($existing['po_masked_document_url'] ?? $existing['po_link']),
                 'po_number' => (string) ($existing['po_number'] ?? ''),
                 'error' => null,
             ];
@@ -5489,24 +5612,32 @@ class OrderGenerationController extends Controller
         $amountMatches = $cachedAmount !== null && (string) $cachedAmount === (string) $cartAmount;
         if (
             !$forceRefresh
+            && !$forceGenerated
             && $existing !== null
             && ($existing['po_link'] ?? '') !== ''
             && $amountMatches
         ) {
+            $existingMasked = !empty($existing['po_masked_document_url'])
+                ? (string) $existing['po_masked_document_url']
+                : (Cache::get('cart_po_masked_link_' . $cartId) ?: str_replace('.pdf', '-masked.pdf', (string) $existing['po_link']));
+
             return [
                 'ok' => true,
                 'po_link' => (string) $existing['po_link'],
+                'po_link_for_user' => $existingMasked,
                 'po_number' => (string) ($existing['po_number'] ?? ''),
                 'error' => null,
             ];
         }
 
         try {
-            $stored = app(BillingController::class)->saveCartPoPdfDocument($cartId);
+            $billing = app(BillingController::class);
+            $stored = $billing->saveCartPoPdfDocument($cartId, false);
             if (empty($stored['public_url'])) {
                 return [
                     'ok' => false,
                     'po_link' => null,
+                    'po_link_for_user' => null,
                     'po_number' => null,
                     'error' => 'PO link could not be created.',
                 ];
@@ -5514,11 +5645,19 @@ class OrderGenerationController extends Controller
 
             $poLink = (string) $stored['public_url'];
             $poNumber = (string) ($stored['po_number'] ?? '');
-            $cartService->saveCartPoMeta($cartId, $poLink, $poNumber, 'generated');
+
+            // Masked PO generation
+            $storedMasked = $billing->saveCartPoPdfDocument($cartId, true);
+            $poLinkForUser = !empty($storedMasked['public_url'])
+                ? (string) $storedMasked['public_url']
+                : str_replace('.pdf', '-masked.pdf', $poLink);
+
+            $cartService->saveCartPoMeta($cartId, $poLink, $poNumber, 'generated', $poLinkForUser);
 
             return [
                 'ok' => true,
                 'po_link' => $poLink,
+                'po_link_for_user' => $poLinkForUser,
                 'po_number' => $poNumber,
                 'error' => null,
             ];
@@ -5531,6 +5670,7 @@ class OrderGenerationController extends Controller
             return [
                 'ok' => false,
                 'po_link' => null,
+                'po_link_for_user' => null,
                 'po_number' => null,
                 'error' => $e->getMessage(),
             ];
@@ -5618,8 +5758,95 @@ class OrderGenerationController extends Controller
      * Accept browser/React-Native PDF File uploads under common field names, or as base64.
      * Normalizes everything onto request file key `po_document`.
      */
+    protected function requestEntityTooLargeResponse(): JsonResponse
+    {
+        return response()->json([
+            'success' => false,
+            'error' => true,
+            'code' => 413,
+            'message' => '413 request entity too large',
+        ], 413);
+    }
+
+    protected function requestEntityTooLargeResponseIfNeeded(Request $request): ?JsonResponse
+    {
+        $contentLength = (int) $request->server('CONTENT_LENGTH', 0);
+        $postMaxBytes = $this->phpIniBytes((string) ini_get('post_max_size'));
+        if ($postMaxBytes > 0 && $contentLength > $postMaxBytes) {
+            return $this->requestEntityTooLargeResponse();
+        }
+
+        $files = $request->files->all();
+        foreach ($this->flattenUploadedFiles($files) as $file) {
+            if (
+                $file instanceof UploadedFile
+                && in_array($file->getError(), [UPLOAD_ERR_INI_SIZE, UPLOAD_ERR_FORM_SIZE], true)
+            ) {
+                return $this->requestEntityTooLargeResponse();
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * @param  mixed  $files
+     * @return array<int, UploadedFile>
+     */
+    protected function flattenUploadedFiles(mixed $files): array
+    {
+        $out = [];
+        if ($files instanceof UploadedFile) {
+            return [$files];
+        }
+        if (!is_array($files)) {
+            return [];
+        }
+        foreach ($files as $file) {
+            foreach ($this->flattenUploadedFiles($file) as $item) {
+                $out[] = $item;
+            }
+        }
+
+        return $out;
+    }
+
+    protected function isRequestEntityTooLargeValidation(ValidationException $e): bool
+    {
+        $first = strtolower((string) collect($e->errors())->flatten()->first());
+
+        return str_contains($first, 'kilobytes')
+            || str_contains($first, 'too large')
+            || str_contains($first, '413');
+    }
+
+    protected function phpIniBytes(string $value): int
+    {
+        $value = trim($value);
+        if ($value === '' || $value === '0') {
+            return 0;
+        }
+
+        $unit = strtolower(substr($value, -1));
+        $number = (float) $value;
+        return (int) match ($unit) {
+            'g' => $number * 1024 * 1024 * 1024,
+            'm' => $number * 1024 * 1024,
+            'k' => $number * 1024,
+            default => $number,
+        };
+    }
+
+    /**
+     * Accept browser/React-Native PDF File uploads under common field names, or as base64.
+     * Normalizes everything onto request file key `po_document`.
+     */
     protected function normalizePoDocumentUpload(Request $request): void
     {
+        if ($this->requestEntityTooLargeResponseIfNeeded($request)) {
+            throw new PostTooLargeException();
+        }
+
         $fileKeys = [
             'po_document',
             'poDocument',
@@ -6079,6 +6306,7 @@ class OrderGenerationController extends Controller
             'po_number' => $poNumberClean,
             'final_po_link' => $finalPoLink,
             'po_link' => $poRow?->po_document_url ?? $finalPoLink,
+            'po_masked_document_url' => $poRow->po_masked_document_url
         ];
 
         $rootSubscriptionId = $this->normalizeSubscriptionIdDisplay(
@@ -6221,6 +6449,7 @@ class OrderGenerationController extends Controller
                 ]] : [],
                 'final_po_link' => $poDetails['final_po_link'],
                 'po_link' => $poDetails['po_link'],
+                'po_masked_document_url' => $poDetails['po_masked_document_url'],
                 'po_details' => $poDetails,
                 'gst' => round((float) ($order->gst_rate ?? 0), 2),
                 'discount_amount' => round((float) ($order->discount_amount ?? 0), 2),
@@ -6902,6 +7131,8 @@ class OrderGenerationController extends Controller
         // Always rebuild generated PO from current cart totals (avoids stale amount/PDF).
         $poResult = $this->createCartPoWithoutOrder($cartId, true);
         $poLink = $poResult['po_link'] ?? null;
+        $po_masked_document_url = $poResult['po_link_for_user'] ?? null;
+
         $poNumber = (string) ($poResult['po_number'] ?? '');
         $pendingRef = $cartService->issueCartPendingEsignRef($cartId, $partnerId);
 
@@ -7014,6 +7245,7 @@ class OrderGenerationController extends Controller
             'po_number' => $poNumber,
             'final_po_link' => $poLink,
             'po_link' => $poLink,
+            'po_masked_document_url'=> $po_masked_document_url
         ];
 
         $rootSubscriptionId = (string) ($plans[0]['subscription_id'] ?? '');
@@ -7079,6 +7311,7 @@ class OrderGenerationController extends Controller
                 'po_status' => $poDetails['po_status'],
                 'po_number' => $poDetails['po_number'],
                 'final_po_link' => $poDetails['final_po_link'],
+                'po_masked_document_url'=> $poDetails['po_masked_document_url'],
                 'po_link' => $poDetails['po_link'],
                 'po_details' => $poDetails,
                 'gst' => round((float) ($gstBreakdown['gst_rate'] ?? $cart->gst_percentage ?? GstSplit::RATE), 2),

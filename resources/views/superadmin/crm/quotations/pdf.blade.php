@@ -30,6 +30,7 @@
         .qtable td { padding: 8px; border-bottom: 1px solid #e5eef2; font-size: 11px; }
         .summary td { font-weight: 600; }
         .total td { font-weight: 700; background: #f8fbfd; }
+        .amount-words { margin-top: 8px; font-size: 11px; }
         .terms { margin-top: 16px; font-size: 11px; line-height: 1.55; }
         .sign { margin-top: 18px; }
         .sign span, .sign strong { display: block; }
@@ -61,7 +62,26 @@
     $totalGst = collect($pageSheets)->sum('gstAmt');
     $totalGrand = collect($pageSheets)->sum('grand');
     $logoSrc = $logoSrc ?? '';
-    $periodMeta = $pageSheets[0]['periodMeta'] ?? ['period' => ($pageQuotation->quotation_period ?: 'Yearly'), 'unit' => 'Per Annual', 'total' => 'For Year'];
+    $firstSheet = $pageSheets[0] ?? [];
+    $periodMeta = $firstSheet['periodMeta'] ?? ['period' => ($pageQuotation->quotation_period ?: 'Yearly'), 'unit' => 'Per Annual', 'total' => 'For Year'];
+    $orderType = $pageQuotation->order_type ?: 'new';
+    $orderLabel = \App\Models\Quotation::DEAL_TYPES[$orderType] ?? 'New';
+    $priceHead = [
+        'license_addon' => 'Price per Licence',
+        'renewal' => 'Renewal Rate',
+        'upgrade' => 'Price Difference',
+        'partial_upgrade' => 'Price Difference',
+        'downgrade' => 'Rate',
+    ][$orderType] ?? 'Price Per Unit';
+    $qtyHead = [
+        'license_addon' => 'Licences to Add',
+        'renewal' => 'Licences to Renew',
+        'upgrade' => 'Licences',
+        'partial_upgrade' => 'Licences to Upgrade',
+        'downgrade' => 'Licences',
+    ][$orderType] ?? 'Licenses';
+    $quoteTitle = $orderType === 'new' ? ('Quotation for ' . $subjectName) : ($orderLabel . ' quotation for ' . $subjectName);
+    $planDomain = $pageQuotation->planDomain();
 @endphp
 
 <table class="header" width="100%">
@@ -90,10 +110,13 @@
     @if($cityLine)
         <span>{{ $cityLine }}</span>
     @endif
+    @if($planDomain)
+        <span>Domain: {{ $planDomain }}</span>
+    @endif
 </div>
 
 <div class="subject">
-    Subject : <strong>Quotation for {{ $subjectName }}</strong>
+    Subject : <strong>{{ $quoteTitle }}</strong>
 </div>
 
 <div class="content">
@@ -120,7 +143,7 @@
 </div>
 
 <div class="commercial">
-    Commercial Proposal for requirement : <strong>{{ $subjectName }}</strong>
+    Commercial Proposal for {{ strtolower($orderLabel) }} : <strong>{{ $subjectName }}</strong>
 </div>
 
 <table class="qtable">
@@ -128,25 +151,39 @@
         <tr>
             <th>SKU</th>
             <th>Description</th>
-            <th>Price Per Unit </th>
-            <th class="center">Licenses</th>
+            <th>Domain</th>
+            <th>{{ $priceHead }}</th>
+            <th class="center">{{ $qtyHead }}</th>
             <th class="right">Total Price </th>
         </tr>
     </thead>
     <tbody>
         @foreach ($pageSheets as $line)
             @php
-                $linePlan = $line['plan'];
+                $linePlan = is_array($line['plan'] ?? null) ? $line['plan'] : [];
                 $lineQty = (int) ($linePlan['quantity'] ?? $line['qty'] ?? 0);
                 $lineRate = (float) ($linePlan['rate'] ?? 0);
+                $domainStartLabel = $pageQuotation->domainDateLabel('domain_start');
+                $domainEndLabel = $pageQuotation->domainDateLabel('domain_end');
+                $domainWhen = $domainStartLabel ? (' (' . $domainStartLabel . ($domainEndLabel ? ' to ' . $domainEndLabel : '') . ')') : '';
             @endphp
             <tr>
                 <td>{{ $linePlan['sku'] ?? '-' }}</td>
                 <td>{{ $linePlan['name'] ?? '-' }}@if(!empty($line['period'])) ({{ $line['period'] }})@endif
+                    @if(!empty($linePlan['from_plan_name']))
+                        <br>Current plan: {{ $linePlan['from_plan_name'] }}
+                    @endif
+                    @if(!empty($linePlan['renewal_date']))
+                        <br>Renewal date: {{ \Carbon\Carbon::parse($linePlan['renewal_date'])->format('d-m-Y') }}
+                    @endif
+                    @if(!empty($linePlan['annual_rate']) && abs((float) $linePlan['annual_rate'] - $lineRate) > 0.009)
+                        <br>Yearly rate ₹ {{ number_format((float) $linePlan['annual_rate'], 2) }}
+                    @endif
                     @if(!empty($linePlan['note']))
-                        — {{ $linePlan['note'] }}
+                        <br>{{ $linePlan['note'] }}
                     @endif
                 </td>
+                <td>{{ $planDomain ?: '—' }}</td>
                 <td>₹ {{ number_format($lineRate, 2) }}</td>
                 <td class="center">{{ $lineQty }}</td>
                 <td class="right">₹ {{ number_format($lineQty * $lineRate, 2) }}</td>
@@ -154,7 +191,8 @@
             @if(!empty($line['showDomain']))
                 <tr>
                     <td>{{ $pageQuotation->sac ?: '-' }}</td>
-                    <td>Domain - {{ $pageQuotation->domain_name }}@if($pageQuotation->domain_start) ({{ $pageQuotation->domain_start->format('d-m-Y') }}@if($pageQuotation->domain_end) to {{ $pageQuotation->domain_end->format('d-m-Y') }}@endif)@endif</td>
+                    <td>Domain{{ $domainWhen }}</td>
+                    <td>{{ $pageQuotation->domain_name }}</td>
                     <td>₹ {{ number_format((float) $pageQuotation->domain_rate, 2) }}</td>
                     <td class="center">1</td>
                     <td class="right">₹ {{ number_format((float) $pageQuotation->domain_rate, 2) }}</td>
@@ -165,29 +203,32 @@
             <td></td>
             <td>Sub Total</td>
             <td></td>
+            <td></td>
             <td class="center">{{ $totalQty }}</td>
             <td class="right">₹ {{ number_format($totalSub, 2) }}</td>
         </tr>
         <tr>
             <td></td>
-            <td colspan="2">Discount {{ (float) $pageQuotation->discount }}%</td>
+            <td colspan="3">Discount {{ (float) $pageQuotation->discount }}%</td>
             <td></td>
             <td class="right">₹ {{ number_format($totalDiscount, 2) }}</td>
         </tr>
         <tr>
             <td></td>
-            <td colspan="2">GST (18%)</td>
+            <td colspan="3">GST (18%)</td>
             <td></td>
             <td class="right">₹ {{ number_format($totalGst, 2) }}</td>
         </tr>
         <tr class="total">
             <td></td>
-            <td colspan="2"><strong>Total</strong></td>
+            <td colspan="3"><strong>Total</strong></td>
             <td></td>
             <td class="right"><strong>₹ {{ number_format($totalGrand, 2) }}</strong></td>
         </tr>
     </tbody>
 </table>
+
+<div class="amount-words"><strong>Amount in words:</strong> {{ $amtWords }}</div>
 
 <div class="terms">
     <p>

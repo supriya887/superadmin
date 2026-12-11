@@ -432,7 +432,7 @@ class AuthController extends Controller
             'channel' => (string) ($row->channel ?? ''),
             'dcs' => (string) ($row->dcs ?? ''),
             'flashsms' => (string) ($row->flashsms ?? ''),
-            'route' => (string) ($row->route ?? ''),
+            'route' => (string) ($row->route ?? '1'),
             'peid' => (string) ($row->peid ?? ''),
             'template_id' => (string) ($row->template_id ?? ''),
         ];
@@ -621,7 +621,6 @@ class AuthController extends Controller
     }
     public function searchGstinforapi()
     {
-        // Validate GSTIN input
         $validator = Validator::make($this->request->all(), [
             'gstin' => ['required', 'string', 'size:15', 'regex:/^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]{1}[1-9A-Z]{1}Z[0-9A-Z]{1}$/'],
         ], [
@@ -637,8 +636,8 @@ class AuthController extends Controller
             ], 422);
         }
 
-        $gstin = strtoupper($this->request->gstin);
-        // Remove debug code: print_r, die
+        $gstin = strtoupper(trim((string) $this->request->input('gstin')));
+        $isDebug = (bool) config('app.debug', false);
 
         try {
             $creds = $this->sandboxGstCredentials();
@@ -651,37 +650,36 @@ class AuthController extends Controller
                 'x-api-key'    => $apiKey,
                 'x-api-secret' => $apiSecret,
                 'Content-Type' => 'application/json',
-            ])->withoutVerifying()
+            ])->timeout(15)
+              ->withoutVerifying()
               ->post("{$baseUrl}/authenticate");
 
+            $authJson = $authResponse->json();
             if (!$authResponse->successful()) {
-                $authMsg = data_get($authResponse->json(), 'message')
-                    ?? data_get($authResponse->json(), 'data.message')
-                    ?? 'Authentication failed with GST API.';
+                $authMsg = is_array($authJson)
+                    ? (data_get($authJson, 'message') ?? data_get($authJson, 'data.message'))
+                    : null;
+                $status = $authResponse->status() >= 400 ? $authResponse->status() : 502;
+
                 return response()->json([
                     'success' => false,
-                    'message' => $authMsg . ' (Status: ' . $authResponse->status() . ')',
-                ], $authResponse->status());
+                    'message' => ($authMsg ?: 'Authentication failed with GST API.') . ' (Status: ' . $status . ')',
+                ], $status);
             }
 
-            // Check if authentication response is valid JSON and has expected structure
-            $authJson = null;
-            try {
-                $authJson = $authResponse->json();
-            } catch (\Exception $e) {
+            if (!is_array($authJson)) {
                 return response()->json([
                     'success' => false,
-                    'message' => 'Authentication response could not be parsed as JSON: ' . $e->getMessage(),
-                ], 500);
+                    'message' => 'Invalid JSON response from GST authentication API.',
+                ], 502);
             }
 
-            $token = is_array($authJson) && isset($authJson['access_token']) ? $authJson['access_token'] : null;
-
+            $token = $authJson['access_token'] ?? null;
             if (!$token) {
                 return response()->json([
                     'success' => false,
                     'message' => 'Access token not found in authentication response.',
-                ], 500);
+                ], 502);
             }
 
             // 2. Search GSTIN using the Token
@@ -690,123 +688,189 @@ class AuthController extends Controller
                 'x-api-key'     => $apiKey,
                 'x-api-version' => '1.0',
                 'Content-Type'  => 'application/json',
-            ])->withoutVerifying()
+            ])->timeout(15)
+              ->withoutVerifying()
               ->post("{$baseUrl}/gst/compliance/public/gstin/search", [
                   'gstin' => $gstin,
               ]);
 
-            // Check if API response is valid JSON
-            $apiData = null;
-            try {
-                $apiData = $response->json();
-            } catch (\Exception $e) {
-                // Most likely JSON Parse error, typically "Unexpected character: A"
-                $errMsg = $e->getMessage();
-                return response()->json([
+            $apiData = $response->json();
+            if (!is_array($apiData)) {
+                $status = $response->status() >= 400 ? $response->status() : 502;
+                $payload = [
                     'success' => false,
-                    'message' => "Error parsing GST API response as JSON: " . $errMsg . 
-                        '. This could indicate an invalid GSTIN or unexpected API output. Please verify the GSTIN and try again.',
-                    'api_response_raw' => $response->body(),
-                ], 500);
+                    'message' => 'Invalid response received from GST API. Please verify the GSTIN and try again.',
+                ];
+                if ($isDebug) {
+                    $payload['api_response_raw'] = substr((string) $response->body(), 0, 1000);
+                }
+
+                return response()->json($payload, $status);
             }
 
             if ($response->successful()) {
-                // Handle nested 'data' array structure from API
                 $gstData = $apiData['data']['data'] ?? $apiData['data'] ?? [];
 
-                if (!empty($gstData) && !isset($apiData['data']['error_cd'])) {
-                    $parseGstDate = function ($dateStr) {
-                        if (empty($dateStr) || $dateStr === '1970-01-01') return null;
-                        $timestamp = strtotime(str_replace('/', '-', $dateStr));
+                if (!empty($gstData) && is_array($gstData) && !isset($apiData['data']['error_cd'])) {
+                    $parseGstDate = static function ($dateStr): ?string {
+                        if (empty($dateStr) || $dateStr === '1970-01-01') {
+                            return null;
+                        }
+                        $timestamp = strtotime(str_replace('/', '-', (string) $dateStr));
+
                         return $timestamp ? date('Y-m-d', $timestamp) : null;
                     };
-                    
-                    $last_updated = $parseGstDate($gstData['lstupdt'] ?? null);
-                    $constitution = $gstData['ctb'] ?? null;
-                    $registration_date = $parseGstDate($gstData['rgdt'] ?? null);
-                    $nature_of_business = $gstData['nba'] ?? null;
-                    // Prefer Trade Name, fall back to Legal Name
-                    $companyName = !empty($gstData['tradeNam']) ? $gstData['tradeNam'] : ($gstData['lgnm'] ?? '');
-                    $panNo = substr($gstin, 2, 10); // Extract PAN from GSTIN
 
-                    // Parse and concatenate the primary address
-                    $addrObj = $gstData['pradr']['addr'] ?? [];
-                    $addrParts = [];
-                    
-                    if (!empty($addrObj['flno'])) $addrParts[] = trim($addrObj['flno']);
-                    if (!empty($addrObj['bno'])) $addrParts[] = trim($addrObj['bno']);
-                    if (!empty($addrObj['bnm'])) $addrParts[] = trim($addrObj['bnm']);
-                    if (!empty($addrObj['st'])) $addrParts[] = trim($addrObj['st']);
-                    if (!empty($addrObj['loc'])) $addrParts[] = trim($addrObj['loc']);
-                    if (!empty($addrObj['locality'])) $addrParts[] = trim($addrObj['locality']);
-                    if (!empty($addrObj['dst'])) $addrParts[] = trim($addrObj['dst']);
-                    if (!empty($addrObj['stcd'])) $addrParts[] = trim($addrObj['stcd']);
-                    if (!empty($addrObj['pncd'])) $addrParts[] = trim($addrObj['pncd']);
-                    
-                    // Remove empty elements and duplicates, then join with comma
-                    $address = implode(', ', array_unique(array_filter($addrParts)));
+                    $stateCode = substr($gstin, 0, 2);
+                    $indianStates = [
+                        '01' => 'Jammu and Kashmir',
+                        '02' => 'Himachal Pradesh',
+                        '03' => 'Punjab',
+                        '04' => 'Chandigarh',
+                        '05' => 'Uttarakhand',
+                        '06' => 'Haryana',
+                        '07' => 'Delhi',
+                        '08' => 'Rajasthan',
+                        '09' => 'Uttar Pradesh',
+                        '10' => 'Bihar',
+                        '11' => 'Sikkim',
+                        '12' => 'Arunachal Pradesh',
+                        '13' => 'Nagaland',
+                        '14' => 'Manipur',
+                        '15' => 'Mizoram',
+                        '16' => 'Tripura',
+                        '17' => 'Meghalaya',
+                        '18' => 'Assam',
+                        '19' => 'West Bengal',
+                        '20' => 'Jharkhand',
+                        '21' => 'Odisha',
+                        '22' => 'Chhattisgarh',
+                        '23' => 'Madhya Pradesh',
+                        '24' => 'Gujarat',
+                        '25' => 'Daman and Diu',
+                        '26' => 'Dadra and Nagar Haveli and Daman and Diu',
+                        '27' => 'Maharashtra',
+                        '28' => 'Andhra Pradesh',
+                        '29' => 'Karnataka',
+                        '30' => 'Goa',
+                        '31' => 'Lakshadweep',
+                        '32' => 'Kerala',
+                        '33' => 'Tamil Nadu',
+                        '34' => 'Puducherry',
+                        '35' => 'Andaman and Nicobar Islands',
+                        '36' => 'Telangana',
+                        '37' => 'Andhra Pradesh',
+                        '38' => 'Ladakh',
+                        '97' => 'Other Territory',
+                        '99' => 'Centre Jurisdiction',
+                    ];
+
+                    $addrObj = is_array($gstData['pradr']['addr'] ?? null) ? $gstData['pradr']['addr'] : [];
+                    $state = $indianStates[$stateCode] ?? (trim((string) ($addrObj['stcd'] ?? '')) ?: null);
+
+                    $legalName = trim((string) ($gstData['lgnm'] ?? ''));
+                    $tradeName = trim((string) ($gstData['tradeNam'] ?? ''));
+                    $companyName = $tradeName !== '' ? $tradeName : $legalName;
+                    $resolvedLegalName = $legalName !== '' ? $legalName : $companyName;
+                    $resolvedTradeName = $tradeName !== '' ? $tradeName : $companyName;
+
+                    $city = trim((string) ($addrObj['city'] ?? '')) ?: (trim((string) ($addrObj['dst'] ?? '')) ?: null);
+                    $pincode = trim((string) ($addrObj['pncd'] ?? '')) ?: null;
+
+                    // Clean street address (flno, bno, bnm, st, loc, locality) without city/state/pincode
+                    $streetParts = [];
+                    foreach (['flno', 'bno', 'bnm', 'st', 'loc', 'locality'] as $addrKey) {
+                        $val = trim((string) ($addrObj[$addrKey] ?? ''));
+                        if ($val !== '') {
+                            $streetParts[] = $val;
+                        }
+                    }
+                    $streetParts = array_values(array_unique($streetParts));
+                    $streetAddress = $streetParts !== [] ? implode(', ', $streetParts) : null;
+
+                    // Keep full company_address for backward compatibility using normalized city/state/pincode
+                    $fullAddressParts = array_values(array_unique(array_filter(array_merge(
+                        $streetParts,
+                        [$city, $state, $pincode]
+                    ), static fn ($part): bool => $part !== null && $part !== '')));
+                    $companyAddress = implode(', ', $fullAddressParts);
+
+                    $rawTaxpayerType = trim((string) ($gstData['dty'] ?? ''));
+                    $taxpayerLower = strtolower($rawTaxpayerType);
+                    $gstRegistrationType = match (true) {
+                        $rawTaxpayerType === '' => null,
+                        str_contains($taxpayerLower, 'regular') => 'Regular',
+                        str_contains($taxpayerLower, 'composition') => 'Composition',
+                        str_contains($taxpayerLower, 'casual') => 'Casual Taxable Person',
+                        str_contains($taxpayerLower, 'sez') => $rawTaxpayerType,
+                        str_contains($taxpayerLower, 'input service distributor'), str_contains($taxpayerLower, 'isd') => 'Input Service Distributor',
+                        str_contains($taxpayerLower, 'unregistered') => 'Unregistered',
+                        default => $rawTaxpayerType,
+                    };
 
                     return response()->json([
-                        'success'          => true,
+                        'success' => true,
                         'data' => [
-                            'company_name'      => $companyName,
-                            'legal_name'        => $gstData['lgnm'] ?? $companyName,
-                            'trade_name'        => $gstData['trdnm'] ?? $companyName,
-                            'company_address'   => $address,
-                            'last_updated'      => $last_updated,
-                            'constitution'      => $constitution,
-                            'registration_date' => $registration_date,
-                            'nature_of_business'=> $nature_of_business,
-                            // GST addr: st = street, stcd = state, dst = district, city = city (often empty)
-                            'state'             => trim((string) ($addrObj['stcd'] ?? '')) ?: null,
-                            'pincode'           => $addrObj['pncd'] ?? null,
-                            'gst_status'        => $gstData['sts'] ?? null,
-                            'city'              => trim((string) ($addrObj['city'] ?? '')) ?: (trim((string) ($addrObj['dst'] ?? '')) ?: null),
-                            'country'           => 'India',
-                            'pan_no'            => $panNo,
-                        ]
+                            'gstin'                 => $gstin,
+                            'company_name'          => $companyName,
+                            'legal_name'            => $resolvedLegalName,
+                            'trade_name'            => $resolvedTradeName,
+                            'street_address'        => $streetAddress,
+                            'company_address'       => $companyAddress,
+                            'last_updated'          => $parseGstDate($gstData['lstupdt'] ?? null),
+                            'constitution'          => $gstData['ctb'] ?? null,
+                            'registration_date'     => $parseGstDate($gstData['rgdt'] ?? null),
+                            'nature_of_business'    => $gstData['nba'] ?? null,
+                            'state'                 => $state,
+                            'state_code'            => $stateCode,
+                            'pincode'               => $pincode,
+                            'gst_status'            => $gstData['sts'] ?? null,
+                            'gst_registration_type' => $gstRegistrationType,
+                            'taxpayer_type'         => $rawTaxpayerType !== '' ? $rawTaxpayerType : null,
+                            'city'                  => $city,
+                            'country'               => 'India',
+                            'pan_no'                => substr($gstin, 2, 10),
+                        ],
                     ]);
                 }
 
                 $message = $apiData['data']['message'] ?? 'GSTIN data not found in API response.';
+
                 return response()->json([
                     'success' => false,
                     'message' => $message,
                 ], 404);
-            } else {
-                // Check if response body is valid JSON, else provide raw body for debugging
-                $errorData = [];
-                try {
-                    $errorData = $response->json();
-                    $errorMessage = $errorData['message'] ?? 'Failed to fetch data from GST API.';
-                } catch (\Throwable $e) {
-                    $errorMessage = 'Failed to fetch data from GST API. Also, could not parse error JSON: ' . $e->getMessage();
-                    return response()->json([
-                        'success' => false,
-                        'message' => $errorMessage,
-                        'api_response_raw' => $response->body(),
-                    ], $response->status());
-                }
             }
 
-            // User-friendly message for Sandbox test environment
+            $errorMessage = trim((string) ($apiData['message'] ?? data_get($apiData, 'data.message', '')));
+            if ($errorMessage === '') {
+                $errorMessage = 'Failed to fetch data from GST API.';
+            }
+
             if (
-                isset($errorMessage)
-                && $response->status() == 404
+                $response->status() === 404
                 && str_contains($errorMessage, 'Test environment: Request does not match')
             ) {
-                $errorMessage = "Sandbox Test Mode: GSTIN not found in test data. Use live keys for real GSTINs.";
+                $errorMessage = 'Sandbox Test Mode: GSTIN not found in test data. Use live keys for real GSTINs.';
             }
 
-            return response()->json([
-                'success' => false,
-                'message' => (isset($errorMessage) ? $errorMessage : 'Unknown error.') . ' (Status: ' . $response->status() . ')',
-            ], $response->status());
+            $status = $response->status() >= 400 ? $response->status() : 502;
 
-        } catch (\Exception $e) {
             return response()->json([
                 'success' => false,
-                'message' => 'An error occurred while calling the GST API. ' . $e->getMessage(),
+                'message' => $errorMessage . ' (Status: ' . $status . ')',
+            ], $status);
+        } catch (\Throwable $e) {
+            Log::error('GSTIN lookup failed in searchGstinforapi', [
+                'gstin' => $gstin,
+                'error' => $e->getMessage(),
+            ]);
+
+            return response()->json([
+                'success' => false,
+                'message' => $isDebug
+                    ? 'An error occurred while calling the GST API: ' . $e->getMessage()
+                    : 'An error occurred while calling the GST API. Please try again later.',
             ], 500);
         }
     }

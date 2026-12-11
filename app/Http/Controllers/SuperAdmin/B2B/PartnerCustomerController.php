@@ -12,6 +12,7 @@ use App\Models\Partner;
 use App\Models\Customer;
 use App\Models\Order;
 use App\Models\Plan;
+use App\Models\Provider;
 use App\Services\B2bSubscriptionRenewalService;
 use App\Services\PartnerCreditService;
 use App\Services\RenewalService;
@@ -55,7 +56,84 @@ class PartnerCustomerController extends Controller
         $partner_id = Crypt::decrypt($partner_id); // Decrypt partner_id
         $partner = $this->partner->findOrFail($partner_id);
         $encryptedPartnerId = Crypt::encrypt($partner->id);
-        return view('superadmin.b2b_partners.customers.index', compact('partner', 'encryptedPartnerId'));
+
+        $customersBase = $this->customer->newQuery()->where('partner_id', $partner_id);
+        $activeCustomersCount = (clone $customersBase)->where('status', 1)->count();
+        $inactiveCustomersCount = (clone $customersBase)->where(function ($q) {
+            $q->where('status', 0)->orWhereNull('status');
+        })->count();
+        $totalCustomersCount = (clone $customersBase)->count();
+
+        $customerStatusChips = [];
+        if ($activeCustomersCount > 0) {
+            $customerStatusChips[] = ['value' => '1', 'label' => 'Active'];
+        }
+        if ($inactiveCustomersCount > 0) {
+            $customerStatusChips[] = ['value' => '0', 'label' => 'Inactive'];
+        }
+        if ($customerStatusChips === []) {
+            $customerStatusChips = [
+                ['value' => '1', 'label' => 'Active'],
+                ['value' => '0', 'label' => 'Inactive'],
+            ];
+        }
+
+        $customerServiceChips = collect();
+        try {
+            $planIds = Order::query()
+                ->where('partner_id', $partner_id)
+                ->when(Schema::hasColumn('orders', 'order_type'), function ($q) {
+                    $q->where('order_type', 'b2b');
+                })
+                ->whereIn('status', ['completed', 'active', 'pending'])
+                ->whereNotNull('plan_id')
+                ->distinct()
+                ->pluck('plan_id')
+                ->map(static fn ($id) => (int) $id)
+                ->filter(static fn ($id) => $id > 0)
+                ->values()
+                ->all();
+
+            $providerIds = [];
+            if ($planIds !== []) {
+                $providerIds = Plan::query()
+                    ->whereIn('id', $planIds)
+                    ->whereNotNull('provider_id')
+                    ->distinct()
+                    ->pluck('provider_id')
+                    ->map(static fn ($id) => (int) $id)
+                    ->filter(static fn ($id) => $id > 0)
+                    ->values()
+                    ->all();
+            }
+
+            $providersQuery = Provider::query()->orderBy('name');
+            if ($providerIds !== []) {
+                $providersQuery->whereIn('id', $providerIds);
+            } else {
+                $providersQuery->where('status', 'active');
+            }
+
+            $customerServiceChips = $providersQuery
+                ->get(['id', 'name'])
+                ->map(static fn ($provider): array => [
+                    'value' => (string) $provider->id,
+                    'label' => (string) ($provider->name ?? ('Provider #' . $provider->id)),
+                ])
+                ->values();
+        } catch (\Throwable) {
+            $customerServiceChips = collect();
+        }
+
+        return view('superadmin.b2b_partners.customers.index', compact(
+            'partner',
+            'encryptedPartnerId',
+            'activeCustomersCount',
+            'inactiveCustomersCount',
+            'totalCustomersCount',
+            'customerStatusChips',
+            'customerServiceChips'
+        ));
     }
 
     public function b2b_partner_customers_list_table($partner_id)
@@ -74,6 +152,7 @@ class PartnerCustomerController extends Controller
         $filterGstin     = trim((string) $this->request->get('filter_gstin', ''));
         $filterEmail     = trim((string) $this->request->get('filter_email', ''));
         $filterStatus    = trim((string) $this->request->get('filter_status', ''));
+        $providerId      = (int) $this->request->get('provider_id', $this->request->get('filter_provider_id', 0));
 
         $globalSearchValue = $this->request->get('search')['value'] ?? '';
 
@@ -125,7 +204,39 @@ class PartnerCustomerController extends Controller
             $query->where('email', 'like', '%' . $filterEmail . '%');
         }
         if ($filterStatus !== '' && in_array($filterStatus, ['0', '1'], true)) {
-            $query->where('status', (int) $filterStatus);
+            if ($filterStatus === '1') {
+                $query->where('status', 1);
+            } else {
+                $query->where(function ($q) {
+                    $q->where('status', 0)->orWhereNull('status');
+                });
+            }
+        }
+
+        if ($providerId > 0) {
+            $providerPlanIds = Plan::query()
+                ->where('provider_id', $providerId)
+                ->pluck('id')
+                ->map(static fn ($id) => (int) $id)
+                ->filter(static fn ($id) => $id > 0)
+                ->values()
+                ->all();
+
+            if ($providerPlanIds === []) {
+                $query->whereRaw('1 = 0');
+            } else {
+                $query->whereExists(function ($q) use ($partner_id, $providerPlanIds) {
+                    $q->select(DB::raw(1))
+                        ->from('orders')
+                        ->whereColumn('orders.user_id', 'customers.id')
+                        ->where('orders.partner_id', $partner_id)
+                        ->whereIn('orders.plan_id', $providerPlanIds)
+                        ->whereIn('orders.status', ['completed', 'active', 'pending']);
+                    if (Schema::hasColumn('orders', 'order_type')) {
+                        $q->where('orders.order_type', 'b2b');
+                    }
+                });
+            }
         }
 
         if (!empty($globalSearchValue)) {
@@ -147,6 +258,83 @@ class PartnerCustomerController extends Controller
             ->limit($rowPerPage)
             ->get();
 
+        $customerIds = $arrData->pluck('id')->map(static fn ($id) => (int) $id)->filter()->values()->all();
+        $providersByCustomerId = [];
+        $providerIcon = static function (?object $provider): array {
+            $slug = strtolower(trim((string) ($provider->slug ?? '')));
+            $file = match (true) {
+                $slug === 'microsoft-365', str_contains($slug, 'microsoft') => 'microsoft.png',
+                $slug === 'google-workspace', str_contains($slug, 'google') => 'google.png',
+                default => 'tizzy.png',
+            };
+
+            return [
+                'url' => asset('superadmin/images/' . $file),
+                'alt' => trim((string) ($provider->name ?? 'Provider')) ?: 'Provider',
+            ];
+        };
+
+        if ($customerIds !== []) {
+            $customerOrders = Order::query()
+                ->where('partner_id', $partner_id)
+                ->whereIn('user_id', $customerIds)
+                ->when(Schema::hasColumn('orders', 'order_type'), function ($q) {
+                    $q->where('order_type', 'b2b');
+                })
+                ->whereIn('status', ['completed', 'active', 'pending'])
+                ->whereNotNull('plan_id')
+                ->get(['user_id', 'plan_id']);
+
+            $planIds = $customerOrders->pluck('plan_id')
+                ->map(static fn ($id) => (int) $id)
+                ->filter(static fn ($id) => $id > 0)
+                ->unique()
+                ->values()
+                ->all();
+
+            $planProviderMap = [];
+            $providersById = collect();
+            if ($planIds !== []) {
+                try {
+                    $planProviderMap = Plan::query()
+                        ->whereIn('id', $planIds)
+                        ->pluck('provider_id', 'id')
+                        ->map(static fn ($id) => (int) $id)
+                        ->all();
+
+                    $providerIds = collect($planProviderMap)
+                        ->filter(static fn ($id) => $id > 0)
+                        ->unique()
+                        ->values()
+                        ->all();
+
+                    if ($providerIds !== []) {
+                        $providersById = Provider::query()
+                            ->whereIn('id', $providerIds)
+                            ->get(['id', 'name', 'slug'])
+                            ->keyBy('id');
+                    }
+                } catch (\Throwable) {
+                    $planProviderMap = [];
+                    $providersById = collect();
+                }
+            }
+
+            foreach ($customerOrders as $orderRow) {
+                $cid = (int) ($orderRow->user_id ?? 0);
+                $planId = (int) ($orderRow->plan_id ?? 0);
+                $pid = (int) ($planProviderMap[$planId] ?? 0);
+                if ($cid <= 0 || $pid <= 0 || !isset($providersById[$pid])) {
+                    continue;
+                }
+                if (!isset($providersByCustomerId[$cid])) {
+                    $providersByCustomerId[$cid] = [];
+                }
+                $providersByCustomerId[$cid][$pid] = $providersById[$pid];
+            }
+        }
+
+        $avatarColors = ['purple', 'blue', 'teal', 'gold', 'violet'];
         $data = [];
         foreach ($arrData as $index => $customer) {
             $ordersQuery = Order::query()
@@ -167,24 +355,30 @@ class PartnerCustomerController extends Controller
                 ->distinct('domain_name')
                 ->count('domain_name');
 
-            $status = ($customer->status == 1) 
-                ? '<span class="badge bg-success">Active</span>' 
-                : '<span class="badge bg-danger">Inactive</span>';
+            $isActive = (int) ($customer->status ?? 0) === 1;
+            $status = $isActive
+                ? '<span class="badge approved">Active</span>'
+                : '<span class="badge inactive">Inactive</span>';
+
+            $encryptedPartner = Crypt::encrypt($partner_id);
+            $encryptedCustomer = Crypt::encrypt($customer->id);
+            $viewUrl = route('superadmin.b2b_partners.customers.subscriptions', [
+                'partner_id' => $encryptedPartner,
+                'customer_id' => $encryptedCustomer,
+            ]);
+
             $action = '<div class="d-flex justify-content-center gap-1">
                             <a class="btn btn-light btn-icon btn-sm rounded-circle" title="Edit" href="' . route('superadmin.b2b_partners.customers.edit', [
-                                    'partner_id' => Crypt::encrypt($partner_id), 
-                                    'id' => Crypt::encrypt($customer->id)
+                                    'partner_id' => $encryptedPartner,
+                                    'id' => $encryptedCustomer
                                 ]) . '"><i class="ti ti-edit fs-lg"></i></a>
                             <a class="btn btn-light btn-icon btn-sm rounded-circle" title="Renewal Center" href="' . route('superadmin.renewals.partner', [
-                                    'partner_id' => Crypt::encrypt($partner_id)
+                                    'partner_id' => $encryptedPartner
                                 ]) . '"><i class="ti ti-refresh fs-lg"></i></a>
-                            <a class="btn btn-light btn-icon btn-sm rounded-circle" title="View Customer Details" href="' . route('superadmin.b2b_partners.customers.subscriptions', [
-                                    'partner_id' => Crypt::encrypt($partner_id),
-                                    'customer_id' => Crypt::encrypt($customer->id)
-                                ]) . '"><i class="ti ti-eye fs-lg"></i></a>
+                            <a class="btn btn-light btn-icon btn-sm rounded-circle" title="View Customer Details" href="' . e($viewUrl) . '"><i class="ti ti-eye fs-lg"></i></a>
                             <a class="btn btn-light btn-icon btn-sm rounded-circle" title="View Billing" href="' . route('superadmin.b2b_partners.customers.billing', [
-                                    'partner_id' => Crypt::encrypt($partner_id), 
-                                    'customer_id' => Crypt::encrypt($customer->id)
+                                    'partner_id' => $encryptedPartner,
+                                    'customer_id' => $encryptedCustomer
                                 ]) . '"><i class="ti ti-eye-search fs-lg"></i></a>
                                 </div>';
 
@@ -193,12 +387,43 @@ class PartnerCustomerController extends Controller
                 $customerNo = 'CUST' . str_pad((string) $customer->id, 5, '0', STR_PAD_LEFT);
             }
 
+            $companyName = format_display_name($customer->company_name, format_display_name($customer->name, 'Customer'));
+            $contactName = format_display_name($customer->name, '—');
+            $email = strtolower(trim((string) ($customer->email ?? ''))) ?: '—';
+            $mobile = trim((string) ($customer->mobile ?? '')) ?: '—';
+            $initial = strtoupper(substr(trim((string) $companyName), 0, 1)) ?: 'C';
+            $avatarClass = $avatarColors[((int) $customer->id) % count($avatarColors)];
+
+            $customerHtml = '<div class="avatar ' . e($avatarClass) . '">' . e($initial) . '</div>'
+                . '<div><h5>' . e($companyName) . '</h5><p>' . e($contactName) . '</p></div>';
+
+            $contactHtml = '<strong>' . e($email) . '</strong><p>' . e($mobile) . '</p>';
+
+            $planIconsHtml = '';
+            $customerProviders = array_values($providersByCustomerId[(int) $customer->id] ?? []);
+            if ($customerProviders === []) {
+                $fallback = $providerIcon(null);
+                $planIconsHtml = '<div class="plan-icon"><img src="' . e($fallback['url']) . '" alt="Plan"></div>';
+            } else {
+                foreach ($customerProviders as $providerRow) {
+                    $icon = $providerIcon($providerRow);
+                    $planIconsHtml .= '<div class="plan-icon"><img src="' . e($icon['url']) . '" alt="' . e($icon['alt']) . '"></div>';
+                }
+            }
+
+            $createdAt = !empty($customer->created_at)
+                ? Carbon::parse($customer->created_at)->format('d M, Y')
+                : '—';
+            $createdAtHtml = 'Created on ' . e($createdAt)
+                . ' <a href="' . e($viewUrl) . '" class="action-btn" title="View">'
+                . '<i data-lucide="chevron-right"></i></a>';
+
             $data[] = [
                 'sr_no'        => (int) $start + $index + 1,
                 'customer_no'  => $customerNo,
                 'name'         => format_display_name($customer->name),
-                'email'        => strtolower(trim((string) ($customer->email ?? ''))) ?: '—',
-                'mobile'       => trim((string) ($customer->mobile ?? '')) ?: '—',
+                'email'        => $email,
+                'mobile'       => $mobile,
                 'domain_name'  => $latestDomain ?: '—',
                 'domain_count' => (int) $domainCount,
                 'total_orders_count' => (int) $totalOrdersCount,
@@ -206,6 +431,12 @@ class PartnerCustomerController extends Controller
                 'gstin'        => $customer->gstin ?: '—',
                 'status'       => $status,
                 'action'       => $action,
+                'customer_html' => $customerHtml,
+                'contact_html' => $contactHtml,
+                'plan_icons_html' => $planIconsHtml,
+                'created_at' => $createdAt,
+                'created_at_html' => $createdAtHtml,
+                'view_url' => $viewUrl,
             ];
         }
 
@@ -439,31 +670,234 @@ class PartnerCustomerController extends Controller
         $data['creditUsed'] = $this->partnerCreditUsed((int) $data['partner_id']);
         $data['creditAvailable'] = max(0, (float) ($data['partner']->credit_limit ?? 0) - $data['creditUsed']);
 
-        $subscriptions = Order::query()
-            ->where('user_id', $data['customer']->id)
-            ->where('order_type', 'b2b')
-            ->select('id', 'user_id', 'plan_id', 'price', 'quantity', 'duration', 'created_at', 'domain_name', 'status')
-            ->orderByDesc('created_at')
-            ->get();
+        $ordersSchema = Schema::connection('pgsql_billing');
+        $selectCols = [
+            'id', 'order_no', 'user_id', 'plan_id', 'price', 'quantity', 'duration',
+            'created_at', 'domain_name', 'status', 'subscription_end_date', 'renewal_at',
+        ];
+        foreach (['order_category', 'total_amount', 'subtotal'] as $optionalCol) {
+            if ($ordersSchema->hasColumn('orders', $optionalCol)) {
+                $selectCols[] = $optionalCol;
+            }
+        }
 
+        $subscriptions = Order::query()
+            ->where('partner_id', $data['partner_id'])
+            ->where('user_id', $data['customer']->id)
+            ->whereRaw('LOWER(COALESCE(order_type, \'\')) = ?', ['b2b'])
+            ->whereRaw('LOWER(COALESCE(status, \'pending\')) != ?', ['draft'])
+            ->orderByDesc('created_at')
+            ->get($selectCols);
+
+        $planIds = $subscriptions->pluck('plan_id')->unique()->filter()->values()->all() ?: [-1];
         $plansById = Plan::query()
-            ->whereIn('id', $subscriptions->pluck('plan_id')->unique()->filter()->values()->all() ?: [-1])
+            ->whereIn('id', $planIds)
             ->get(['id', 'name', 'provider_id'])
             ->keyBy('id');
-        $subscriptions->each(function ($sub) use ($plansById) {
-            $plan = $plansById->get((int) $sub->plan_id);
-            $sub->plan_title = $plan ? (string) ($plan->name ?? '') : null;
-            $sub->provider_id = $plan?->provider_id;
-        });
 
+        $providerIds = $plansById->pluck('provider_id')->unique()->filter()->values()->all();
+        $providersById = $providerIds
+            ? Provider::query()->whereIn('id', $providerIds)->get(['id', 'name', 'slug'])->keyBy('id')
+            : collect();
+
+        $providerIcon = static function (?object $provider): array {
+            $slug = strtolower(trim((string) ($provider->slug ?? '')));
+            $file = match (true) {
+                $slug === 'microsoft-365', str_contains($slug, 'microsoft') => 'microsoft.png',
+                $slug === 'google-workspace', str_contains($slug, 'google') => 'google.png',
+                default => 'tizzy.png',
+            };
+            $service = match (true) {
+                str_contains($slug, 'microsoft') => 'microsoft',
+                str_contains($slug, 'google') => 'google',
+                default => 'tizzy',
+            };
+
+            return [
+                'url' => asset('superadmin/images/' . $file),
+                'alt' => trim((string) ($provider->name ?? 'Provider')) ?: 'Provider',
+                'service' => $service,
+            ];
+        };
+
+        $today = Carbon::today();
+        $latestRenewableOrderIds = Order::query()
+            ->where('partner_id', $data['partner_id'])
+            ->where('user_id', $data['customer']->id)
+            ->whereRaw('LOWER(COALESCE(order_type, \'\')) = ?', ['b2b'])
+            ->whereIn(DB::raw('LOWER(COALESCE(status, \'\'))'), ['completed', 'active'])
+            ->selectRaw('MAX(id) as latest_id')
+            ->groupBy(DB::raw('LOWER(TRIM(COALESCE(domain_name, \'\')))'))
+            ->pluck('latest_id')
+            ->all();
+        $latestRenewableSet = array_fill_keys(array_map('intval', $latestRenewableOrderIds), true);
+
+        $subscriptionCards = $subscriptions->map(function ($sub) use (
+            $plansById,
+            $providersById,
+            $providerIcon,
+            $today,
+            $latestRenewableSet,
+            $partner_id,
+            $customer_id
+        ) {
+            $plan = $plansById->get((int) $sub->plan_id);
+            $provider = $plan ? $providersById->get((int) ($plan->provider_id ?? 0)) : null;
+            $icon = $providerIcon($provider);
+
+            $statusLower = strtolower((string) ($sub->status ?? 'pending'));
+            $endDate = $sub->subscription_end_date ?: $sub->renewal_at;
+            $endCarbon = $endDate ? Carbon::parse($endDate)->startOfDay() : null;
+            $daysLeft = $endCarbon ? $today->diffInDays($endCarbon, false) : null;
+
+            if ($endCarbon && $daysLeft < 0) {
+                $lifeCycle = 'expired';
+            } elseif ($endCarbon && $daysLeft <= 40) {
+                $lifeCycle = 'expiring';
+            } elseif (in_array($statusLower, ['completed', 'active'], true)) {
+                $lifeCycle = 'active';
+            } else {
+                $lifeCycle = $statusLower === 'pending' ? 'pending' : 'active';
+            }
+
+            $amount = (float) ($sub->total_amount
+                ?? $sub->subtotal
+                ?? ((float) ($sub->price ?? 0) * (int) ($sub->quantity ?? 1)));
+
+            $canRenew = !empty($latestRenewableSet[(int) $sub->id]);
+            $encSub = Crypt::encrypt((int) $sub->id);
+
+            return (object) [
+                'id' => (int) $sub->id,
+                'order_no' => (string) ($sub->order_no ?: ('ORD-' . $sub->id)),
+                'plan_title' => $plan ? (string) ($plan->name ?? 'Plan') : 'Plan',
+                'price' => (float) ($sub->price ?? 0),
+                'amount' => $amount,
+                'quantity' => (int) ($sub->quantity ?? 1),
+                'domain_name' => (string) ($sub->domain_name ?? ''),
+                'status' => $statusLower,
+                'status_label' => ucfirst($statusLower ?: 'pending'),
+                'life_cycle' => $lifeCycle,
+                'service' => $icon['service'],
+                'icon_url' => $icon['url'],
+                'icon_alt' => $icon['alt'],
+                'end_date' => $endCarbon ? $endCarbon->format('d M Y') : '—',
+                'end_date_raw' => $endCarbon ? $endCarbon->toDateString() : '',
+                'days_left' => $daysLeft,
+                'category' => ucfirst((string) ($sub->order_category ?? 'new')),
+                'can_renew' => $canRenew,
+                'details_url' => route('superadmin.orders.details', (int) $sub->id),
+                'renew_url' => $canRenew
+                    ? route('superadmin.b2b_partners.customers.update_plan', [
+                        'partner_id' => $partner_id,
+                        'subscription_id' => $encSub,
+                    ])
+                    : null,
+                'partner_enc' => $partner_id,
+                'subscription_enc' => $encSub,
+                'billing_url' => route('superadmin.b2b_partners.customers.billing', [
+                    'partner_id' => $partner_id,
+                    'customer_id' => $customer_id,
+                ]),
+            ];
+        })->values();
+
+        $data['subscriptionCards'] = $subscriptionCards;
         $data['subscriptionsByDomain'] = $subscriptions->groupBy('domain_name');
+        $data['totalSubscriptions'] = $subscriptionCards->count();
+        $data['renewalsDue'] = $subscriptionCards
+            ->filter(fn ($c) => $c->life_cycle === 'expiring' || ($c->days_left !== null && $c->days_left >= 0 && $c->days_left <= 30))
+            ->count();
+        $data['totalSpent'] = (float) $subscriptionCards->sum('amount');
+
+        $openTickets = 0;
+        try {
+            if (class_exists(\App\Models\SupportTicket::class)
+                && Schema::connection('pgsql_support')->hasTable('support_tickets')) {
+                $openTickets = \App\Models\SupportTicket::query()
+                    ->where('customer_id', $data['customer']->id)
+                    ->whereIn('status', [
+                        'Open', 'In Progress', 'Waiting for Customer', 'Reopened',
+                        'Pending Assignment', 'Escalated', 'Pending',
+                    ])
+                    ->count();
+            }
+        } catch (\Throwable $e) {
+            $openTickets = 0;
+        }
+        $data['openTickets'] = $openTickets;
+
+        $createdById = $subscriptions->keyBy('id');
+        $data['transactions'] = $subscriptionCards->take(20)->map(function ($card) use ($createdById) {
+            $row = $createdById->get($card->id);
+            $created = $row && $row->created_at ? Carbon::parse($row->created_at)->format('d M, Y') : '—';
+
+            return (object) [
+                'type' => 'transaction',
+                'date_label' => $created,
+                'ref' => $card->order_no,
+                'title' => $card->plan_title,
+                'subtitle' => $card->category,
+                'status' => in_array($card->status, ['completed', 'active'], true) ? 'Success' : ucfirst($card->status),
+                'status_class' => in_array($card->status, ['completed', 'active'], true) ? 'success' : 'pending',
+                'amount' => $card->amount,
+                'url' => $card->details_url,
+            ];
+        })->values();
+
+        $invoices = collect();
+        try {
+            if ($ordersSchema->hasTable('invoice_mst')) {
+                $orderIds = $subscriptions->pluck('id')->filter()->values()->all();
+                $invQuery = InvoiceMst::query()->orderByDesc('id')->limit(20);
+
+                if ($orderIds !== []) {
+                    $invQuery->whereIn('order_id', $orderIds);
+                } elseif ($ordersSchema->hasColumn('invoice_mst', 'cust_id')) {
+                    $invQuery->where('cust_id', $data['customer']->id);
+                } elseif ($ordersSchema->hasColumn('invoice_mst', 'customer_id')) {
+                    $invQuery->where('customer_id', $data['customer']->id);
+                } else {
+                    $invQuery->whereRaw('1 = 0');
+                }
+
+                $invoices = $invQuery->get()->map(function ($inv) use ($plansById, $createdById) {
+                    $order = $createdById->get((int) ($inv->order_id ?? 0));
+                    $planName = 'Invoice';
+                    if ($order && $plansById->has((int) $order->plan_id)) {
+                        $planName = (string) ($plansById->get((int) $order->plan_id)->name ?? 'Invoice');
+                    }
+                    $date = $inv->bill_date ?? $inv->invoice_date ?? ($inv->created_at ?? null);
+                    $amt = (float) ($inv->net_amt ?? $inv->total_amount ?? $inv->amount ?? 0);
+                    $status = strtolower((string) ($inv->status ?? 'paid'));
+                    $ref = (string) ($inv->bill_no_full ?? $inv->invoice_no ?? $inv->tzg_invoice_no ?? ('INV-' . $inv->id));
+
+                    return (object) [
+                        'type' => 'invoice',
+                        'date_label' => $date ? Carbon::parse($date)->format('d M, Y') : '—',
+                        'ref' => $ref,
+                        'title' => $planName,
+                        'subtitle' => 'Invoice Payment',
+                        'status' => ucfirst($status ?: 'paid'),
+                        'status_class' => in_array($status, ['paid', 'success', 'completed'], true) ? 'success' : 'pending',
+                        'amount' => $amt,
+                        'url' => $order ? route('superadmin.orders.details', (int) $order->id) : '#',
+                    ];
+                });
+            }
+        } catch (\Throwable $e) {
+            $invoices = collect();
+        }
+        $data['invoices'] = $invoices;
+
         $data['subscriptionsTableUrl'] = route('superadmin.b2b_partners.customers.subscriptions_table', [
             'partner_id' => $partner_id,
             'customer_id' => $customer_id,
         ]);
-
-        // print_r($data['subscriptionsByDomain']);
-        // die();
+        $data['billingUrl'] = route('superadmin.b2b_partners.customers.billing', [
+            'partner_id' => $partner_id,
+            'customer_id' => $customer_id,
+        ]);
 
         return view('superadmin.b2b_partners.customers.subscriptions', $data);
     }
@@ -1269,14 +1703,12 @@ class PartnerCustomerController extends Controller
     private function notifyPlanRenewed(Order $newOrder, Order $baseOrder, Carbon $newEnd): void
     {
         try {
-            $customer = null;
-            if (!empty($baseOrder->user_id)) {
-                $customer = Customer::query()->find($baseOrder->user_id);
-            }
+            $partnerId = (int) ($newOrder->partner_id ?? $baseOrder->partner_id ?? 0);
+            $partner = $partnerId > 0 ? Partner::query()->find($partnerId) : null;
 
-            $userMobile = (string) ($customer->mobile ?? $customer->phone ?? '');
-            $userEmail  = (string) ($customer->email ?? '');
-            $userName   = (string) ($customer->name ?? $customer->company_name ?? 'Customer');
+            $userMobile = (string) ($partner?->mobile ?? $partner?->phone ?? '');
+            $userEmail  = (string) ($partner?->email ?? '');
+            $userName   = (string) ($partner?->name ?? $partner?->company_name ?? 'Partner');
 
             $planName = (string) (
                 $newOrder->plan_name
@@ -1680,14 +2112,12 @@ class PartnerCustomerController extends Controller
     private function notifyPlanUpgraded(Order $newOrder, Order $baseOrder, Plan $newPlan, string $action = 'upgrade'): void
     {
         try {
-            $customer = null;
-            if (!empty($baseOrder->user_id)) {
-                $customer = Customer::query()->find($baseOrder->user_id);
-            }
+            $partnerId = (int) ($newOrder->partner_id ?? $baseOrder->partner_id ?? 0);
+            $partner = $partnerId > 0 ? Partner::query()->find($partnerId) : null;
 
-            $userMobile = (string) ($customer->mobile ?? $customer->phone ?? '');
-            $userEmail  = (string) ($customer->email ?? '');
-            $userName   = (string) ($customer->name ?? $customer->company_name ?? 'Customer');
+            $userMobile = (string) ($partner?->mobile ?? $partner?->phone ?? '');
+            $userEmail  = (string) ($partner?->email ?? '');
+            $userName   = (string) ($partner?->name ?? $partner?->company_name ?? 'Partner');
 
             $planName     = (string) ($newPlan->name ?? $newOrder->plan_name ?? 'Subscription');
             $amount       = (float) ($newOrder->total_amount ?? 0);

@@ -9,13 +9,29 @@ use Illuminate\Support\Facades\Log;
 /**
  * Firebase Cloud Messaging (HTTP v1) sender.
  *
- * Requires a Firebase service-account JSON path in FIREBASE_CREDENTIALS
- * (or config services.firebase.credentials) and FIREBASE_PROJECT_ID.
+ * Requires a Firebase *service account* JSON (not google-services.json)
+ * at FIREBASE_CREDENTIALS, plus FIREBASE_PROJECT_ID.
  */
 class FirebasePushService
 {
     private ?string $accessToken = null;
     private ?int $accessTokenExpiresAt = null;
+    private ?string $lastError = null;
+
+    public function getLastError(): ?string
+    {
+        return $this->lastError;
+    }
+
+    public function credentialsProjectId(): ?string
+    {
+        $json = $this->loadCredentialsJson();
+        if ($json === null) {
+            return null;
+        }
+
+        return (string) ($json['project_id'] ?? $json['project_info']['project_id'] ?? '') ?: null;
+    }
 
     public function sendToPartner(
         int $partnerId,
@@ -23,6 +39,8 @@ class FirebasePushService
         string $body,
         array $data = []
     ): int {
+        $this->lastError = null;
+
         if ($partnerId <= 0) {
             return 0;
         }
@@ -36,6 +54,7 @@ class FirebasePushService
             ->values();
 
         if ($tokens->isEmpty()) {
+            $this->lastError = 'No active device tokens';
             Log::info('FCM skipped: no device tokens', ['partner_id' => $partnerId]);
 
             return 0;
@@ -55,6 +74,7 @@ class FirebasePushService
     {
         $projectId = trim((string) config('services.firebase.project_id', ''));
         if ($projectId === '') {
+            $this->lastError = 'FIREBASE_PROJECT_ID missing';
             Log::warning('FCM skipped: FIREBASE_PROJECT_ID missing');
 
             return false;
@@ -62,6 +82,8 @@ class FirebasePushService
 
         $accessToken = $this->getAccessToken();
         if ($accessToken === null) {
+            $this->lastError = $this->lastError ?: 'Failed to get Firebase OAuth access token';
+
             return false;
         }
 
@@ -97,7 +119,6 @@ class FirebasePushService
                         ],
                     ],
                 ],
-                // Laptop / browser (partner panel) — shows as OS toast via Chrome/Edge
                 'webpush' => [
                     'notification' => [
                         'title' => $title,
@@ -131,14 +152,19 @@ class FirebasePushService
             $bodyJson = $response->json();
             $errorCode = (string) data_get($bodyJson, 'error.status', '');
             $errorMessage = (string) data_get($bodyJson, 'error.message', $response->body());
+            $this->lastError = trim($errorCode . ': ' . $errorMessage, ': ');
 
-            // Drop dead tokens so they are not retried forever.
+            $isSenderMismatch = str_contains(strtolower($errorMessage), 'senderid')
+                || str_contains(strtolower($errorMessage), 'sender id');
+
             if (
-                $response->status() === 404
-                || str_contains($errorMessage, 'Registered token')
-                || str_contains($errorMessage, 'NOT_FOUND')
-                || $errorCode === 'NOT_FOUND'
-                || $errorCode === 'INVALID_ARGUMENT'
+                !$isSenderMismatch
+                && (
+                    $response->status() === 404
+                    || str_contains($errorMessage, 'Registered token')
+                    || str_contains($errorMessage, 'NOT_FOUND')
+                    || $errorCode === 'NOT_FOUND'
+                )
             ) {
                 DeviceToken::query()
                     ->where('fcm_token', $fcmToken)
@@ -148,11 +174,13 @@ class FirebasePushService
             Log::warning('FCM send failed', [
                 'status' => $response->status(),
                 'error' => $errorMessage,
+                'project_id' => $projectId,
                 'token_suffix' => substr($fcmToken, -12),
             ]);
 
             return false;
         } catch (\Throwable $e) {
+            $this->lastError = $e->getMessage();
             Log::warning('FCM send exception', [
                 'error' => $e->getMessage(),
                 'token_suffix' => substr($fcmToken, -12),
@@ -162,24 +190,46 @@ class FirebasePushService
         }
     }
 
+    private function loadCredentialsJson(): ?array
+    {
+        $credentialsPath = (string) config('services.firebase.credentials', '');
+        if ($credentialsPath === '' || !is_file($credentialsPath)) {
+            $this->lastError = 'service-account.json missing at FIREBASE_CREDENTIALS path';
+
+            return null;
+        }
+
+        $json = json_decode((string) file_get_contents($credentialsPath), true);
+        if (!is_array($json)) {
+            $this->lastError = 'service-account.json is not valid JSON';
+
+            return null;
+        }
+
+        return $json;
+    }
+
     private function getAccessToken(): ?string
     {
         if ($this->accessToken !== null && $this->accessTokenExpiresAt !== null && time() < ($this->accessTokenExpiresAt - 60)) {
             return $this->accessToken;
         }
 
-        $credentialsPath = (string) config('services.firebase.credentials', '');
-        if ($credentialsPath === '' || !is_file($credentialsPath)) {
-            Log::warning('FCM skipped: service account file missing', [
-                'path' => $credentialsPath,
-            ]);
+        $json = $this->loadCredentialsJson();
+        if ($json === null) {
+            Log::warning('FCM skipped: service account file missing or invalid JSON');
 
             return null;
         }
 
-        $json = json_decode((string) file_get_contents($credentialsPath), true);
-        if (!is_array($json) || empty($json['client_email']) || empty($json['private_key'])) {
-            Log::warning('FCM skipped: invalid service account JSON');
+        // Detect Android google-services.json mistakenly uploaded as service-account.json
+        if (isset($json['project_info']) || isset($json['client']) || empty($json['private_key']) || empty($json['client_email'])) {
+            $this->lastError = 'Wrong file: google-services.json (app client config) was used. Upload Firebase Service Account private key JSON instead (must contain client_email + private_key).';
+            Log::warning('FCM skipped: invalid service account JSON', [
+                'hint' => 'file looks like google-services.json, not a service account key',
+                'has_client_email' => !empty($json['client_email']),
+                'has_private_key' => !empty($json['private_key']),
+            ]);
 
             return null;
         }
@@ -197,6 +247,7 @@ class FirebasePushService
         $unsigned = $jwtHeader . '.' . $jwtClaim;
         $privateKey = openssl_pkey_get_private($json['private_key']);
         if ($privateKey === false) {
+            $this->lastError = 'Cannot parse private_key from service-account.json';
             Log::warning('FCM skipped: cannot parse private key');
 
             return null;
@@ -205,6 +256,7 @@ class FirebasePushService
         $signature = '';
         $ok = openssl_sign($unsigned, $signature, $privateKey, OPENSSL_ALGO_SHA256);
         if (!$ok) {
+            $this->lastError = 'openssl_sign failed for service account key';
             Log::warning('FCM skipped: openssl_sign failed');
 
             return null;
@@ -221,6 +273,7 @@ class FirebasePushService
                 ]);
 
             if (!$response->successful()) {
+                $this->lastError = 'Firebase OAuth failed: ' . $response->body();
                 Log::warning('FCM OAuth token failed', [
                     'status' => $response->status(),
                     'body' => $response->body(),
@@ -235,6 +288,7 @@ class FirebasePushService
 
             return $this->accessToken !== '' ? $this->accessToken : null;
         } catch (\Throwable $e) {
+            $this->lastError = 'Firebase OAuth exception: ' . $e->getMessage();
             Log::warning('FCM OAuth exception', ['error' => $e->getMessage()]);
 
             return null;

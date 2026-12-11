@@ -55,10 +55,17 @@
                     </a>
                 </li>
                 <li>
-                    <a href="javascript:void(0)"
+                    <a href="{{ route('crm.designation.index') }}"
                         style="display: flex; align-items: center; gap: 10px; padding: 10px 14px; border-radius: 8px; color: #64748b; font-size: 13px; font-weight: 500; text-decoration: none;">
                         <i data-lucide="briefcase" style="width: 16px; height: 16px; color: #94a3b8;"></i>
                         <span>Designation</span>
+                    </a>
+                </li>
+                <li>
+                    <a href="{{ route('crm.company-profile.index') }}"
+                        style="display: flex; align-items: center; gap: 10px; padding: 10px 14px; border-radius: 8px; color: #64748b; font-size: 13px; font-weight: 500; text-decoration: none;">
+                        <i data-lucide="file-text" style="width: 16px; height: 16px; color: #94a3b8;"></i>
+                        <span>Company Profile</span>
                     </a>
                 </li>
             </ul>
@@ -253,7 +260,7 @@
 
                                 <!-- Created on -->
                                 <td style="padding: 14px 18px; border-top: 1px solid #edf2f7; border-bottom: 1px solid #edf2f7; font-size: 13px; color: #64748b;">
-                                    {{ $source->created_at ? $source->created_at->format('d M Y') : 'â€”' }}
+                                    {{ $source->created_at ? $source->created_at->format('d M Y') : '—' }}
                                 </td>
 
                                 <!-- Action -->
@@ -493,6 +500,20 @@
             if (typeof lucide !== 'undefined') {
                 lucide.createIcons();
             }
+
+            document.querySelectorAll('#addModal form, #editModal form').forEach(function(form) {
+                form.setAttribute('novalidate', 'novalidate');
+                form.addEventListener('submit', function(e) {
+                    var miss = Array.from(form.querySelectorAll('[required]')).find(function(el) {
+                        if (el.type === 'file') return !(el.files && el.files.length);
+                        return !String(el.value || '').trim();
+                    });
+                    if (miss) {
+                        e.preventDefault();
+                        alert('Please fill all required fields.');
+                    }
+                });
+            });
         });
     </script>
 @endsection

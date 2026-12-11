@@ -61,19 +61,26 @@
                             <div class="text-muted small">Licenses / Quantity</div>
                             <div class="fw-semibold">{{ $purchaseRequest->licenses ?? '—' }}</div>
                         </div>
-                        @if($purchaseRequest->order && $purchaseRequest->order->plan)
+                        @if(!empty($previousPlan))
                             <div class="col-md-6">
-                                <div class="text-muted small">Current Plan</div>
-                                <div class="fw-semibold text-secondary">{{ $purchaseRequest->order->plan->name }}</div>
+                                <div class="text-muted small">Previous Plan</div>
+                                <div class="fw-semibold text-secondary">{{ $previousPlan->name ?? '—' }}</div>
                             </div>
-                            <div class="col-md-6">
-                                <div class="text-muted small">Requested Plan</div>
-                                <div class="fw-semibold text-primary">{{ $purchaseRequest->plan->name ?? '—' }}</div>
-                            </div>
-                        @else
-                            <div class="col-md-6">
-                                <div class="text-muted small">Requested Plan</div>
-                                <div class="fw-semibold text-primary">{{ $purchaseRequest->plan->name ?? '—' }}</div>
+                        @endif
+                        <div class="col-md-6">
+                            <div class="text-muted small">Current Plan</div>
+                            <div class="fw-semibold text-secondary">{{ $currentPlan->name ?? '—' }}</div>
+                        </div>
+                        <div class="col-md-6">
+                            <div class="text-muted small">Requested Plan</div>
+                            <div class="fw-semibold text-primary">{{ $purchaseRequest->plan->name ?? '—' }}</div>
+                        </div>
+                        @if(isset($orderPlans) && $orderPlans->count() > 1)
+                            <div class="col-md-12">
+                                <div class="text-muted small">All Current Plans on Order</div>
+                                <div class="fw-medium">
+                                    {{ $orderPlans->pluck('name')->filter()->implode(', ') }}
+                                </div>
                             </div>
                         @endif
                         <div class="col-md-6">
@@ -97,10 +104,10 @@
                                 <span class="badge {{ $cls }}">{{ $label }}</span>
                             </div>
                         </div>
-                        <div class="col-md-12">
+                        {{-- <div class="col-md-12">
                             <div class="text-muted small">Remarks (from Partner)</div>
                             <div class="fw-medium text-dark bg-light p-2 rounded" style="white-space: pre-wrap;">{{ $purchaseRequest->remarks ?? '—' }}</div>
-                        </div>
+                        </div> --}}
                         @if($purchaseRequest->admin_notes)
                             <div class="col-md-12">
                                 <div class="text-muted small">Admin Notes</div>
@@ -155,6 +162,169 @@
                 </div>
             @endif
             <br>
+
+            {{-- Old / source order details --}}
+            <div class="card shadow-sm border-0 mb-3">
+                <div class="card-header bg-light d-flex justify-content-between align-items-center">
+                    <strong>Old Order Details</strong>
+                    @if(!empty($oldOrder?->id))
+                        <a href="{{ url('superadmin/orders-details/' . $oldOrder->id) }}" class="btn btn-sm btn-outline-primary" target="_blank" rel="noopener">
+                            Open Order #{{ $oldOrder->order_no ?? $oldOrder->id }}
+                        </a>
+                    @endif
+                </div>
+                <div class="card-body">
+                    @if(empty($oldOrder))
+                        <p class="text-muted mb-0">No linked old order found on this request.</p>
+                    @else
+                        <div class="row g-3 mb-3">
+                            <div class="col-md-3">
+                                <div class="text-muted small">Order No</div>
+                                <div class="fw-semibold">{{ $oldOrder->order_no ?? $oldOrder->id }}</div>
+                            </div>
+                            <div class="col-md-3">
+                                <div class="text-muted small">Status</div>
+                                <div class="fw-semibold text-capitalize">{{ $oldOrder->status ?? '—' }}</div>
+                            </div>
+                            <div class="col-md-3">
+                                <div class="text-muted small">Category</div>
+                                <div class="fw-semibold text-capitalize">{{ $oldOrder->order_category ?? '—' }}</div>
+                            </div>
+                            <div class="col-md-3">
+                                <div class="text-muted small">Domain</div>
+                                <div class="fw-semibold">{{ $oldOrder->domain_name ?? '—' }}</div>
+                            </div>
+                            <div class="col-md-3">
+                                <div class="text-muted small">Plan</div>
+                                <div class="fw-semibold">{{ $currentPlan->name ?? ($oldOrder->plan_name ?? '—') }}</div>
+                            </div>
+                            <div class="col-md-3">
+                                <div class="text-muted small">Amount</div>
+                                <div class="fw-semibold">₹ {{ number_format((float) ($oldOrder->total_amount ?? $oldOrder->subtotal ?? 0), 2) }}</div>
+                            </div>
+                            <div class="col-md-3">
+                                <div class="text-muted small">Subscription Start</div>
+                                <div class="fw-semibold">{{ optional($oldOrder->subscription_start_date)->format('d M, Y') ?? ($oldOrder->subscription_start_date ?? '—') }}</div>
+                            </div>
+                            <div class="col-md-3">
+                                <div class="text-muted small">Subscription End</div>
+                                <div class="fw-semibold">{{ optional($oldOrder->subscription_end_date)->format('d M, Y') ?? ($oldOrder->subscription_end_date ?? '—') }}</div>
+                            </div>
+                        </div>
+
+                        <div class="table-responsive">
+                            <table class="table table-sm table-bordered align-middle mb-0">
+                                <thead class="table-light">
+                                    <tr>
+                                        <th>#</th>
+                                        <th>Plan</th>
+                                        <th>Licenses</th>
+                                        <th>Unit Price</th>
+                                        <th>Line Total</th>
+                                        <th>Subscription ID</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    @forelse($orderItems as $idx => $item)
+                                        <tr @if((int) ($purchaseRequest->order_sub_id ?? 0) === (int) $item->id) class="table-warning" @endif>
+                                            <td>{{ $idx + 1 }}</td>
+                                            <td>{{ $item->plan->name ?? ($item->plan_name ?? '—') }}</td>
+                                            <td>{{ $item->licenses ?? $item->quantity ?? 1 }}</td>
+                                            <td>₹ {{ number_format((float) ($item->unit_price ?? $item->price ?? 0), 2) }}</td>
+                                            <td>₹ {{ number_format((float) ($item->total_amount ?? $item->grand_total ?? $item->amount ?? 0), 2) }}</td>
+                                            <td>{{ $item->subscription_id ?? '—' }}</td>
+                                        </tr>
+                                    @empty
+                                        <tr>
+                                            <td colspan="6" class="text-muted text-center">No order line items found.</td>
+                                        </tr>
+                                    @endforelse
+                                </tbody>
+                            </table>
+                        </div>
+                        @if((int) ($purchaseRequest->order_sub_id ?? 0) > 0)
+                            <div class="form-text mt-2">Highlighted row is the source line (`order_sub_id` = {{ $purchaseRequest->order_sub_id }}).</div>
+                        @endif
+                    @endif
+                </div>
+            </div>
+            <br>
+
+            {{-- Request cart details --}}
+            <div class="card shadow-sm border-0 mb-3">
+                <div class="card-header bg-light"><strong>Request Cart Details</strong></div>
+                <div class="card-body">
+                    @if(empty($cart))
+                        <p class="text-muted mb-0">No cart linked to this request.</p>
+                    @else
+                        <div class="row g-3 mb-3">
+                            <div class="col-md-3">
+                                <div class="text-muted small">Cart ID</div>
+                                <div class="fw-semibold">#{{ $cart->id }}</div>
+                            </div>
+                            <div class="col-md-3">
+                                <div class="text-muted small">Cart Type</div>
+                                <div class="fw-semibold text-capitalize">{{ $cart->type ?? ($purchaseRequest->request_type ?? '—') }}</div>
+                            </div>
+                            <div class="col-md-3">
+                                <div class="text-muted small">Cart Status</div>
+                                <div class="fw-semibold text-capitalize">{{ $cart->status ?? '—' }}</div>
+                            </div>
+                            <div class="col-md-3">
+                                <div class="text-muted small">Domain</div>
+                                <div class="fw-semibold">{{ $cart->domain_name ?? ($oldOrder->domain_name ?? '—') }}</div>
+                            </div>
+                            <div class="col-md-3">
+                                <div class="text-muted small">Discount</div>
+                                <div class="fw-semibold">₹ {{ number_format((float) ($cart->discount_amount ?? 0), 2) }}</div>
+                            </div>
+                            <div class="col-md-3">
+                                <div class="text-muted small">GST</div>
+                                <div class="fw-semibold">₹ {{ number_format((float) ($cart->gst_amount ?? 0), 2) }}</div>
+                            </div>
+                            <div class="col-md-3">
+                                <div class="text-muted small">Grand Total</div>
+                                <div class="fw-semibold">₹ {{ number_format((float) ($cart->grand_total ?? 0), 2) }}</div>
+                            </div>
+                            <div class="col-md-3">
+                                <div class="text-muted small">Coupon</div>
+                                <div class="fw-semibold">{{ $cart->coupen ?? $cart->coupon ?? '—' }}</div>
+                            </div>
+                        </div>
+
+                        <div class="table-responsive">
+                            <table class="table table-sm table-bordered align-middle mb-0">
+                                <thead class="table-light">
+                                    <tr>
+                                        <th>#</th>
+                                        <th>Requested Plan</th>
+                                        <th>Licenses</th>
+                                        <th>Unit Price</th>
+                                        <th>Line Total</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    @forelse($cartItems as $idx => $item)
+                                        <tr>
+                                            <td>{{ $idx + 1 }}</td>
+                                            <td>{{ $item->plan->name ?? '—' }}</td>
+                                            <td>{{ $item->licenses ?? 1 }}</td>
+                                            <td>₹ {{ number_format((float) ($item->unit_price ?? 0), 2) }}</td>
+                                            <td>₹ {{ number_format((float) ($item->grand_total ?? 0), 2) }}</td>
+                                        </tr>
+                                    @empty
+                                        <tr>
+                                            <td colspan="5" class="text-muted text-center">No cart items found.</td>
+                                        </tr>
+                                    @endforelse
+                                </tbody>
+                            </table>
+                        </div>
+                    @endif
+                </div>
+            </div>
+            <br>
+
             <div class="card mt-2">
                 <div class="card-body">
                     @if($purchaseRequest->status === 'pending')

@@ -383,8 +383,14 @@
                 $assignEmployees = collect();
                 $assignLeadCounts = collect();
                 try {
+                    // All active CRM users (not only role=executive)
                     $assignEmployees = \App\Models\CrmUser::query()
-                        ->where('role', 'executive')
+                        ->whereNotNull('name')
+                        ->where('name', '!=', '')
+                        ->where(function ($q) {
+                            $q->whereNull('status')
+                                ->orWhereIn('status', ['active', 'Active', '1', 1]);
+                        })
                         ->orderBy('name')
                         ->get(['id', 'name']);
                     $assignLeadCounts = \App\Models\Lead::query()
@@ -423,11 +429,67 @@
     </div>
 
 </div>
+<style>
+    #leadToast {
+        position: fixed;
+        top: 18px;
+        right: 18px;
+        z-index: 99999;
+        min-width: 280px;
+        max-width: 380px;
+        background: #fff;
+        border: 1px solid #dbe7f5;
+        border-left: 4px solid #075db5;
+        border-radius: 10px;
+        box-shadow: 0 10px 30px rgba(15, 23, 42, 0.14);
+        padding: 14px 40px 14px 14px;
+        opacity: 0;
+        pointer-events: none;
+        transform: translateY(-8px);
+        transition: opacity .2s ease, transform .2s ease;
+    }
+    #leadToast.show {
+        opacity: 1;
+        pointer-events: auto;
+        transform: translateY(0);
+    }
+    #leadToast #toastTitle {
+        margin: 0 0 4px;
+        font-size: 14px;
+        font-weight: 700;
+        color: #0f172a;
+    }
+    #leadToast #toastMessage {
+        margin: 0;
+        font-size: 13px;
+        color: #475569;
+        line-height: 1.4;
+    }
+    #leadToast #closeToast {
+        position: absolute;
+        top: 8px;
+        right: 10px;
+        border: 0;
+        background: transparent;
+        font-size: 18px;
+        line-height: 1;
+        color: #64748b;
+        cursor: pointer;
+    }
+</style>
+
+<div id="leadToast" role="status" aria-live="polite">
+    <button type="button" id="closeToast" aria-label="Close">&times;</button>
+    <h4 id="toastTitle">Notification</h4>
+    <p id="toastMessage"></p>
+</div>
+
 <script src="https://unpkg.com/lucide@latest"></script>
 <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/sweetalert2@11.10.6/dist/sweetalert2.all.min.js"></script>
 <script src="{{ asset('superadmin/crm/js/script.js') }}"></script>
 <script src="{{ asset('superadmin/crm/js/crm.js') }}"></script>
+<script src="{{ asset('superadmin/crm/js/global-search.js') }}"></script>
 
 <script>
     document.addEventListener("DOMContentLoaded", function() {
@@ -439,11 +501,16 @@
         var errorMsg = @json(session('error'));
         var validationMsg = @json($errors->any() ? $errors->first() : null);
 
-        if (typeof Swal !== 'undefined') {
-            if (successMsg) {
+        function notifySuccess(title, message) {
+            if (typeof window.showCrmToast === 'function') {
+                window.showCrmToast(title, message || '');
+                return;
+            }
+            if (typeof Swal !== 'undefined') {
                 Swal.fire({
                     icon: 'success',
-                    title: successMsg,
+                    title: title,
+                    text: message || '',
                     toast: true,
                     position: 'top-end',
                     showConfirmButton: false,
@@ -452,7 +519,14 @@
                     timerProgressBar: true
                 });
             }
+        }
 
+        if (successMsg) {
+            var isFollowUp = /follow-?up/i.test(String(successMsg));
+            notifySuccess(isFollowUp ? 'Follow-up Saved' : 'Success', successMsg);
+        }
+
+        if (typeof Swal !== 'undefined') {
             if (errorMsg || validationMsg) {
                 Swal.fire({
                     icon: 'error',
@@ -463,6 +537,426 @@
                 });
             }
         }
+
+        // Poll for new JustDial leads and show popup
+        var jdPollUrl = @json(route('crm.leads.jd-poll'));
+        var jdSinceKey = 'crm_jd_poll_since';
+        var jdSeenKey = 'crm_jd_seen_ids';
+        try {
+            if (!sessionStorage.getItem(jdSinceKey)) {
+                sessionStorage.setItem(jdSinceKey, new Date().toISOString());
+            }
+        } catch (e) {}
+
+        function seenJdIds() {
+            try {
+                return JSON.parse(sessionStorage.getItem(jdSeenKey) || '[]');
+            } catch (e) {
+                return [];
+            }
+        }
+
+        function markJdSeen(ids) {
+            try {
+                var merged = seenJdIds().concat(ids || []);
+                sessionStorage.setItem(jdSeenKey, JSON.stringify(merged.slice(-200)));
+            } catch (e) {}
+        }
+
+        function pollJdLeads() {
+            var since = null;
+            try { since = sessionStorage.getItem(jdSinceKey); } catch (e) {}
+            var url = jdPollUrl + (since ? ('?since=' + encodeURIComponent(since)) : '');
+            fetch(url, {
+                headers: { 'X-Requested-With': 'XMLHttpRequest', 'Accept': 'application/json' },
+                credentials: 'same-origin'
+            }).then(function (res) { return res.json(); }).then(function (data) {
+                if (!data || !Array.isArray(data.leads) || !data.leads.length) {
+                    if (data && data.server_time) {
+                        try { sessionStorage.setItem(jdSinceKey, data.server_time); } catch (e) {}
+                    }
+                    return;
+                }
+                var already = seenJdIds();
+                var fresh = data.leads.filter(function (lead) {
+                    return already.indexOf(lead.id) === -1;
+                });
+                if (fresh.length) {
+                    markJdSeen(fresh.map(function (l) { return l.id; }));
+                    var first = fresh[0];
+                    var name = first.company_name || first.name || 'Lead';
+                    notifySuccess(
+                        'New JD Lead',
+                        fresh.length === 1
+                            ? (name + ' just arrived from JustDial.')
+                            : (fresh.length + ' new JustDial leads arrived.')
+                    );
+                }
+                if (data.server_time) {
+                    try { sessionStorage.setItem(jdSinceKey, data.server_time); } catch (e) {}
+                }
+            }).catch(function () {});
+        }
+
+        pollJdLeads();
+        setInterval(pollJdLeads, 20000);
+
+        // Follow-up due / overdue notifications + header bell
+        var fuPollUrl = @json(route('crm.followups.poll'));
+        var fuOnFollowupsPage = @json(request()->routeIs('crm.followups'));
+        var fuSeenKey = 'crm_fu_notified_ids';
+        var fuPopupKey = 'crm_fu_popup_until'; // snooze until timestamp (after Later / close)
+        var fuPopupSnoozeMs = 15 * 60 * 1000; // 15 min after Later / close (same page poll only)
+        var fuDismissKey = 'crm_fu_dismissed_until';
+        // Fresh visit to Follow-ups page → always try to open due popup once
+        var fuForcePopupOnLoad = !!fuOnFollowupsPage;
+
+        function fuSeenIds() {
+            try { return JSON.parse(sessionStorage.getItem(fuSeenKey) || '[]'); } catch (e) { return []; }
+        }
+        function fuMarkSeen(ids) {
+            try {
+                var merged = fuSeenIds().concat(ids || []);
+                sessionStorage.setItem(fuSeenKey, JSON.stringify(merged.slice(-300)));
+            } catch (e) {}
+        }
+        function fuDismissed() {
+            try {
+                var until = parseInt(sessionStorage.getItem(fuDismissKey) || '0', 10);
+                return until && Date.now() < until;
+            } catch (e) { return false; }
+        }
+        function escapeHtml(str) {
+            return String(str || '')
+                .replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;');
+        }
+        function renderFollowupNotifications(data) {
+            var list = document.getElementById('notificationList');
+            var countEl = document.getElementById('notificationCount');
+            var sub = document.getElementById('notificationSubtitle');
+            if (!list) return;
+
+            var hiddenIds = [];
+            try { hiddenIds = JSON.parse(sessionStorage.getItem('crm_fu_hidden_ids') || '[]'); } catch (e) { hiddenIds = []; }
+            var overdue = (data.items || []).filter(function (i) { return i.is_overdue && hiddenIds.indexOf(i.id) === -1; });
+            var today = (data.items || []).filter(function (i) { return i.is_today && hiddenIds.indexOf(i.id) === -1; });
+            var soon = (data.soon || []).filter(function (i) { return hiddenIds.indexOf(i.id) === -1; });
+            var notifications = data.notifications || [];
+            var unreadNotifications = Number(data.notification_count || 0);
+            var total = overdue.length + today.length;
+            var badgeTotal = total + unreadNotifications;
+
+            if (sub) {
+                if (unreadNotifications > 0 && total > 0) {
+                    sub.textContent = unreadNotifications + ' unread · ' + total + ' due follow-ups';
+                } else if (unreadNotifications > 0) {
+                    sub.textContent = unreadNotifications + ' unread notification' + (unreadNotifications === 1 ? '' : 's');
+                } else if (total > 0) {
+                    sub.textContent = total + ' due · ' + (data.counts.overdue || overdue.length) + ' overdue';
+                } else {
+                    sub.textContent = 'No new notifications';
+                }
+            }
+            if (countEl) {
+                if (badgeTotal > 0 && (unreadNotifications > 0 || !fuDismissed())) {
+                    countEl.hidden = false;
+                    countEl.textContent = badgeTotal > 99 ? '99+' : String(badgeTotal);
+                } else {
+                    countEl.hidden = true;
+                }
+            }
+            var sideCount = document.getElementById('sidebarFollowupCount');
+            if (sideCount) {
+                if (total > 0) {
+                    sideCount.hidden = false;
+                    sideCount.textContent = total > 99 ? '99+' : String(total);
+                } else {
+                    sideCount.hidden = true;
+                }
+            }
+
+            var html = '';
+            notifications.forEach(function (item) {
+                var unread = !item.is_read;
+                var title = item.title || 'CRM notification';
+                html += '<div class="side-notification' + (unread ? ' unread' : '') + '" data-crm-notif-id="' + escapeHtml(item.id) + '">'
+                    + '<a href="' + escapeHtml(item.link || '#') + '" class="side-notification-content">'
+                    + '<div class="side-notification-top"><h4>' + escapeHtml(title) + '</h4>'
+                    + (unread ? '<span class="notification-dot"></span>' : '') + '</div>'
+                    + '<p>' + escapeHtml(item.message || '') + '</p>'
+                    + '<small>' + escapeHtml(item.time_ago || '') + '</small>'
+                    + '</a>'
+                    + '<button type="button" class="crm-notif-del" data-crm-notif-id="' + escapeHtml(item.id) + '" title="Remove" aria-label="Delete notification">'
+                    + '&times;</button></div>';
+            });
+
+            function rowHtml(item, label) {
+                var title = item.company_name || item.name || ('Lead #' + item.id);
+                var type = (item.follow_up_type || '').toLowerCase();
+                var typeLabel = item.follow_up_type_label || (type === 'meeting' ? 'Meeting' : (type === 'call' ? 'Call' : ''));
+                var meta = (item.follow_up_label || '') + (item.assigned_to ? (' · ' + item.assigned_to) : '');
+                if (typeLabel) meta = typeLabel + (meta ? (' · ' + meta) : '');
+                return '<div class="side-notification unread" data-fu-id="' + escapeHtml(item.id) + '">'
+                    + '<a href="' + escapeHtml(item.url) + '" class="side-notification-content">'
+                    + '<div class="side-notification-top"><h4>' + escapeHtml(title) + '</h4><span class="notification-dot"></span></div>'
+                    + '<p>' + escapeHtml(label) + (item.lead_status ? (' · ' + escapeHtml(item.lead_status)) : '') + '</p>'
+                    + '<small>' + escapeHtml(meta) + '</small>'
+                    + '</a>'
+                    + '<button type="button" class="fu-notif-del" data-fu-id="' + escapeHtml(item.id) + '" title="Remove" aria-label="Delete notification">'
+                    + '&times;</button></div>';
+            }
+            overdue.slice(0, 8).forEach(function (i) { html += rowHtml(i, 'Overdue follow-up'); });
+            today.slice(0, 8).forEach(function (i) { html += rowHtml(i, 'Due today'); });
+            soon.slice(0, 4).forEach(function (i) { html += rowHtml(i, 'Due soon'); });
+
+            if (!html) {
+                html = '<div class="side-notification" id="notificationEmpty"><div class="side-notification-content">'
+                    + '<div class="side-notification-top"><h4>No new notifications</h4></div>'
+                    + '<p>You’re all caught up for now.</p></div></div>';
+            }
+            list.innerHTML = html;
+        }
+
+        function notifyFollowups(data) {
+            if (fuDismissed()) return;
+            var alertItems = (data.items || []).concat(data.soon || []);
+            if (!alertItems.length) return;
+
+            var already = fuSeenIds();
+            var fresh = alertItems.filter(function (i) { return already.indexOf(i.id) === -1; });
+            if (!fresh.length) return;
+
+            fuMarkSeen(fresh.map(function (i) { return i.id; }));
+            var overdueFresh = fresh.filter(function (i) { return i.is_overdue; });
+            var first = fresh[0];
+            var name = first.company_name || first.name || 'Lead';
+
+            if (overdueFresh.length) {
+                notifySuccess(
+                    'Overdue Follow-up',
+                    overdueFresh.length === 1
+                        ? (name + ' is overdue — open Follow-ups.')
+                        : (overdueFresh.length + ' follow-ups are overdue.')
+                );
+            } else {
+                notifySuccess(
+                    'Follow-up Reminder',
+                    fresh.length === 1
+                        ? (name + ' is due ' + (first.follow_up_label || 'soon') + '.')
+                        : (fresh.length + ' follow-ups need attention.')
+                );
+            }
+        }
+
+        function fuPopupSnoozed() {
+            try {
+                var raw = sessionStorage.getItem(fuPopupKey);
+                if (!raw) return false;
+                // Legacy once-per-session flag
+                if (raw === '1') {
+                    sessionStorage.removeItem(fuPopupKey);
+                    return false;
+                }
+                var until = parseInt(raw, 10);
+                return until && Date.now() < until;
+            } catch (e) { return false; }
+        }
+
+        function fuSnoozePopup() {
+            try {
+                sessionStorage.setItem(fuPopupKey, String(Date.now() + fuPopupSnoozeMs));
+            } catch (e) {}
+        }
+
+        function closeFollowupDueModal() {
+            var modal = document.getElementById('followupDueModal');
+            if (!modal) return;
+            modal.classList.remove('show');
+            modal.setAttribute('aria-hidden', 'true');
+            document.body.style.overflow = '';
+            fuForcePopupOnLoad = false;
+            fuSnoozePopup();
+        }
+
+        function showFollowupPopupOnce(data) {
+            // Follow-ups list page only
+            if (!fuOnFollowupsPage) return;
+            var modal = document.getElementById('followupDueModal');
+            if (!modal) return;
+
+            var overdue = (data.counts && data.counts.overdue) || 0;
+            var today = (data.counts && data.counts.today) || 0;
+            if (overdue + today <= 0) return;
+            // Fresh page load always opens; after Later, snooze blocks poll re-open
+            if (!fuForcePopupOnLoad && fuPopupSnoozed()) return;
+            if (modal.classList.contains('show')) return;
+
+            var items = (data.items || []).slice(0, 8);
+            var lines = items.map(function (i) {
+                var title = i.company_name || i.name || ('#' + i.id);
+                var tag = i.is_overdue ? 'Overdue' : 'Today';
+                var type = (i.follow_up_type || '').toLowerCase();
+                var typeLabel = i.follow_up_type_label || (type === 'meeting' ? 'Meeting' : (type === 'call' ? 'Call' : ''));
+                var typeHtml = typeLabel
+                    ? ('<span class="fu-due-tag ' + (type === 'meeting' ? 'is-meeting' : 'is-call') + '">' + escapeHtml(typeLabel) + '</span>')
+                    : '';
+                var meetHtml = (type === 'meeting' && i.meeting_link)
+                    ? ('<a class="fu-due-meet-link" href="' + escapeHtml(i.meeting_link) + '" target="_blank" rel="noopener" onclick="event.stopPropagation();">'
+                        + 'Join meeting</a>')
+                    : '';
+                var typeRow = (typeHtml || meetHtml)
+                    ? ('<span class="fu-due-type-row">' + typeHtml + meetHtml + '</span>')
+                    : '';
+                return '<a class="fu-due-item" href="' + escapeHtml(i.url) + '">'
+                    + '<span class="fu-due-tag ' + (i.is_overdue ? 'is-overdue' : 'is-today') + '">' + tag + '</span>'
+                    + '<span class="fu-due-main"><strong>' + escapeHtml(title) + '</strong>'
+                    + '<small>' + escapeHtml(i.follow_up_label || '') + (i.assigned_to ? (' · ' + escapeHtml(i.assigned_to)) : '') + '</small>'
+                    + typeRow + '</span>'
+                    + '<i data-lucide="chevron-right"></i></a>';
+            }).join('');
+
+            var countEl = document.getElementById('followupDueCount');
+            var listEl = document.getElementById('followupDueList');
+            var overdueBtn = document.getElementById('followupDueOverdueBtn');
+            var todayBtn = document.getElementById('followupDueTodayBtn');
+            if (countEl) countEl.textContent = overdue + ' overdue · ' + today + ' due today';
+            if (listEl) listEl.innerHTML = lines || '<p class="fu-due-empty">No items</p>';
+            if (overdueBtn) overdueBtn.href = data.overdue_url || @json(route('crm.followups', ['filter' => 'overdue']));
+            if (todayBtn) todayBtn.href = data.today_url || @json(route('crm.followups', ['filter' => 'today']));
+
+            // Keep above layout stacking contexts
+            if (modal.parentElement !== document.body) {
+                document.body.appendChild(modal);
+            }
+            modal.classList.add('show');
+            modal.setAttribute('aria-hidden', 'false');
+            document.body.style.overflow = 'hidden';
+            fuForcePopupOnLoad = false;
+            try { sessionStorage.removeItem(fuPopupKey); } catch (e) {}
+            if (window.lucide) lucide.createIcons();
+        }
+
+        // Close / Later on Follow-ups page modal
+        document.addEventListener('click', function (e) {
+            var btn = e.target && e.target.closest ? e.target.closest('#followupDueModal [data-fu-close]') : null;
+            if (!btn) return;
+            e.preventDefault();
+            closeFollowupDueModal();
+        });
+        document.addEventListener('keydown', function (e) {
+            if (e.key !== 'Escape') return;
+            var modal = document.getElementById('followupDueModal');
+            if (modal && modal.classList.contains('show')) closeFollowupDueModal();
+        });
+
+        function pollFollowups() {
+            fetch(fuPollUrl, {
+                headers: { 'X-Requested-With': 'XMLHttpRequest', 'Accept': 'application/json' },
+                credentials: 'same-origin'
+            }).then(function (res) { return res.json(); }).then(function (data) {
+                if (!data || !data.success) return;
+                renderFollowupNotifications(data);
+                notifyFollowups(data);
+                showFollowupPopupOnce(data);
+            }).catch(function () {});
+        }
+
+        var markReadBtn = document.getElementById('notificationMarkRead');
+        var crmNotificationReadUrl = @json(route('crm.notifications.read'));
+        var crmNotificationDeleteUrl = @json(route('crm.notifications.delete'));
+
+        function postCrmNotificationAction(url, payload) {
+            var token = document.querySelector('meta[name="csrf-token"]');
+            return fetch(url, {
+                method: 'POST',
+                credentials: 'same-origin',
+                headers: {
+                    'Accept': 'application/json',
+                    'Content-Type': 'application/json',
+                    'X-CSRF-TOKEN': token ? token.getAttribute('content') : ''
+                },
+                body: JSON.stringify(payload || {})
+            }).then(function (res) {
+                return res.json().then(function (data) {
+                    if (!res.ok || !data || !data.success) {
+                        throw new Error((data && data.message) || 'Could not update notifications.');
+                    }
+                    return data;
+                });
+            });
+        }
+
+        if (markReadBtn) {
+            markReadBtn.addEventListener('click', function () {
+                postCrmNotificationAction(crmNotificationReadUrl, {})
+                    .catch(function (error) {
+                        notifySuccess('Notification update failed', error.message || 'Please try again.');
+                    });
+                try {
+                    sessionStorage.setItem(fuDismissKey, String(Date.now() + (2 * 60 * 60 * 1000)));
+                } catch (e) {}
+                var countEl = document.getElementById('notificationCount');
+                if (countEl) countEl.hidden = true;
+                var list = document.getElementById('notificationList');
+                if (list) {
+                    list.querySelectorAll('.side-notification.unread').forEach(function (el) { el.remove(); });
+                    if (!list.querySelector('.side-notification')) {
+                        list.innerHTML = '<div class="side-notification" id="notificationEmpty"><div class="side-notification-content">'
+                            + '<div class="side-notification-top"><h4>No new notifications</h4></div>'
+                            + '<p>You’re all caught up for now.</p></div></div>';
+                    }
+                }
+            });
+        }
+
+        // Per-item remove (hide for this browser session + sync ids)
+        document.addEventListener('click', function (e) {
+            var btn = e.target && e.target.closest ? e.target.closest('.fu-notif-del') : null;
+            if (!btn) return;
+            e.preventDefault();
+            e.stopPropagation();
+            var id = parseInt(btn.getAttribute('data-fu-id') || '0', 10);
+            if (!id) return;
+            try {
+                var hidden = JSON.parse(sessionStorage.getItem('crm_fu_hidden_ids') || '[]');
+                if (hidden.indexOf(id) === -1) hidden.push(id);
+                sessionStorage.setItem('crm_fu_hidden_ids', JSON.stringify(hidden.slice(-300)));
+            } catch (err) {}
+            var row = btn.closest('.side-notification');
+            if (row) row.remove();
+            var list = document.getElementById('notificationList');
+            if (list && !list.querySelector('.side-notification.unread')) {
+                list.innerHTML = '<div class="side-notification" id="notificationEmpty"><div class="side-notification-content">'
+                    + '<div class="side-notification-top"><h4>No new notifications</h4></div>'
+                    + '<p>You’re all caught up for now.</p></div></div>';
+                var countEl = document.getElementById('notificationCount');
+                if (countEl) countEl.hidden = true;
+            }
+        });
+
+        document.addEventListener('click', function (e) {
+            var btn = e.target && e.target.closest ? e.target.closest('.crm-notif-del') : null;
+            if (!btn) return;
+            e.preventDefault();
+            e.stopPropagation();
+            var id = parseInt(btn.getAttribute('data-crm-notif-id') || '0', 10);
+            if (!id) return;
+            postCrmNotificationAction(crmNotificationDeleteUrl, { id: id })
+                .then(function () {
+                    var row = btn.closest('.side-notification');
+                    if (row) row.remove();
+                    pollFollowups();
+                })
+                .catch(function (error) {
+                    notifySuccess('Notification delete failed', error.message || 'Please try again.');
+                });
+        });
+
+        pollFollowups();
+        setInterval(pollFollowups, 45000);
 
         var bulkBar = document.getElementById('bulkActionBar');
         var downloadBtn = document.getElementById('downloadListBtn');
