@@ -7812,40 +7812,45 @@ aside.sidebar.close .sidebar-count {
     position: relative;
 }
 
-.crm-chat-row-del,
-.crm-chat-row-unread {
-    display: none;
-    align-items: center;
-    justify-content: center;
-    width: 26px;
-    height: 26px;
+.crm-chat-ctx {
+    position: fixed;
+    z-index: 10050;
+    min-width: 160px;
+    padding: 6px;
+    border-radius: 10px;
+    background: #fff;
+    border: 1px solid #e2e8f0;
+    box-shadow: 0 10px 30px rgba(15, 23, 42, 0.14);
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+}
+
+.crm-chat-ctx[hidden] {
+    display: none !important;
+}
+
+.crm-chat-ctx button {
     border: 0;
-    border-radius: 50%;
     background: transparent;
-    color: #94a3b8;
+    text-align: left;
+    padding: 9px 12px;
+    border-radius: 8px;
+    font-size: 13px;
+    color: #0f172a;
     cursor: pointer;
-    padding: 0;
 }
 
-.crm-chat-row:hover .crm-chat-row-del,
-.crm-chat-row:hover .crm-chat-row-unread {
-    display: inline-flex;
+.crm-chat-ctx button:hover {
+    background: #f1f5f9;
 }
 
-.crm-chat-row-del:hover {
-    background: #fef2f2;
+.crm-chat-ctx button.is-danger {
     color: #dc2626;
 }
 
-.crm-chat-row-unread:hover {
-    background: #edf5ff;
-    color: #0355ac;
-}
-
-.crm-chat-row-del svg,
-.crm-chat-row-unread svg {
-    width: 14px;
-    height: 14px;
+.crm-chat-ctx button.is-danger:hover {
+    background: #fef2f2;
 }
 
 .crm-chat-scope-modal {
@@ -8440,11 +8445,6 @@ aside.sidebar.close .sidebar-count {
 
 @media (hover: none) {
     .crm-chat-msg-actions {
-        display: inline-flex;
-    }
-
-    .crm-chat-row-del,
-    .crm-chat-row-unread {
         display: inline-flex;
     }
 }

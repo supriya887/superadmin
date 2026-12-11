@@ -76,12 +76,6 @@
                     @if ($chat['unread'])
                     <i class="crm-chat-dot"></i>
                     @endif
-                    <button type="button" class="crm-chat-row-unread" data-unread-chat="{{ $chat['id'] }}" title="Mark unread">
-                        <i data-lucide="mail"></i>
-                    </button>
-                    <button type="button" class="crm-chat-row-del" data-del-chat="{{ $chat['id'] }}" title="Delete chat">
-                        <i data-lucide="trash-2"></i>
-                    </button>
                 </span>
             </a>
             @empty
@@ -183,6 +177,13 @@
         @endif
     </section>
 </div>
+
+<div class="crm-chat-ctx" id="crmChatCtx" hidden>
+    <button type="button" data-ctx="unread">Mark unread</button>
+    <button type="button" data-ctx="pin">Pin chat</button>
+    <button type="button" data-ctx="delete" class="is-danger">Delete chat</button>
+</div>
+
 @php
 $realtime = $realtime ?? [];
 $activeChatId = $active['id'] ?? 0;
@@ -202,28 +203,16 @@ $lastMessageId = (int) ($active['messages'][count($active['messages']) - 1]['id'
     const search = document.getElementById('crmChatSearch');
     let chatTab = 'recent';
     const realtime = @json($realtime);
-    const activeChatId = {
-        {
-            (int) $activeChatId
-        }
-    };
+    const activeChatId = {{ (int) $activeChatId }};
     const chatListUrl = @json(route('crm.chat.list'));
     const chatBaseUrl = @json(url('/crm/chat'));
     const presenceUrl = @json(route('crm.chat.presence'));
     const pinUrl = activeChatId ? (chatBaseUrl + '/' + activeChatId + '/pin') : '';
     const meActor = (realtime && realtime.me) ? realtime.me : {
         type: 'admin',
-        id: {
-            {
-                (int) session('userId')
-            }
-        }
+        id: {{ (int) session('userId') }}
     };
-    let latestMessageId = {
-        {
-            (int) $lastMessageId
-        }
-    };
+    let latestMessageId = {{ (int) $lastMessageId }};
     let seenMessageIds = {};
     let hiddenMessageIds = {};
     let listPollTimer = null;
@@ -310,9 +299,7 @@ $lastMessageId = (int) ($active['messages'][count($active['messages']) - 1]['id'
         row.innerHTML =
             '<span class="crm-chat-avatar-wrap"><span class="crm-chat-avatar" style="background:' + escapeHtml(chat.color || '#5c7cfa') + '">' + escapeHtml(chat.initials || '?') + '</span></span>' +
             '<span class="crm-chat-row-text"><span class="crm-chat-row-top"><strong></strong></span><small></small></span>' +
-            '<span class="crm-chat-meta"><em></em>' +
-            '<button type="button" class="crm-chat-row-unread" data-unread-chat="' + escapeHtml(String(chat.id)) + '" title="Mark unread"><i data-lucide="mail"></i></button>' +
-            '<button type="button" class="crm-chat-row-del" data-del-chat="' + escapeHtml(String(chat.id)) + '" title="Delete chat"><i data-lucide="trash-2"></i></button></span>';
+            '<span class="crm-chat-meta"><em></em></span>';
         chatList.prepend(row);
         refreshIcons(row);
         return row;
@@ -562,70 +549,171 @@ $lastMessageId = (int) ($active['messages'][count($active['messages']) - 1]['id'
         });
     });
 
-    if (chatList) {
-        chatList.addEventListener('click', function(event) {
-            const unreadBtn = event.target.closest('[data-unread-chat]');
-            const delBtn = event.target.closest('[data-del-chat]');
-            if (!unreadBtn && !delBtn) return;
-            event.preventDefault();
-            event.stopPropagation();
+    const chatCtx = document.getElementById('crmChatCtx');
+    let ctxChatId = 0;
+    let ctxRow = null;
 
-            if (unreadBtn) {
-                const chatId = Number(unreadBtn.getAttribute('data-unread-chat') || 0);
-                if (!chatId) return;
-                fetch(chatBaseUrl + '/' + chatId + '/unread', {
-                    method: 'POST',
-                    headers: crmHeaders({
-                        'Content-Type': 'application/json'
-                    }),
-                    credentials: 'same-origin',
-                    body: '{}'
-                }).then(function(res) {
-                    return res.json();
-                }).then(function(payload) {
-                    if (!payload || !payload.success) return;
-                    const row = chatList.querySelector('.crm-chat-row[data-chat-id="' + chatId + '"]');
-                    if (row) setChatRowUnread(row, true);
-                    applyChats();
-                }).catch(function() {});
+    function hideChatCtx() {
+        if (!chatCtx) return;
+        chatCtx.hidden = true;
+        ctxChatId = 0;
+        ctxRow = null;
+    }
+
+    function showChatCtx(row, x, y) {
+        if (!chatCtx || !row) return;
+        ctxRow = row;
+        ctxChatId = Number(row.dataset.chatId || 0);
+        if (!ctxChatId) return;
+
+        const pinned = row.dataset.pinned === '1';
+        const pinBtn = chatCtx.querySelector('[data-ctx="pin"]');
+        if (pinBtn) pinBtn.textContent = pinned ? 'Unpin chat' : 'Pin chat';
+
+        chatCtx.hidden = false;
+        const menuW = chatCtx.offsetWidth || 160;
+        const menuH = chatCtx.offsetHeight || 120;
+        const left = Math.min(x, window.innerWidth - menuW - 8);
+        const top = Math.min(y, window.innerHeight - menuH - 8);
+        chatCtx.style.left = Math.max(8, left) + 'px';
+        chatCtx.style.top = Math.max(8, top) + 'px';
+    }
+
+    function markChatUnread(chatId) {
+        fetch(chatBaseUrl + '/' + chatId + '/unread', {
+            method: 'POST',
+            headers: crmHeaders({
+                'Content-Type': 'application/json'
+            }),
+            credentials: 'same-origin',
+            body: '{}'
+        }).then(function(res) {
+            return res.json();
+        }).then(function(payload) {
+            if (!payload || !payload.success) return;
+            const row = chatList.querySelector('.crm-chat-row[data-chat-id="' + chatId + '"]');
+            if (row) setChatRowUnread(row, true);
+            applyChats();
+        }).catch(function() {});
+    }
+
+    function toggleChatPin(chatId, row) {
+        const pinned = row && row.dataset.pinned === '1';
+        const url = pinned ?
+            (chatBaseUrl + '/' + chatId + '/unpin') :
+            (chatBaseUrl + '/' + chatId + '/pin');
+        fetch(url, {
+            method: 'POST',
+            headers: crmHeaders({
+                'Content-Type': 'application/json'
+            }),
+            credentials: 'same-origin',
+            body: '{}'
+        }).then(function(res) {
+            return res.json();
+        }).then(function(payload) {
+            if (!payload || !payload.success) return;
+            const next = !!(payload.data && payload.data.pinned);
+            const target = chatList.querySelector('.crm-chat-row[data-chat-id="' + chatId + '"]') || row;
+            if (target) {
+                paintChatRow(target, {
+                    id: chatId,
+                    title: (target.querySelector('.crm-chat-row-text strong') || {}).textContent || 'Chat',
+                    preview: (target.querySelector('.crm-chat-row-text small') || {}).textContent || '',
+                    time: (target.querySelector('.crm-chat-meta em') || {}).textContent || '',
+                    color: ((target.querySelector('.crm-chat-avatar') || {}).style || {}).background || '#5c7cfa',
+                    initials: (target.querySelector('.crm-chat-avatar') || {}).textContent || '?',
+                    unread: target.dataset.unread === '1',
+                    pinned: next,
+                    online: target.dataset.online === '1'
+                });
+                if (next) chatList.prepend(target);
+                applyChats();
+            }
+            if (Number(activeChatId) === chatId) {
+                const pinBtn = document.getElementById('crmChatPin');
+                if (pinBtn) {
+                    pinBtn.dataset.pinned = next ? '1' : '0';
+                    pinBtn.classList.toggle('is-on', next);
+                    pinBtn.title = next ? 'Unpin chat' : 'Pin chat';
+                }
+            }
+        }).catch(function() {});
+    }
+
+    function deleteChatForMe(chatId) {
+        if (!window.confirm('Delete this chat from your list?')) return;
+        fetch(chatBaseUrl + '/' + chatId + '/delete', {
+            method: 'POST',
+            headers: crmHeaders({
+                'Content-Type': 'application/json'
+            }),
+            credentials: 'same-origin',
+            body: JSON.stringify({
+                scope: 'me'
+            })
+        }).then(function(res) {
+            return res.json();
+        }).then(function(payload) {
+            if (!payload || !payload.success) {
+                console.error('[crm-chat] delete chat failed', payload);
                 return;
             }
-
-            const chatId = Number(delBtn.getAttribute('data-del-chat') || 0);
-            if (!chatId || !window.confirm('Delete this chat from your list?')) return;
-            // Full chat from sidebar = delete for me only.
-            fetch(chatBaseUrl + '/' + chatId + '/delete', {
-                method: 'POST',
-                headers: crmHeaders({
-                    'Content-Type': 'application/json'
-                }),
-                credentials: 'same-origin',
-                body: JSON.stringify({
-                    scope: 'me'
-                })
-            }).then(function(res) {
-                return res.json();
-            }).then(function(payload) {
-                if (!payload || !payload.success) {
-                    console.error('[crm-chat] delete chat failed', payload);
-                    return;
-                }
-                const row = chatList.querySelector('.crm-chat-row[data-chat-id="' + chatId + '"]');
-                if (row) row.remove();
-                if (!chatList.querySelector('.crm-chat-row')) {
-                    const empty = document.createElement('p');
-                    empty.className = 'crm-chat-empty';
-                    empty.textContent = 'No conversations yet.';
-                    chatList.appendChild(empty);
-                }
-                if (Number(activeChatId) === chatId) {
-                    window.location.href = chatBaseUrl;
-                }
-            }).catch(function(err) {
-                console.error('[crm-chat] delete chat error', err);
-            });
+            const row = chatList.querySelector('.crm-chat-row[data-chat-id="' + chatId + '"]');
+            if (row) row.remove();
+            if (!chatList.querySelector('.crm-chat-row')) {
+                const empty = document.createElement('p');
+                empty.className = 'crm-chat-empty';
+                empty.textContent = 'No conversations yet.';
+                chatList.appendChild(empty);
+            }
+            if (Number(activeChatId) === chatId) {
+                window.location.href = chatBaseUrl;
+            }
+        }).catch(function(err) {
+            console.error('[crm-chat] delete chat error', err);
         });
     }
+
+    if (chatList) {
+        chatList.addEventListener('contextmenu', function(event) {
+            const row = event.target.closest('.crm-chat-row[data-chat-id]');
+            if (!row || !chatList.contains(row)) return;
+            event.preventDefault();
+            event.stopPropagation();
+            showChatCtx(row, event.clientX, event.clientY);
+        }, true);
+    }
+
+    if (chatCtx) {
+        chatCtx.addEventListener('contextmenu', function(event) {
+            event.preventDefault();
+            event.stopPropagation();
+        });
+        chatCtx.addEventListener('click', function(event) {
+            event.stopPropagation();
+            const action = event.target.closest('[data-ctx]');
+            if (!action || !ctxChatId) return;
+            const chatId = ctxChatId;
+            const row = ctxRow;
+            const kind = action.getAttribute('data-ctx');
+            hideChatCtx();
+            if (kind === 'unread') markChatUnread(chatId);
+            else if (kind === 'pin') toggleChatPin(chatId, row);
+            else if (kind === 'delete') deleteChatForMe(chatId);
+        });
+    }
+
+    document.addEventListener('click', hideChatCtx);
+    document.addEventListener('contextmenu', function(event) {
+        if (chatCtx && !chatCtx.hidden && !event.target.closest('#crmChatCtx, #crmChats .crm-chat-row')) {
+            hideChatCtx();
+        }
+    });
+    document.addEventListener('keydown', function(event) {
+        if (event.key === 'Escape') hideChatCtx();
+    });
+    window.addEventListener('scroll', hideChatCtx, true);
 
     const chatForm = document.getElementById('crmChatForm');
     const chatFile = document.getElementById('crmChatFile');
