@@ -1,12 +1,10 @@
 @extends('superadmin.layouts.crm')
 
 @section('content')
+<main class="content">
     @php
         $items = $industries ?? collect();
         $totalCount = $totalIndustries ?? (method_exists($items, 'total') ? $items->total() : $items->count());
-        $topName = $topPerformingIndustry ?? 'IT & Software';
-        $leadsCount = $totalLeads ?? 788;
-        $monthLeads = $newLeadsThisMonth ?? 126;
     @endphp
 
   @include('superadmin.crm.crmsetting.partials.sidebar')
@@ -44,7 +42,7 @@
                     <label style="display: block; font-size: 12.5px; font-weight: 600; color: #334155; margin-bottom: 6px;">
                         Description <span style="color: #ef4444;">*</span>
                     </label>
-                    <input type="text" name="description" placeholder="Enter description"
+                    <input type="text" name="description" required
                         style="width: 100%; border: 1px solid #e2e8f0; border-radius: 8px; padding: 9px 14px; font-size: 13px; outline: none; box-sizing: border-box; color: #1e293b;">
                 </div>
 
@@ -92,7 +90,7 @@
                     <label style="display: block; font-size: 12.5px; font-weight: 600; color: #334155; margin-bottom: 6px;">
                         Description <span style="color: #ef4444;">*</span>
                     </label>
-                    <input type="text" id="editDescInput" name="description" placeholder="Enter description"
+                    <input type="text" id="editDescInput" name="description" required
                         style="width: 100%; border: 1px solid #e2e8f0; border-radius: 8px; padding: 9px 14px; font-size: 13px; outline: none; box-sizing: border-box; color: #1e293b;">
                 </div>
 
@@ -148,6 +146,21 @@
             if (typeof lucide !== 'undefined') {
                 lucide.createIcons();
             }
+
+            document.querySelectorAll('#addModal form, #editModal form').forEach(function(form) {
+                form.setAttribute('novalidate', 'novalidate');
+                form.addEventListener('submit', function(e) {
+                    var miss = Array.from(form.querySelectorAll('[required]')).find(function(el) {
+                        if (el.type === 'file') return !(el.files && el.files.length);
+                        return !String(el.value || '').trim();
+                    });
+                    if (miss) {
+                        e.preventDefault();
+                        alert('Please fill all required fields.');
+                    }
+                });
+            });
         });
     </script>
+</main>
 @endsection

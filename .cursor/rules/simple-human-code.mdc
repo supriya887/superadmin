@@ -1,0 +1,13 @@
+---
+description: Prefer simple, human-looking code and natural change style on every request
+alwaysApply: true
+---
+
+# Simple, human code
+
+- Prefer small, direct changes. Touch only what the request needs.
+- Keep code easy to read: short methods, clear names, minimal nesting.
+- Avoid clever abstractions, over-engineering, and large refactors unless asked.
+- Match existing project style; do not rewrite working code for style alone.
+- Skip noisy comments, extra files, and verbose docs unless requested.
+- Replies: brief and plain. No fluff, no recap of the whole plan.

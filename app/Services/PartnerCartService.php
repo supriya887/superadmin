@@ -1338,20 +1338,29 @@ class PartnerCartService
         return self::PENDING_ESIGN_REF_PREFIX . str_pad((string) $seq, 6, '0', STR_PAD_LEFT);
     }
 
-    public function saveCartPoMeta(int $cartId, string $poLink, string $poNumber, string $poMode = 'generated'): void
-    {
+    /**
+     * Update: po_masked_document_url साठवण्यासाठी नवीन पॅरामीटर समाविष्ट केला आहे.
+     */
+    public function saveCartPoMeta(
+        int $cartId, 
+        string $poLink, 
+        string $poNumber, 
+        string $poMode = 'generated',
+        ?string $poMaskedLink = null
+    ): void {
         if ($cartId <= 0) {
             return;
         }
 
         Cache::put('cart_po_link_' . $cartId, trim($poLink), now()->addDays(7));
+        Cache::put('cart_po_masked_link_' . $cartId, trim((string) $poMaskedLink), now()->addDays(7));
         Cache::put('cart_po_number_' . $cartId, trim($poNumber), now()->addDays(7));
         $mode = strtolower(trim($poMode)) === 'uploaded' ? 'uploaded' : 'generated';
         Cache::put('cart_po_mode_' . $cartId, $mode, now()->addDays(7));
     }
 
     /**
-     * @return array{po_link: string, po_number: string, po_mode: string}|null
+     * @return array{po_link: string, po_masked_document_url: ?string, po_number: string, po_mode: string}|null
      */
     public function getCartPoMeta(int $cartId): ?array
     {
@@ -1360,6 +1369,7 @@ class PartnerCartService
         }
 
         $poLink = trim((string) Cache::get('cart_po_link_' . $cartId, ''));
+        $poMaskedLink = trim((string) Cache::get('cart_po_masked_link_' . $cartId, ''));
         $poNumber = trim((string) Cache::get('cart_po_number_' . $cartId, ''));
         $poMode = strtolower(trim((string) Cache::get('cart_po_mode_' . $cartId, 'generated')));
         if (!in_array($poMode, ['generated', 'uploaded'], true)) {
@@ -1372,6 +1382,7 @@ class PartnerCartService
 
         return [
             'po_link' => $poLink,
+            'po_masked_document_url' => $poMaskedLink !== '' ? $poMaskedLink : null,
             'po_number' => $poNumber,
             'po_mode' => $poMode,
         ];
@@ -1384,6 +1395,7 @@ class PartnerCartService
         }
 
         Cache::forget('cart_po_link_' . $cartId);
+        Cache::forget('cart_po_masked_link_' . $cartId);
         Cache::forget('cart_po_number_' . $cartId);
         Cache::forget('cart_po_mode_' . $cartId);
     }

@@ -1,15 +1,10 @@
 @extends('superadmin.layouts.crm')
 
 @section('content')
+<main class="content">
 @php
-$roles = $roles ?? [
-'super_admin' => 'Super Admin',
-'admin' => 'Admin (Admin)',
-'manager' => 'Manager',
-'executive' => 'Sales Executive',
-];
-
-$managers = $managers ?? ['Wilson (Admin)', 'Mittal Solanki', 'Janak Singh'];
+$roles = $roles ?? [];
+$managers = $managers ?? [];
 @endphp
 
 <div class="crm-emp-shell">
@@ -84,7 +79,8 @@ $managers = $managers ?? ['Wilson (Admin)', 'Mittal Solanki', 'Janak Singh'];
                                 <i data-lucide="upload" style="width: 14px; height: 14px;"></i>
                                 <span>Choose Image</span>
                             </button>
-                            <p style="font-size: 11.5px; color: #94a3b8; margin: 4px 0 0 2px;">PNG, JPG, GIF or WEBP up to 5MB</p>
+                            <p style="font-size: 11.5px; color: #94a3b8; margin: 4px 0 0 2px;">PNG, JPG, GIF or WEBP. Large photos are reduced before upload.</p>
+                            <small id="avatarUploadError" style="color: #ef4444; font-size: 12px; display: none; margin-top: 4px;"></small>
                             @error('avatar')
                             <small style="color: #ef4444; font-size: 12px; display: block; margin-top: 4px;">{{ $message }}</small>
                             @enderror
@@ -131,7 +127,7 @@ $managers = $managers ?? ['Wilson (Admin)', 'Mittal Solanki', 'Janak Singh'];
                         @enderror
                     </div>
 
-                    <!-- Row 2: Email & UserID -->
+                    <!-- Row 2: Email -->
                     <div class="form-group" style="margin: 0;">
                         <label
                             style="display: block; font-size: 13px; font-weight: 500; color: #475569; margin-bottom: 6px;">Email
@@ -140,18 +136,6 @@ $managers = $managers ?? ['Wilson (Admin)', 'Mittal Solanki', 'Janak Singh'];
                             required
                             style="width: 100%; border: 1px solid #e2e8f0; border-radius: 6px; padding: 9px 14px; font-size: 13px; color: #1e293b; outline: none; box-sizing: border-box;">
                         @error('email')
-                        <small style="color: #ef4444; font-size: 12px;">{{ $message }}</small>
-                        @enderror
-                    </div>
-
-                    <div class="form-group" style="margin: 0;">
-                        <label
-                            style="display: block; font-size: 13px; font-weight: 500; color: #475569; margin-bottom: 6px;">UserID
-                            <span style="color: #ef4444;">*</span></label>
-                        <input type="text" name="user_id"
-                            value="{{ old('user_id', isset($employee) ? 'EMP' . str_pad($employee->id, 4, '0', STR_PAD_LEFT) : '') }}"
-                            style="width: 100%; border: 1px solid #e2e8f0; border-radius: 6px; padding: 9px 14px; font-size: 13px; color: #1e293b; outline: none; box-sizing: border-box;">
-                        @error('user_id')
                         <small style="color: #ef4444; font-size: 12px;">{{ $message }}</small>
                         @enderror
                     </div>
@@ -196,16 +180,18 @@ $managers = $managers ?? ['Wilson (Admin)', 'Mittal Solanki', 'Janak Singh'];
                         <select name="role" required
                             style="width: 100%; border: 1px solid #e2e8f0; border-radius: 6px; padding: 9px 14px; font-size: 13px; color: #334155; outline: none; background: #fff; box-sizing: border-box;">
                             <option value="">Select Role</option>
-                            @foreach ($roles as $val => $label)
+                            @forelse ($roles as $val => $label)
                             @php
                             $optVal = is_numeric($val) ? $label : $val;
-                            $optLabel = $label;
+                            $currentRole = old('role', isset($employee) ? $employee->role : '');
                             @endphp
                             <option value="{{ $optVal }}"
-                                {{ old('role', isset($employee) ? $employee->role : 'admin') === $optVal ? 'selected' : '' }}>
-                                {{ $optLabel }}
+                                {{ strcasecmp((string) $currentRole, (string) $optVal) === 0 ? 'selected' : '' }}>
+                                {{ $label }}
                             </option>
-                            @endforeach
+                            @empty
+                            <option value="" disabled>No designations in CRM Settings</option>
+                            @endforelse
                         </select>
                         @error('role')
                         <small style="color: #ef4444; font-size: 12px;">{{ $message }}</small>
@@ -215,17 +201,18 @@ $managers = $managers ?? ['Wilson (Admin)', 'Mittal Solanki', 'Janak Singh'];
                     <!-- Row 4: Manager & Max Quot Discount -->
                     <div class="form-group" style="margin: 0;">
                         <label
-                            style="display: block; font-size: 13px; font-weight: 500; color: #475569; margin-bottom: 6px;">Manager
-                            <span style="color: #ef4444;">*</span></label>
+                            style="display: block; font-size: 13px; font-weight: 500; color: #475569; margin-bottom: 6px;">Manager</label>
                         <select name="manager"
                             style="width: 100%; border: 1px solid #e2e8f0; border-radius: 6px; padding: 9px 14px; font-size: 13px; color: #334155; outline: none; background: #fff; box-sizing: border-box;">
                             <option value="">Select Manager</option>
-                            @foreach ($managers as $manager)
+                            @forelse ($managers as $manager)
                             <option value="{{ $manager }}"
-                                {{ old('manager', isset($employee) ? ($employee->manager ?? '') : 'Wilson (Admin)') === $manager ? 'selected' : '' }}>
+                                {{ old('manager', isset($employee) ? ($employee->manager ?? '') : '') === $manager ? 'selected' : '' }}>
                                 {{ $manager }}
                             </option>
-                            @endforeach
+                            @empty
+                            <option value="" disabled>No Sales Managers found</option>
+                            @endforelse
                         </select>
                         @error('manager')
                         <small style="color: #ef4444; font-size: 12px;">{{ $message }}</small>
@@ -235,12 +222,47 @@ $managers = $managers ?? ['Wilson (Admin)', 'Mittal Solanki', 'Janak Singh'];
                     <div class="form-group" style="margin: 0;">
                         <label
                             style="display: block; font-size: 13px; font-weight: 500; color: #475569; margin-bottom: 6px;">Max
-                            Quot Discount <span style="color: #ef4444;">*</span></label>
+                            Quot Discount <span style="color: #94a3b8; font-weight: 400;">(optional)</span></label>
                         <input type="text" name="max_quot_discount"
                             value="{{ old('max_quot_discount', $employee->max_quot_discount ?? ($employee->max_discount ?? ($employee->discount ?? ''))) }}"
                             placeholder="e.g. 10%"
                             style="width: 100%; border: 1px solid #e2e8f0; border-radius: 6px; padding: 9px 14px; font-size: 13px; color: #1e293b; outline: none; box-sizing: border-box;">
                         @error('max_quot_discount')
+                        <small style="color: #ef4444; font-size: 12px;">{{ $message }}</small>
+                        @enderror
+                    </div>
+
+                    <div class="form-group" style="margin: 0;">
+                        <label
+                            style="display: block; font-size: 13px; font-weight: 500; color: #475569; margin-bottom: 6px;">Revenue
+                            Target</label>
+                        <input type="text" name="revenue_target"
+                            value="{{ old('revenue_target', $employee->revenue_target ?? '') }}"
+                            placeholder="e.g. 1000000"
+                            style="width: 100%; border: 1px solid #e2e8f0; border-radius: 6px; padding: 9px 14px; font-size: 13px; color: #1e293b; outline: none; box-sizing: border-box;">
+                        @error('revenue_target')
+                        <small style="color: #ef4444; font-size: 12px;">{{ $message }}</small>
+                        @enderror
+                    </div>
+
+                    <div class="form-group" style="margin: 0;">
+                        <label
+                            style="display: block; font-size: 13px; font-weight: 500; color: #475569; margin-bottom: 6px;">Shift Start</label>
+                        <input type="time" name="shift_start" required
+                            value="{{ substr((string) old('shift_start', $employee->shift_start ?? '09:30'), 0, 5) }}"
+                            style="width: 100%; border: 1px solid #e2e8f0; border-radius: 6px; padding: 9px 14px; font-size: 13px; color: #1e293b; outline: none; box-sizing: border-box;">
+                        @error('shift_start')
+                        <small style="color: #ef4444; font-size: 12px;">{{ $message }}</small>
+                        @enderror
+                    </div>
+
+                    <div class="form-group" style="margin: 0;">
+                        <label
+                            style="display: block; font-size: 13px; font-weight: 500; color: #475569; margin-bottom: 6px;">Shift End</label>
+                        <input type="time" name="shift_end" required
+                            value="{{ substr((string) old('shift_end', $employee->shift_end ?? '18:30'), 0, 5) }}"
+                            style="width: 100%; border: 1px solid #e2e8f0; border-radius: 6px; padding: 9px 14px; font-size: 13px; color: #1e293b; outline: none; box-sizing: border-box;">
+                        @error('shift_end')
                         <small style="color: #ef4444; font-size: 12px;">{{ $message }}</small>
                         @enderror
                     </div>
@@ -309,20 +331,96 @@ $managers = $managers ?? ['Wilson (Admin)', 'Mittal Solanki', 'Janak Singh'];
         const avatarPreview = document.getElementById('avatarPreview');
         const avatarPlaceholder = document.getElementById('avatarPlaceholder');
 
-        if (avatarUpload && avatarPreview) {
-            avatarUpload.addEventListener('change', function(e) {
-                const file = e.target.files && e.target.files[0];
-                if (file) {
-                    const reader = new FileReader();
-                    reader.onload = function(evt) {
-                        avatarPreview.src = evt.target.result;
-                        avatarPreview.style.display = 'block';
-                        if (avatarPlaceholder) {
-                            avatarPlaceholder.style.display = 'none';
-                        }
-                    };
-                    reader.readAsDataURL(file);
+        function showAvatar(file) {
+            const reader = new FileReader();
+            reader.onload = function(evt) {
+                avatarPreview.src = evt.target.result;
+                avatarPreview.style.display = 'block';
+                if (avatarPlaceholder) {
+                    avatarPlaceholder.style.display = 'none';
                 }
+            };
+            reader.readAsDataURL(file);
+        }
+
+        function avatarError(message) {
+            const box = document.getElementById('avatarUploadError');
+            if (!box) return;
+            box.textContent = message || '';
+            box.style.display = message ? 'block' : 'none';
+        }
+
+        function shrinkAvatar(file) {
+            const limit = 800 * 1024;
+            if (!file || file.size <= limit) {
+                return Promise.resolve(file);
+            }
+            return new Promise(function(resolve, reject) {
+                const img = new Image();
+                const url = URL.createObjectURL(file);
+                img.onload = function() {
+                    URL.revokeObjectURL(url);
+                    let width = img.width;
+                    let height = img.height;
+                    const max = 800;
+                    if (width > max || height > max) {
+                        if (width > height) {
+                            height = Math.round(height * max / width);
+                            width = max;
+                        } else {
+                            width = Math.round(width * max / height);
+                            height = max;
+                        }
+                    }
+                    const canvas = document.createElement('canvas');
+                    canvas.width = width;
+                    canvas.height = height;
+                    canvas.getContext('2d').drawImage(img, 0, 0, width, height);
+                    let quality = 0.85;
+                    function finish(blob) {
+                        if (!blob) {
+                            reject();
+                            return;
+                        }
+                        if (blob.size > limit && quality > 0.45) {
+                            quality -= 0.15;
+                            canvas.toBlob(finish, 'image/jpeg', quality);
+                            return;
+                        }
+                        const name = (file.name || 'avatar').replace(/\.\w+$/, '') + '.jpg';
+                        resolve(new File([blob], name, { type: 'image/jpeg' }));
+                    }
+                    canvas.toBlob(finish, 'image/jpeg', quality);
+                };
+                img.onerror = function() {
+                    URL.revokeObjectURL(url);
+                    reject();
+                };
+                img.src = url;
+            });
+        }
+
+        if (avatarUpload && avatarPreview) {
+            avatarUpload.addEventListener('change', function() {
+                const file = avatarUpload.files && avatarUpload.files[0];
+                avatarError('');
+                if (!file) return;
+                shrinkAvatar(file).then(function(small) {
+                    if (small !== file && window.DataTransfer) {
+                        const list = new DataTransfer();
+                        list.items.add(small);
+                        avatarUpload.files = list.files;
+                    }
+                    if ((avatarUpload.files[0] || small).size > 900 * 1024) {
+                        avatarUpload.value = '';
+                        avatarError('This photo is still too large for the server. Choose a smaller image.');
+                        return;
+                    }
+                    showAvatar(avatarUpload.files[0] || small);
+                }).catch(function() {
+                    avatarUpload.value = '';
+                    avatarError('Use a JPG or PNG photo.');
+                });
             });
         }
     });
@@ -345,4 +443,5 @@ $managers = $managers ?? ['Wilson (Admin)', 'Mittal Solanki', 'Janak Singh'];
     }
 }
 </script>
+</main>
 @endsection

@@ -267,4 +267,20 @@ return [
         'timeout' => (int) env('GEOIP_LOOKUP_TIMEOUT', 3),
     ],
 
+    /*
+    |--------------------------------------------------------------------------
+    | Tally integration (orders out / invoices in)
+    |--------------------------------------------------------------------------
+    |
+    | Share TALLY_API_KEY with the Tally team. They call:
+    |   GET  /api/tally/orders/pending
+    |   GET  /api/tally/orders/{id}
+    |   POST /api/tally/orders/{id}/ack
+    |   POST /api/tally/invoices
+    */
+    'tally' => [
+        'api_key' => env('TALLY_API_KEY', ''),
+        'company' => env('TALLY_COMPANY', ''),
+    ],
+
 ];

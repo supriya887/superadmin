@@ -1,16 +1,17 @@
 @extends('superadmin.layouts.crm')
 
 @section('content')
+<main class="content">
 @php
     $quoteLabels = [
         'not_shared' => 'Not shared',
-        'shared' => 'Shared, approval pending',
+        'shared' => 'Shared',
         'approved' => 'Approved',
         'rejected' => 'Rejected',
     ];
     $invoiceLabels = [
         'not_sent' => 'Not sent',
-        'sent' => 'Sent, approval pending',
+        'sent' => 'Sent',
         'approved' => 'Approved',
         'rejected' => 'Rejected',
     ];
@@ -151,4 +152,5 @@
         </div>
     </section>
 </div>
+</main>
 @endsection

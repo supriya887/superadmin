@@ -7,7 +7,8 @@
     $documents = array_filter($documents);
 
     $categoryClass = strtolower($lead->lead_category ?? '');
-    $assignedInitial = strtoupper(substr($lead->assigned_to ?: 'N', 0, 1));
+    $assignedToLabel = $assignedToLabel ?? (trim((string) ($lead->assigned_to ?? '')) ?: '');
+    $assignedInitial = strtoupper(substr($assignedToLabel ?: 'N', 0, 1));
 
     $addressParts = array_filter([
         $lead->mailing_address,
@@ -39,6 +40,7 @@
     $dialCodes = \App\Models\Lead::orderedDialCodes();
 @endphp
 @section('content')
+<main class="content">
 <div class="crm-leads-page crm-leads-show">
 
 <div class="page-header">
@@ -112,7 +114,7 @@
                         </span>
 
                         <span>
-                            Business :
+                            Customer Type :
                             <div class="status-interested">
                                 @if(($lead->business_type ?? '') === 'existing')
                                     Existing 
@@ -128,6 +130,13 @@
                             Created On :
                             <div>
                                 {{ $lead->created_at ? $lead->created_at->format('d M, Y') : '-' }}
+                            </div>
+                        </span>
+
+                        <span>
+                            Assigned To :
+                            <div>
+                                {{ $assignedToLabel !== '' ? $assignedToLabel : '-' }}
                             </div>
                         </span>
 
@@ -216,10 +225,10 @@
                                     @elseif($lead->domain_type === 'new')
                                         (new)
                                         @if($lead->domain_period)
-                                            — {{ $lead->domain_period }}
+                                            � {{ $lead->domain_period }}
                                         @endif
                                         @if($lead->domain_rate)
-                                            — ₹ {{ number_format((float) $lead->domain_rate, 2) }}
+                                            � ? {{ number_format((float) $lead->domain_rate, 2) }}
                                         @endif
                                     @endif
                                 @else
@@ -311,7 +320,7 @@
                                     @if($contact->mobile)
                                     <div>
                                         <label>Contact No.</label>
-                                        <p>{{ $contact->mobile }}</p>
+                                        <p>{{ '+' . ($contact->mobile_code ?: '91') . ' ' . $contact->mobile }}</p>
                                     </div>
                                     @endif
 
@@ -322,7 +331,8 @@
                                         data-name="{{ $contact->name }}"
                                         data-designation="{{ $contact->designation }}"
                                         data-email="{{ $contact->email }}"
-                                        data-mobile="{{ $contact->mobile }}">
+                                        data-mobile="{{ $contact->mobile }}"
+                                        data-mobile-code="{{ $contact->mobile_code ?: '91' }}">
                                         <i data-lucide="pencil"></i>
                                     </button>
                                     <form method="POST" action="{{ route('crm.leads.contacts.destroy', [$lead, $contact]) }}" onsubmit="return confirm('Remove this contact?');">
@@ -355,6 +365,7 @@
                             $providerName = optional($service->provider)->name ?? $service->getAttributes()['provider'] ?? '-';
                             $planName = optional($service->plan)->name ?? optional($service->plan)->title ?? ($service->getAttributes()['plan'] ?? '-');
                             $displayRate = $service->rate;
+                            $lineTotal = (float) ($service->quantity ?? 0) * (float) ($service->rate ?? 0);
                         @endphp
                         <div class="service-required-card">
                             <div class="service-item">
@@ -371,7 +382,7 @@
                             </div>
                             <div class="service-item">
                                 <label>Current Price</label>
-                                <p>{{ $displayRate !== null && $displayRate !== '' ? '₹ ' . number_format((float) $displayRate, 2) : '-' }}</p>
+                                <p>{{ $displayRate !== null && $displayRate !== '' ? '? ' . number_format((float) $displayRate, 2) : '-' }}</p>
                             </div>
                             <div class="service-item">
                                 <label>Renewal Date</label>
@@ -380,6 +391,10 @@
                             <div class="service-item">
                                 <label>No of Users</label>
                                 <p>{{ $service->quantity ?? '-' }}</p>
+                            </div>
+                            <div class="service-item">
+                                <label>Line Total</label>
+                                <p>? {{ number_format($lineTotal, 2) }}</p>
                             </div>
                             <div class="service-actions action-absolute">
                                 <button type="button" onclick="if(confirm('Remove this info?')){ document.getElementById('delete-service-{{ $service->id }}').submit(); }">
@@ -403,7 +418,7 @@
                             </form>
                         </div>
                     @empty
-                        <p class="lead-empty-note">No current vendor service yet. Add it here for Existing Business.</p>
+                        <p class="lead-empty-note">No current vendor service yet. Add it here for an Existing Customer.</p>
                     @endforelse
                 </div>
             </section>
@@ -430,6 +445,7 @@
                             $providerName = optional($service->provider)->name ?? $service->getAttributes()['provider'] ?? '-';
                             $planName = optional($service->plan)->name ?? optional($service->plan)->title ?? ($service->getAttributes()['plan'] ?? '-');
                             $displayRate = $service->rate;
+                            $lineTotal = (float) ($service->quantity ?? 0) * (float) ($service->rate ?? 0);
                         @endphp
                         <div class="service-required-card">
 
@@ -460,7 +476,7 @@
                             <div class="service-item">
 
                                 <label>Rate</label>
-                                <p>{{ $displayRate !== null && $displayRate !== '' ? '₹ ' . number_format((float) $displayRate, 2) : '-' }}</p>
+                                <p>{{ $displayRate !== null && $displayRate !== '' ? '? ' . number_format((float) $displayRate, 2) : '-' }}</p>
 
                             </div>
 
@@ -468,7 +484,16 @@
                             <div class="service-item">
 
                                 <label>No of Users</label>
+
                                 <p>{{ $service->quantity ?? '-' }}</p>
+
+                            </div>
+
+                            <div class="service-item">
+
+                                <label>Line Total</label>
+
+                                <p>? {{ number_format($lineTotal, 2) }}</p>
 
                             </div>
 
@@ -575,7 +600,7 @@
                                         @endif
 
                                         @if($docType)
-                                            <strong>{{ $docType }}</strong> —
+                                            <strong>{{ $docType }}</strong> �
                                         @endif
                                         {{ $documentName }}
 
@@ -697,14 +722,28 @@
                             <select name="assigned_to">
                                 <option value="">Select Employee</option>
                                 @foreach(($assignees ?? collect()) as $assignee)
-                                    <option value="{{ $assignee }}" {{ (string) $lead->assigned_to === (string) $assignee ? 'selected' : '' }}>{{ $assignee }}</option>
+                                    <option value="{{ $assignee }}" @selected(strcasecmp((string) ($assignedToLabel ?: $lead->assigned_to), (string) $assignee) === 0)>{{ $assignee }}</option>
                                 @endforeach
                             </select>
                         </div>
 
                         <div class="form-group">
+                            <label>Follow Up Type</label>
+                            <select name="follow_up_type" id="followUpTypeShow">
+                                <option value="">Select Type</option>
+                                <option value="call" @selected(($lead->follow_up_type ?? '') === 'call')>Call</option>
+                                <option value="meeting" @selected(($lead->follow_up_type ?? '') === 'meeting')>Meeting</option>
+                            </select>
+                        </div>
+
+                        <div class="form-group" id="meetingLinkWrapShow" style="{{ ($lead->follow_up_type ?? '') === 'meeting' ? '' : 'display:none;' }}">
+                            <label>Meeting Link</label>
+                            <input type="url" name="meeting_link" value="{{ old('meeting_link', $lead->meeting_link ?? '') }}" placeholder="https://meet.google.com/...">
+                        </div>
+
+                        <div class="form-group">
                             <label>Follow Up Date & Time</label>
-                            <div class="time-input">
+                            <div class="date-input">
                                 <input type="datetime-local" name="follow_up_date" value="{{ $lead->follow_up_date ? $lead->follow_up_date->format('Y-m-d\\TH:i') : '' }}">
                             </div>
                         </div>
@@ -741,7 +780,10 @@
                             if (str_contains($text, 'Quotation')) {
                                 $icon = 'file-text';
                                 $color = 'orange';
-                            } elseif (str_contains($text, 'Follow-up') || str_contains($text, 'Follow-up')) {
+                            }                             elseif (str_contains($text, 'Meeting')) {
+                                $icon = 'users';
+                                $color = 'teal';
+                            } elseif (str_contains($text, 'Follow-up') || str_contains($text, 'Call')) {
                                 $icon = 'phone-call';
                                 $color = 'blue';
                             } elseif (str_contains($text, 'Service')) {
@@ -828,7 +870,7 @@
                         <i data-lucide="cloud-upload"></i>
                     </div>
                     <p>Click to upload or drag files here</p>
-                    <span class="upload-formats">PDF · JPG · PNG · DOC · DOCX</span>
+                    <span class="upload-formats">PDF � JPG � PNG � DOC � DOCX</span>
                     <input type="file" name="documents[]" id="leadShowDocumentInput" class="document-input" accept=".pdf,.doc,.docx,.jpg,.jpeg,.png" multiple required>
                 </label>
                 <div class="doc-file-list" id="leadShowPickedFiles" hidden></div>
@@ -883,10 +925,10 @@
                 </div>
                 <div class="form-group"><label>Company Name</label><input type="text" name="company_name" value="{{ $lead->company_name }}"></div>
                 <div class="form-group">
-                    <label>Business</label>
+                    <label>Customer Type</label>
                     <select name="business_type">
-                        <option value="new" {{ ($lead->business_type ?? 'new') === 'new' ? 'selected' : '' }}>New Business</option>
-                        <option value="existing" {{ ($lead->business_type ?? '') === 'existing' ? 'selected' : '' }}>Existing Business</option>
+                        <option value="new" {{ ($lead->business_type ?? 'new') === 'new' ? 'selected' : '' }}>New Customer</option>
+                        <option value="existing" {{ ($lead->business_type ?? '') === 'existing' ? 'selected' : '' }}>Existing Customer</option>
                     </select>
                 </div>
                 <div class="form-group"><label>Industry</label><input type="text" name="industry" value="{{ $lead->industry }}" placeholder="Filled from GSTIN"></div>
@@ -899,7 +941,7 @@
                     <select name="assigned_to">
                         <option value="">Select Employee</option>
                         @foreach(($assignees ?? collect()) as $assignee)
-                            <option value="{{ $assignee }}" {{ (string) $lead->assigned_to === (string) $assignee ? 'selected' : '' }}>{{ $assignee }}</option>
+                            <option value="{{ $assignee }}" @selected(strcasecmp((string) ($assignedToLabel ?: $lead->assigned_to), (string) $assignee) === 0)>{{ $assignee }}</option>
                         @endforeach
                     </select>
                 </div>
@@ -971,10 +1013,7 @@
                 </div>
                 <div class="form-group edit-domain-name domain-check-group" style="{{ $lead->domain_type ? '' : 'display:none;' }}">
                     <label>Domain Name</label>
-                    <div class="domain-check-row">
-                        <input type="text" name="domain" id="editDomainName" value="{{ old('domain', $lead->domain) }}" placeholder="example.com">
-                        <button type="button" class="add-plan-btn domain-check-btn edit-domain-check" id="editCheckDomainBtn" style="{{ $lead->domain_type === 'new' ? '' : 'display:none;' }}">Check Availability</button>
-                    </div>
+                    <input type="text" name="domain" id="editDomainName" value="{{ old('domain', $lead->domain) }}" placeholder="example.com">
                     @error('domain')<div class="form-error">{{ $message }}</div>@enderror
                     <div id="editDomainCheckStatus" class="form-hint domain-check-status"></div>
                     <div id="editDomainHaveHint" class="form-hint"></div>
@@ -1025,7 +1064,17 @@
             <div class="form-group"><label>Full Name <span>*</span></label><input type="text" name="name" id="contactName" required></div>
             <div class="form-group"><label>Designation</label><input type="text" name="designation" id="contactDesignation"></div>
             <div class="form-group"><label>Email</label><input type="email" name="email" id="contactEmail"></div>
-            <div class="form-group"><label>Contact No.</label><input type="tel" name="mobile" id="contactMobile" inputmode="numeric" maxlength="15" pattern="[0-9]{6,15}" class="js-mobile-digits"></div>
+            <div class="form-group">
+                <label>Contact No.</label>
+                <div class="phone-group">
+                    <select name="mobile_code" id="contactMobileCode" class="form-control phone-code-select">
+                        @foreach($dialCodes as $code => $country)
+                            <option value="{{ $code }}" {{ (string) $code === '91' ? 'selected' : '' }}>+{{ $code }} {{ $country }}</option>
+                        @endforeach
+                    </select>
+                    <input type="tel" name="mobile" id="contactMobile" inputmode="numeric" maxlength="15" pattern="[0-9]{6,15}" class="js-mobile-digits">
+                </div>
+            </div>
             <div class="submit-wrap"><button type="submit" class="submit-btn">Save</button></div>
         </form>
     </div>
@@ -1074,6 +1123,11 @@
                 <div class="form-group">
                     <label id="serviceRateLabel">Rate</label>
                     <input type="number" name="rate" id="serviceRate" class="rate-input" min="0" step="0.01">
+                    <input type="number" id="serviceRateDisplay" class="rate-input" min="0" step="0.01" readonly>
+                </div>
+                <div class="form-group">
+                    <label>Line Total</label>
+                    <p id="serviceLineTotal">? 0.00</p>
                 </div>
                 <div class="form-group" id="serviceDomainWrap" style="display:none;">
                     <label>Domain Name</label>
@@ -1126,8 +1180,14 @@ document.addEventListener('DOMContentLoaded', function () {
     const editDomainType = document.getElementById('editDomainType');
     const editDomainHaveHint = document.getElementById('editDomainHaveHint');
     const editDomainCheckStatus = document.getElementById('editDomainCheckStatus');
-    const editCheckDomainBtn = document.getElementById('editCheckDomainBtn');
     const editDomainName = document.getElementById('editDomainName');
+    let editDomainTimer;
+
+    function lockEditNeedNew(locked) {
+        if (!editDomainType) return;
+        const opt = editDomainType.querySelector('option[value="new"]');
+        if (opt) opt.disabled = !!locked;
+    }
 
     function toggleEditDomain() {
         const type = editDomainType ? editDomainType.value : '';
@@ -1143,10 +1203,10 @@ document.addEventListener('DOMContentLoaded', function () {
         document.querySelectorAll('.edit-domain-have').forEach(function (el) {
             el.style.display = type === 'existing' ? 'flex' : 'none';
         });
-        if (type !== 'new' && editDomainCheckStatus) {
+        if (!type && editDomainCheckStatus) {
             editDomainCheckStatus.textContent = '';
         }
-        if (type !== 'existing' && editDomainHaveHint) {
+        if (!type && editDomainHaveHint) {
             editDomainHaveHint.textContent = '';
         }
     }
@@ -1155,37 +1215,52 @@ document.addEventListener('DOMContentLoaded', function () {
         toggleEditDomain();
     }
 
-    if (editCheckDomainBtn) {
-        editCheckDomainBtn.addEventListener('click', function () {
-            if (!editDomainType || editDomainType.value !== 'new') {
-                return;
+    function checkEditDomain() {
+        clearTimeout(editDomainTimer);
+        if (!editDomainType || !editDomainCheckStatus) {
+            return;
+        }
+        if (editDomainType.value !== 'new' && editDomainType.value !== 'existing') {
+            return;
+        }
+        const domain = ((editDomainName || {}).value || '').trim();
+        if (!domain || domain.indexOf('.') === -1) {
+            editDomainCheckStatus.textContent = '';
+            if (editDomainHaveHint) {
+                editDomainHaveHint.textContent = '';
             }
-            const domain = ((editDomainName || {}).value || '').trim();
-            if (!editDomainCheckStatus) {
-                return;
-            }
+            lockEditNeedNew(false);
+            return;
+        }
+        editDomainTimer = setTimeout(function () {
             editDomainCheckStatus.style.color = '#6c757d';
             editDomainCheckStatus.textContent = 'Checking...';
             fetch("{{ route('crm.leads.check-domain') }}?domain=" + encodeURIComponent(domain) + "&ignore_id={{ $lead->id }}")
                 .then(function (res) { return res.json(); })
                 .then(function (data) {
                     if (data.invalid) {
+                        lockEditNeedNew(false);
                         editDomainCheckStatus.style.color = '#b91c1c';
                         editDomainCheckStatus.textContent = data.message || 'Enter a valid domain (example.com)';
                         return;
                     }
                     if (data.available) {
+                        lockEditNeedNew(false);
+                        if (editDomainHaveHint) editDomainHaveHint.textContent = '';
                         editDomainCheckStatus.style.color = '#15803d';
                         editDomainCheckStatus.textContent = data.message || 'This domain is available to register.';
                         return;
                     }
                     if (!data.registered) {
+                        lockEditNeedNew(false);
                         editDomainCheckStatus.style.color = '#b91c1c';
                         editDomainCheckStatus.textContent = data.message || 'Could not check domain.';
                         return;
                     }
+                    lockEditNeedNew(true);
                     editDomainType.value = 'existing';
                     toggleEditDomain();
+                    editDomainCheckStatus.textContent = '';
                     if (editDomainHaveHint) {
                         editDomainHaveHint.style.color = '#b45309';
                         editDomainHaveHint.textContent = 'This domain is already registered, so Already have domain was selected. You can save the lead.';
@@ -1195,7 +1270,11 @@ document.addEventListener('DOMContentLoaded', function () {
                     editDomainCheckStatus.style.color = '#b91c1c';
                     editDomainCheckStatus.textContent = 'Could not check domain.';
                 });
-        });
+        }, 400);
+    }
+
+    if (editDomainName) {
+        editDomainName.addEventListener('keyup', checkEditDomain);
     }
 
     const leadDetailsForm = document.getElementById('leadDetailsForm');
@@ -1248,7 +1327,7 @@ document.addEventListener('DOMContentLoaded', function () {
             }
             if (!gstinPattern.test(gstin)) {
                 editGstStatus.style.color = '#DC2626';
-                editGstStatus.textContent = '✕ Invalid GSTIN';
+                editGstStatus.textContent = '? Invalid GSTIN';
                 return;
             }
             if (gstin === lastFetchedGstin) {
@@ -1277,18 +1356,18 @@ document.addEventListener('DOMContentLoaded', function () {
             .then(function (data) {
                 if (data.error) {
                     editGstStatus.style.color = '#DC2626';
-                    editGstStatus.textContent = '✕ ' + (data.message || 'Invalid GSTIN');
+                    editGstStatus.textContent = '? ' + (data.message || 'Invalid GSTIN');
                     lastFetchedGstin = '';
                     return;
                 }
                 editGstStatus.style.color = '#16A34A';
-                editGstStatus.textContent = '✓ GSTIN details verified!';
+                editGstStatus.textContent = '? GSTIN details verified!';
                 lastFetchedGstin = gstin;
                 fillEditFromGst(data);
             })
             .catch(function (error) {
                 editGstStatus.style.color = '#DC2626';
-                editGstStatus.textContent = '✕ ' + ((error && error.message) ? error.message : 'Could not fetch GSTIN details.');
+                editGstStatus.textContent = '? ' + ((error && error.message) ? error.message : 'Could not fetch GSTIN details.');
                 lastFetchedGstin = '';
             });
         }
@@ -1302,7 +1381,7 @@ document.addEventListener('DOMContentLoaded', function () {
                 editGstStatus.textContent = 'Enter 15-character GSTIN';
             } else if (!gstinPattern.test(editGstin.value)) {
                 editGstStatus.style.color = '#DC2626';
-                editGstStatus.textContent = '✕ Invalid GSTIN';
+                editGstStatus.textContent = '? Invalid GSTIN';
             } else {
                 processEditGstinSearch();
             }
@@ -1311,6 +1390,15 @@ document.addEventListener('DOMContentLoaded', function () {
     }
 
     const contactForm = document.getElementById('contactForm');
+    const contactMobileCode = document.getElementById('contactMobileCode');
+    function setContactMobileCode(code) {
+        const value = String(code || '91');
+        if (!contactMobileCode) return;
+        contactMobileCode.value = value;
+        if (contactMobileCode.value !== value) {
+            contactMobileCode.value = '91';
+        }
+    }
     document.getElementById('openAddContact').addEventListener('click', function (e) {
         e.preventDefault();
         contactForm.action = "{{ route('crm.leads.contacts.store', $lead) }}";
@@ -1319,6 +1407,7 @@ document.addEventListener('DOMContentLoaded', function () {
         document.getElementById('contactDesignation').value = '';
         document.getElementById('contactEmail').value = '';
         document.getElementById('contactMobile').value = '';
+        setContactMobileCode('91');
         openModal('contactModal');
     });
     document.addEventListener('click', function (e) {
@@ -1330,6 +1419,7 @@ document.addEventListener('DOMContentLoaded', function () {
         document.getElementById('contactDesignation').value = btn.dataset.designation || '';
         document.getElementById('contactEmail').value = btn.dataset.email || '';
         document.getElementById('contactMobile').value = btn.dataset.mobile || '';
+        setContactMobileCode(btn.dataset.mobileCode || '91');
         openModal('contactModal');
     });
 
@@ -1338,11 +1428,23 @@ document.addEventListener('DOMContentLoaded', function () {
     const servicePeriod = document.getElementById('servicePeriod');
     const serviceSku = document.getElementById('serviceSku');
     const serviceRate = document.getElementById('serviceRate');
+    const serviceRateDisplay = document.getElementById('serviceRateDisplay');
+    const serviceQty = document.getElementById('serviceQty');
+    const serviceLineTotal = document.getElementById('serviceLineTotal');
+
+    function updateServiceLineTotal() {
+        const quantity = parseFloat(serviceQty.value) || 0;
+        const rate = parseFloat(serviceRate.value) || 0;
+        const total = quantity * rate;
+        serviceRateDisplay.value = rate > 0 ? total.toFixed(2) : '';
+        serviceLineTotal.textContent = '? ' + total.toFixed(2);
+    }
 
     function loadPlans(providerId, selectedPlanId) {
         servicePlan.innerHTML = '<option value="">Select Plan</option>';
         serviceSku.value = '';
         serviceRate.value = '';
+        updateServiceLineTotal();
         if (!providerId || !providerPlans[providerId]) return;
         providerPlans[providerId].forEach(function (plan) {
             const opt = document.createElement('option');
@@ -1362,6 +1464,7 @@ document.addEventListener('DOMContentLoaded', function () {
             if (!serviceIsInfo || serviceIsInfo.value !== '1') {
                 serviceRate.value = '';
             }
+            updateServiceLineTotal();
             return;
         }
         serviceSku.value = selected.dataset.sku || '';
@@ -1369,6 +1472,7 @@ document.addEventListener('DOMContentLoaded', function () {
             if (!serviceRate.value) {
                 serviceRate.value = selected.dataset.actualPrice || '';
             }
+            updateServiceLineTotal();
             return;
         }
         const actual = parseFloat(selected.dataset.actualPrice) || 0;
@@ -1377,6 +1481,7 @@ document.addEventListener('DOMContentLoaded', function () {
         if (servicePeriod.value === 'Quarterly') rate = actual / 4;
         if (servicePeriod.value === 'Half Yearly') rate = actual / 2;
         serviceRate.value = rate > 0 ? rate.toFixed(2) : '';
+        updateServiceLineTotal();
     }
 
     const serviceIsInfo = document.getElementById('serviceIsInfo');
@@ -1395,7 +1500,10 @@ document.addEventListener('DOMContentLoaded', function () {
             serviceDomainWrap.style.display = isInfo ? '' : 'none';
         }
         serviceRateLabel.textContent = isInfo ? 'Current Price' : 'Rate';
-        serviceRate.readOnly = false;
+        serviceRate.style.display = isInfo ? '' : 'none';
+        serviceRateDisplay.style.display = isInfo ? 'none' : '';
+        serviceRateDisplay.readOnly = true;
+        serviceRate.readOnly = !isInfo;
         if (!isInfo) {
             serviceRenewal.value = '';
             if (serviceDomain) {
@@ -1414,6 +1522,7 @@ document.addEventListener('DOMContentLoaded', function () {
         serviceSku.value = '';
         document.getElementById('serviceQty').value = 1;
         serviceRate.value = '';
+        updateServiceLineTotal();
         serviceRenewal.value = '';
         if (serviceDomain) {
             serviceDomain.value = '';
@@ -1424,6 +1533,8 @@ document.addEventListener('DOMContentLoaded', function () {
     serviceProvider.addEventListener('change', function () { loadPlans(this.value); });
     servicePlan.addEventListener('change', updateRate);
     servicePeriod.addEventListener('change', updateRate);
+    serviceQty.addEventListener('input', updateServiceLineTotal);
+    serviceRate.addEventListener('input', updateServiceLineTotal);
 
     const serviceForm = document.getElementById('leadServiceForm');
     document.getElementById('openAddService').addEventListener('click', function (e) {
@@ -1451,6 +1562,7 @@ document.addEventListener('DOMContentLoaded', function () {
             }
             loadPlans(serviceProvider.value, infoBtn.dataset.plan);
             serviceRate.value = infoBtn.dataset.rate || '';
+            updateServiceLineTotal();
             openModal('serviceModal');
             return;
         }
@@ -1461,8 +1573,10 @@ document.addEventListener('DOMContentLoaded', function () {
         setServiceMode(false);
         serviceProvider.value = btn.dataset.provider || '';
         servicePeriod.value = btn.dataset.period || 'Yearly';
-        document.getElementById('serviceQty').value = btn.dataset.quantity || 1;
+        serviceQty.value = btn.dataset.quantity || 1;
         loadPlans(serviceProvider.value, btn.dataset.plan);
+        serviceRate.value = btn.dataset.rate || '';
+        updateServiceLineTotal();
         openModal('serviceModal');
     });
 
@@ -1594,7 +1708,7 @@ document.addEventListener('DOMContentLoaded', function () {
                     '<em class="doc-file-badge">Ready</em>' +
                     '<button type="button" class="doc-file-remove" data-remove="' + index + '" aria-label="Remove">&times;</button>';
                 card.querySelector('strong').textContent = file.name;
-                card.querySelector('span').textContent = [docType, fileSizeLabel(file.size)].filter(Boolean).join(' · ');
+                card.querySelector('span').textContent = [docType, fileSizeLabel(file.size)].filter(Boolean).join(' � ');
                 picked.appendChild(card);
             });
         }
@@ -1681,8 +1795,20 @@ document.addEventListener('DOMContentLoaded', function () {
         }
         e.target.value = String(e.target.value || '').replace(/\D/g, '').slice(0, 15);
     });
+
+    (function () {
+        var sel = document.getElementById('followUpTypeShow');
+        var wrap = document.getElementById('meetingLinkWrapShow');
+        if (!sel || !wrap) return;
+        var sync = function () {
+            wrap.style.display = sel.value === 'meeting' ? '' : 'none';
+        };
+        sel.addEventListener('change', sync);
+        sync();
+    })();
 });
 </script>
 
 </div>
+</main>
 @endsection

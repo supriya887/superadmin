@@ -1,79 +1,171 @@
 @php
-    $employeesCount = $employeesCount ?? 0;
-    $totalCount = $totalCount ?? 0;
-    $commonDesignation = $commonDesignation ?? 'N/A';
-    $mgmtDesignations = $mgmtDesignations ?? 0;
-@endphp
-<div style="display: grid; grid-template-columns: 220px minmax(0, 1fr); gap: 24px; align-items: start;">
+    $routeName = optional(request()->route())->getName() ?? '';
 
-    <!-- Left Sub Navigation -->
-    <div class="common-table-card"
-        style="padding: 16px; border-radius: 12px; background: #fff; border: 1px solid #edf2f7;">
-        <p style="font-size: 11.5px; color: #94a3b8; margin: 0 0 14px 4px; font-weight: 500;">
-            Configure lead workflow
-        </p>
-        <ul style="list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 6px;">
-            <li>
-                <a href="{{ route('crm.lead-sources.index') }}"
-                    style="display: flex; align-items: center; gap: 10px; padding: 10px 14px; border-radius: 8px; color: #64748b; font-size: 13px; font-weight: 500; text-decoration: none;">
-                    <i data-lucide="globe" style="width: 16px; height: 16px; color: #94a3b8;"></i>
-                    <span>Lead Sources</span>
-                </a>
-            </li>
-            <li>
-                <a href="{{ route('crm.lead-status.index') }}"
-                    style="display: flex; align-items: center; gap: 10px; padding: 10px 14px; border-radius: 8px; color: #64748b; font-size: 13px; font-weight: 500; text-decoration: none;">
-                    <i data-lucide="check-square" style="width: 16px; height: 16px; color: #94a3b8;"></i>
-                    <span>Lead Status</span>
-                </a>
-            </li>
-            <li>
-                <a href="{{ route('crm.lead-bifurcation.index') }}"
-                    style="display: flex; align-items: center; gap: 10px; padding: 10px 14px; border-radius: 8px; color: #64748b; font-size: 13px; font-weight: 500; text-decoration: none;">
-                    <i data-lucide="share-2" style="width: 16px; height: 16px; color: #94a3b8;"></i>
-                    <span>Lead Bifurcation</span>
-                </a>
-            </li>
-            <li>
-                <a href="{{ route('crm.lead-priority.index') }}"
-                    style="display: flex; align-items: center; gap: 10px; padding: 10px 14px; border-radius: 8px; color: #64748b; font-size: 13px; font-weight: 500; text-decoration: none;">
-                    <i data-lucide="flag" style="width: 16px; height: 16px; color: #94a3b8;"></i>
-                    <span>Lead Priority</span>
-                </a>
-            </li>
-            <li>
-                <a href="{{ route('crm.designation.index') }}"
-                    style="display: flex; align-items: center; gap: 10px; padding: 10px 14px; border-radius: 8px; background: #f1f5f9; color: #1e293b; font-size: 13px; font-weight: 600; text-decoration: none;">
-                    <i data-lucide="briefcase" style="width: 16px; height: 16px; color: #0284c7;"></i>
-                    <span>Designation</span>
-                </a>
-            </li>
+    $tabs = [
+        [
+            'key' => 'sources',
+            'patterns' => ['crm.lead-sources.*', 'crm.crm-settings', 'crm.settings'],
+            'route' => 'crm.lead-sources.index',
+            'icon' => 'globe',
+            'label' => 'Lead Sources',
+            'title' => 'Lead Sources',
+            'add' => 'Add Leads Sources',
+        ],
+        [
+            'key' => 'status',
+            'patterns' => ['crm.lead-status.*'],
+            'route' => 'crm.lead-status.index',
+            'icon' => 'check-square',
+            'label' => 'Lead Status',
+            'title' => 'Lead Status',
+            'add' => 'Add Lead Status',
+        ],
+        [
+            'key' => 'bifurcation',
+            'patterns' => ['crm.lead-bifurcation.*'],
+            'route' => 'crm.lead-bifurcation.index',
+            'icon' => 'share-2',
+            'label' => 'Lead Bifurcation',
+            'title' => 'Lead Bifurcation',
+            'add' => 'Add Lead Bifurcation',
+        ],
+        [
+            'key' => 'priority',
+            'patterns' => ['crm.lead-priority.*'],
+            'route' => 'crm.lead-priority.index',
+            'icon' => 'flag',
+            'label' => 'Lead Priority',
+            'title' => 'Lead Priority',
+            'add' => 'Add Lead Priority',
+        ],
+        [
+            'key' => 'designation',
+            'patterns' => ['crm.designation.*'],
+            'route' => 'crm.designation.index',
+            'icon' => 'briefcase',
+            'label' => 'Designation',
+            'title' => 'Designation',
+            'add' => 'Add Designation',
+        ],
+        [
+            'key' => 'company-profile',
+            'patterns' => ['crm.company-profile.*'],
+            'route' => 'crm.company-profile.index',
+            'icon' => 'image',
+            'label' => 'Company Profile',
+            'title' => 'Company Profile',
+            'add' => 'Upload',
+        ],
+    ];
+
+    if (\Illuminate\Support\Facades\Route::has('crm.industries.index')) {
+        $tabs[] = [
+            'key' => 'industry',
+            'patterns' => ['crm.industries.*'],
+            'route' => 'crm.industries.index',
+            'icon' => 'building-2',
+            'label' => 'Industry',
+            'title' => 'Industry',
+            'add' => 'Add Industry',
+        ];
+    }
+
+    $activeKey = null;
+    foreach ($tabs as $tab) {
+        foreach ($tab['patterns'] as $pattern) {
+            if (request()->routeIs($pattern)) {
+                $activeKey = $tab['key'];
+                break 2;
+            }
+        }
+    }
+
+    // Fallback when route name does not match (staging / cached routes).
+    if ($activeKey === null) {
+        $path = request()->path();
+        if (str_contains($path, 'lead-bifurcation')) {
+            $activeKey = 'bifurcation';
+        } elseif (str_contains($path, 'lead-priority')) {
+            $activeKey = 'priority';
+        } elseif (str_contains($path, 'lead-status')) {
+            $activeKey = 'status';
+        } elseif (str_contains($path, 'lead-sources') || str_contains($path, 'crm-settings')) {
+            $activeKey = 'sources';
+        } elseif (str_contains($path, 'designation')) {
+            $activeKey = 'designation';
+        } elseif (str_contains($path, 'company-profile')) {
+            $activeKey = 'company-profile';
+        } elseif (str_contains($path, 'industr')) {
+            $activeKey = 'industry';
+        }
+    }
+
+    $activeTab = collect($tabs)->firstWhere('key', $activeKey) ?? [
+        'key' => 'generic',
+        'title' => $pageTitle ?? 'CRM Setting',
+        'add' => 'Add',
+    ];
+
+    // Keep simple panels consistent even if a page forgets $items / $totalCount.
+    if (!isset($items)) {
+        $items = match ($activeKey) {
+            'status' => $leadStatuses ?? collect(),
+            'bifurcation' => $bifurcations ?? collect(),
+            'priority' => $priorities ?? ($leadPriorities ?? collect()),
+            'industry' => $industries ?? collect(),
+            'designation' => $designations ?? collect(),
+            'sources' => $leadSources ?? ($sources ?? collect()),
+            default => collect(),
+        };
+    }
+    if (!isset($totalCount)) {
+        $totalCount = match ($activeKey) {
+            'status' => $totalStatus ?? (is_countable($items) ? count($items) : 0),
+            'bifurcation' => $totalCategories ?? (is_countable($items) ? count($items) : 0),
+            'priority' => $totalPriorities ?? (is_countable($items) ? count($items) : 0),
+            'industry' => $totalIndustries ?? (is_countable($items) ? count($items) : 0),
+            'designation' => $totalDesignations ?? (is_countable($items) ? count($items) : 0),
+            default => is_countable($items) ? count($items) : 0,
+        };
+    }
+
+@endphp
+<div class="crm-emp-shell">
+    <div class="common-table-card employee-panel-card">
+        <p class="employee-panel-title">Configure lead workflow</p>
+        <ul class="employee-panel-list">
+            @foreach ($tabs as $tab)
+                @php $isActive = $activeKey === $tab['key']; @endphp
+                <li>
+                    <a href="{{ route($tab['route']) }}"
+                        class="employee-panel-link{{ $isActive ? ' active' : '' }}">
+                        <i data-lucide="{{ $tab['icon'] }}"></i>
+                        <span>{{ $tab['label'] }}</span>
+                    </a>
+                </li>
+            @endforeach
         </ul>
     </div>
 
-    <!-- Main Content Area -->
     <div>
-        <!-- Header -->
-        <div class="page-header"
-            style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 20px;">
+        <div class="page-header">
             <div>
                 <div class="breadcrumb welcome-text">
-                    <p style="margin: 0; font-size: 13px; color: #64748b;">
-                        <a href="{{ Route::has('crm.dashboard') ? route('crm.dashboard') : '#' }}" style="color: #64748b; text-decoration: none;">Dashboard</a>
+                    <p>
+                        <a href="{{ Route::has('crm.dashboard') ? route('crm.dashboard') : '#' }}">Dashboard</a>
                         <span>/</span>
-                        <a href="javascript:void(0)" style="color: #64748b; text-decoration: none;">Manage</a>
+                        <a href="javascript:void(0)">Manage</a>
                         <span>/</span>
                         CRM Setting
                         <span>/</span>
                     </p>
                 </div>
-                <h2 style="margin: 4px 0 0 0; font-size: 22px; font-weight: 700; color: #1e293b;">Designation</h2>
+                <h2>{{ $activeTab['title'] }}</h2>
             </div>
-            <div>
-                <button type="button" onclick="openAddModal()"
-                    style="background: #0056b3; color: #ffffff; border: none; padding: 10px 20px; border-radius: 6px; font-size: 13px; font-weight: 600; cursor: pointer; display: inline-flex; align-items: center; gap: 8px;">
-                    <i data-lucide="plus" style="width: 15px; height: 15px;"></i>
-                    <span>Add Designation</span>
+            <div class="crm-actions">
+                <button type="button" onclick="openAddModal()" class="crm-action-btn active">
+                    <i data-lucide="plus"></i>
+                    <span>{{ $activeTab['add'] }}</span>
                 </button>
             </div>
         </div>
@@ -96,157 +188,14 @@
             </div>
         @endif
 
-        <!-- 4 Stats Cards matching mockup -->
-        <div style="display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px; margin-bottom: 22px;">
-            <!-- Total Designations -->
-            <div class="summary-card"
-                style="background: #ffffff; border: 1px solid #edf2f7; border-radius: 12px; padding: 16px 18px; box-shadow: 0 1px 3px rgba(0,0,0,0.02);">
-                <div style="width: 36px; height: 36px; border-radius: 8px; background: #e0f2fe; color: #0284c7; display: flex; align-items: center; justify-content: center; margin-bottom: 12px;">
-                    <i data-lucide="briefcase" style="width: 18px; height: 18px;"></i>
-                </div>
-                <small style="font-size: 11.5px; color: #94a3b8; font-weight: 500; display: block;">Total Designations</small>
-                <h3 style="margin: 4px 0 0 0; font-size: 22px; font-weight: 700; color: #1e293b;">{{ $totalCount }}</h3>
-            </div>
-
-            <!-- Total Employees -->
-            <div class="summary-card"
-                style="background: #ffffff; border: 1px solid #edf2f7; border-radius: 12px; padding: 16px 18px; box-shadow: 0 1px 3px rgba(0,0,0,0.02);">
-                <div style="width: 36px; height: 36px; border-radius: 8px; background: #ede9fe; color: #7c3aed; display: flex; align-items: center; justify-content: center; margin-bottom: 12px;">
-                    <i data-lucide="users" style="width: 18px; height: 18px;"></i>
-                </div>
-                <small style="font-size: 11.5px; color: #94a3b8; font-weight: 500; display: block;">Total Employees</small>
-                <h3 style="margin: 4px 0 0 0; font-size: 22px; font-weight: 700; color: #1e293b;">{{ $employeesCount }}</h3>
-            </div>
-
-            <!-- Most Common Designation -->
-            <div class="summary-card"
-                style="background: #ffffff; border: 1px solid #edf2f7; border-radius: 12px; padding: 16px 18px; box-shadow: 0 1px 3px rgba(0,0,0,0.02);">
-                <div style="width: 36px; height: 36px; border-radius: 8px; background: #dcfce7; color: #16a34a; display: flex; align-items: center; justify-content: center; margin-bottom: 12px;">
-                    <i data-lucide="trending-up" style="width: 18px; height: 18px;"></i>
-                </div>
-                <small style="font-size: 11.5px; color: #94a3b8; font-weight: 500; display: block;">Most Common Designation</small>
-                <h3 style="margin: 4px 0 0 0; font-size: 19px; font-weight: 700; color: #1e293b; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">{{ $commonDesignation }}</h3>
-            </div>
-
-            <!-- Management Designations -->
-            <div class="summary-card"
-                style="background: #ffffff; border: 1px solid #edf2f7; border-radius: 12px; padding: 16px 18px; box-shadow: 0 1px 3px rgba(0,0,0,0.02);">
-                <div style="width: 36px; height: 36px; border-radius: 8px; background: #ffedd5; color: #ea580c; display: flex; align-items: center; justify-content: center; margin-bottom: 12px;">
-                    <i data-lucide="user-check" style="width: 18px; height: 18px;"></i>
-                </div>
-                <small style="font-size: 11.5px; color: #94a3b8; font-weight: 500; display: block;">Management Designations</small>
-                <h3 style="margin: 4px 0 0 0; font-size: 22px; font-weight: 700; color: #1e293b;">{{ $mgmtDesignations }}</h3>
-            </div>
-        </div>
-
-        <!-- Table Card Container -->
-        <div class="common-table-card"
-            style="background: #ffffff; border: 1px solid #edf2f7; border-radius: 12px; padding: 22px 24px;">
-
-            <!-- Table Filter Bar -->
-            <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 18px;">
-                <p style="margin: 0; font-size: 13px; color: #475569;">
-                    Showing <strong>{{ count($items) > 0 ? '1 - ' . count($items) : '0' }}</strong> from <strong>{{ $totalCount }}</strong> Sources
-                </p>
-
-                <form method="GET" action="{{ route('crm.designation.index') }}" style="margin: 0;">
-                    <div style="position: relative; width: 230px;">
-                        <input type="text" name="search" value="{{ request('search') }}" placeholder="Search Partners"
-                            style="width: 100%; border: 1px solid #e2e8f0; border-radius: 20px; padding: 7px 36px 7px 16px; font-size: 12.5px; outline: none; box-sizing: border-box; color: #1e293b;">
-                        <i data-lucide="search"
-                            style="position: absolute; right: 12px; top: 50%; transform: translateY(-50%); width: 15px; height: 15px; color: #94a3b8; pointer-events: none;"></i>
-                    </div>
-                </form>
-            </div>
-
-            <!-- Table -->
-            <table style="width: 100%; border-collapse: separate; border-spacing: 0 10px;">
-                <thead>
-                    <tr style="background: #eef5ff;">
-                        <th style="padding: 12px 18px; text-align: left; font-size: 12.5px; font-weight: 600; color: #334155; border-top-left-radius: 8px; border-bottom-left-radius: 8px;">
-                            Id
-                        </th>
-                        <th style="padding: 12px 18px; text-align: left; font-size: 12.5px; font-weight: 600; color: #334155;">
-                            Designation
-                        </th>
-                        <th style="padding: 12px 18px; text-align: left; font-size: 12.5px; font-weight: 600; color: #334155;">
-                            Department
-                        </th>
-                        <th style="padding: 12px 18px; text-align: center; font-size: 12.5px; font-weight: 600; color: #334155;">
-                            Employee Count
-                        </th>
-                        <th style="padding: 12px 18px; text-align: left; font-size: 12.5px; font-weight: 600; color: #334155;">
-                            Status
-                        </th>
-                        <th style="padding: 12px 18px; text-align: center; font-size: 12.5px; font-weight: 600; color: #334155; border-top-right-radius: 8px; border-bottom-right-radius: 8px;">
-                            Action
-                        </th>
-                    </tr>
-                </thead>
-                <tbody>
-                    @forelse ($items as $item)
-                        <tr style="background: #ffffff; box-shadow: 0 1px 3px rgba(0,0,0,0.02); border: 1px solid #edf2f7;">
-                            <!-- Id -->
-                            <td style="padding: 14px 18px; border-top: 1px solid #edf2f7; border-bottom: 1px solid #edf2f7; border-left: 1px solid #edf2f7; border-top-left-radius: 8px; border-bottom-left-radius: 8px;">
-                                <span style="background: #f1f5f9; color: #475569; padding: 4px 10px; border-radius: 6px; font-size: 11.5px; font-weight: 600; letter-spacing: 0.5px;">
-                                    DES{{ str_pad($item->id, 3, '0', STR_PAD_LEFT) }}
-                                </span>
-                            </td>
-
-                            <!-- Designation Name -->
-                            <td style="padding: 14px 18px; border-top: 1px solid #edf2f7; border-bottom: 1px solid #edf2f7; font-weight: 500; font-size: 13.5px; color: #1e293b; white-space: nowrap;">
-                                {{ $item->name }}
-                            </td>
-
-                            <!-- Department -->
-                            <td style="padding: 14px 18px; border-top: 1px solid #edf2f7; border-bottom: 1px solid #edf2f7; font-size: 13px; color: #64748b;">
-                                {{ $item->department ?? 'General' }}
-                            </td>
-
-                            <!-- Employee Count -->
-                            <td style="padding: 14px 18px; text-align: center; border-top: 1px solid #edf2f7; border-bottom: 1px solid #edf2f7; font-size: 13px; color: #475569; font-weight: 500;">
-                                {{ $item->employee_count ?? 0 }}
-                            </td>
-
-                            <!-- Status (Date Column) -->
-                            <td style="padding: 14px 18px; border-top: 1px solid #edf2f7; border-bottom: 1px solid #edf2f7; font-size: 13px; color: #64748b; white-space: nowrap;">
-                                {{ $item->created_at ? $item->created_at->format('d M Y') : '20 Aug 2026' }}
-                            </td>
-
-                            <!-- Action -->
-                            <td style="padding: 14px 18px; text-align: center; border-top: 1px solid #edf2f7; border-bottom: 1px solid #edf2f7; border-right: 1px solid #edf2f7; border-top-right-radius: 8px; border-bottom-right-radius: 8px;">
-                                <div style="display: inline-flex; align-items: center; gap: 10px;">
-                                    <button type="button"
-                                        onclick="openEditModal({{ $item->id }}, '{{ addslashes($item->name) }}', '{{ addslashes($item->department ?? 'General') }}', '{{ $item->employee_count ?? 0 }}', '{{ addslashes($item->description ?? '') }}')"
-                                        style="background: transparent; border: none; cursor: pointer; color: #64748b; padding: 4px; display: inline-flex; align-items: center;"
-                                        title="Edit">
-                                        <i data-lucide="square-pen" style="width: 16px; height: 16px;"></i>
-                                    </button>
-
-                                    <form method="POST" action="{{ route('crm.designation.destroy', $item->id) }}"
-                                        onsubmit="return confirm('Are you sure you want to delete this designation?');"
-                                        style="margin: 0; display: inline-flex; align-items: center;">
-                                        @csrf
-                                        <button type="submit"
-                                            style="background: transparent; border: none; cursor: pointer; color: #94a3b8; padding: 4px; display: inline-flex; align-items: center;"
-                                            title="Delete">
-                                            <i data-lucide="trash-2" style="width: 16px; height: 16px;"></i>
-                                        </button>
-                                    </form>
-                                </div>
-                            </td>
-                        </tr>
-                    @empty
-                        <tr>
-                            <td colspan="6" style="text-align: center; padding: 36px; color: #94a3b8; font-size: 13px;">
-                                No designation found. Click "Add Designation" to create one.
-                            </td>
-                        </tr>
-                    @endforelse
-                </tbody>
-            </table>
-
-        </div>
+        @if ($activeKey === 'designation')
+            @include('superadmin.crm.crmsetting.partials.panels.designation')
+        @elseif ($activeKey === 'sources' || $routeName === 'crm.crm-settings')
+            @include('superadmin.crm.crmsetting.partials.panels.lead-sources')
+        @elseif ($activeKey === 'company-profile')
+            @include('superadmin.crm.crmsetting.partials.panels.company-profile')
+        @else
+            @include('superadmin.crm.crmsetting.partials.panels.simple', ['panelKey' => $activeKey])
+        @endif
     </div>
-
 </div>

@@ -24,10 +24,13 @@ class ForceJsonApiResponse
             'api/v1/user-login-verify-otp',
         ];
 
+        // Skip customer single-session checks for partner/CRM/Tally APIs.
+        // Tally uses Authorization: Bearer <TALLY_API_KEY>, not a user Sanctum token.
         if (
             $request->bearerToken()
             && !str_contains($request->path(), 'api/v1/partner')
             && !str_contains($request->path(), 'api/crm')
+            && !str_contains($request->path(), 'api/tally')
             && !in_array($request->path(), $publicUserPaths, true)
         ) {
             $accessToken = PersonalAccessToken::findToken($request->bearerToken());

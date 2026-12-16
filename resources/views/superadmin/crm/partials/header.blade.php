@@ -1,7 +1,7 @@
 <header class="header">
 
     <div class="logo">
-        <a href="index.php"><img src="{{ asset('superadmin/crm/images/logo.png') }}" alt="Logo"></a>
+        <a href="index.php"><img src="{{ \App\Http\Controllers\SuperAdmin\Crm\CrmSetting\CompanyProfileController::logoPublicUrl() }}" alt="Logo"></a>
     </div>
 
 
@@ -14,14 +14,21 @@
 
 
         <!-- Search -->
-        <div class="search-box">
-
-            <input type="text" placeholder="Search">
-
-            <button type="button">
-                <i data-lucide="search"></i>
-            </button>
-
+        <div class="global-search" data-search-url="{{ route('crm.search') }}">
+            <div class="search-box">
+                <input
+                    type="search"
+                    id="crmGlobalSearch"
+                    placeholder="Search all CRM records"
+                    aria-label="Search all CRM records"
+                    aria-controls="crmGlobalSearchResults"
+                    aria-expanded="false"
+                    autocomplete="off">
+                <button type="button" aria-label="Search">
+                    <i data-lucide="search"></i>
+                </button>
+            </div>
+            <div class="global-search-results" id="crmGlobalSearchResults" role="listbox" hidden></div>
         </div>
 
 
@@ -42,11 +49,12 @@ Notification
                 <button
                     type="button"
                     class="icon-btn notification"
-                    id="notificationBtn">
+                    id="notificationBtn"
+                    aria-label="CRM notifications">
 
                     <i data-lucide="bell"></i>
 
-                    <span class="notification-count">5</span>
+                    <span class="notification-count" id="notificationCount" hidden>0</span>
 
                 </button>
 
@@ -77,7 +85,7 @@ Notification Sidebar
 
                     <div>
                         <h3>Notifications</h3>
-                        <p>5 new notifications</p>
+                        <p id="notificationSubtitle">Loading…</p>
                     </div>
 
                     <button
@@ -92,142 +100,17 @@ Notification Sidebar
                 </div>
 
 
-                <!-- Notification List -->
+                <!-- Notification List (filled by CRM notification poll) -->
 
-                <div class="notification-sidebar-body">
-
-
-                    <!-- Notification 1 -->
-
-                    <a href="#" class="side-notification unread">
-
+                <div class="notification-sidebar-body" id="notificationList">
+                    <div class="side-notification" id="notificationEmpty">
                         <div class="side-notification-content">
-
                             <div class="side-notification-top">
-
-                                <h4>New Support Ticket</h4>
-
-                                <span class="notification-dot"></span>
-
+                                <h4>No new notifications</h4>
                             </div>
-
-                            <p>
-                                A new support ticket has been created.
-                            </p>
-
-                            <small>
-                                5 minutes ago
-                            </small>
-
+                            <p>You’re all caught up for now.</p>
                         </div>
-
-                    </a>
-
-
-                    <!-- Notification 2 -->
-
-                    <a href="#" class="side-notification unread">
-
-                        <div class="side-notification-content">
-
-                            <div class="side-notification-top">
-
-                                <h4>Payment Received</h4>
-
-                                <span class="notification-dot"></span>
-
-                            </div>
-
-                            <p>
-                                Payment of ₹12,500 received successfully.
-                            </p>
-
-                            <small>
-                                20 minutes ago
-                            </small>
-
-                        </div>
-
-                    </a>
-
-
-                    <!-- Notification 3 -->
-
-                    <a href="#" class="side-notification unread">
-
-                        <div class="side-notification-content">
-
-                            <div class="side-notification-top">
-
-                                <h4>Invoice Pending</h4>
-
-                                <span class="notification-dot"></span>
-
-                            </div>
-
-                            <p>
-                                Invoice #INV1025 is pending payment.
-                            </p>
-
-                            <small>
-                                1 hour ago
-                            </small>
-
-                        </div>
-
-                    </a>
-
-
-                    <!-- Notification 4 -->
-
-                    <a href="#" class="side-notification">
-
-                        <div class="side-notification-content">
-
-                            <div class="side-notification-top">
-
-                                <h4>New Customer</h4>
-
-                            </div>
-
-                            <p>
-                                A new customer has been registered.
-                            </p>
-
-                            <small>
-                                2 hours ago
-                            </small>
-
-                        </div>
-
-                    </a>
-
-
-                    <!-- Notification 5 -->
-
-                    <a href="#" class="side-notification">
-
-                        <div class="side-notification-content">
-
-                            <div class="side-notification-top">
-
-                                <h4>Ticket Escalated</h4>
-
-                            </div>
-
-                            <p>
-                                Support ticket SUP0011 has been escalated.
-                            </p>
-
-                            <small>
-                                3 hours ago
-                            </small>
-
-                        </div>
-
-                    </a>
-
-
+                    </div>
                 </div>
 
 
@@ -235,12 +118,12 @@ Notification Sidebar
 
                 <div class="notification-sidebar-footer">
 
-                    <button type="button" class="mark-read">
-                        Mark all as read
+                    <button type="button" class="mark-read" id="notificationMarkRead">
+                        Dismiss alerts
                     </button>
 
-                    <a href="notifications.php">
-                        View All Notifications
+                    <a href="{{ route('crm.followups') }}">
+                        View All Follow-ups
                     </a>
 
                 </div>
@@ -260,12 +143,12 @@ Notification Sidebar
                     id="profileBtn">
 
                     <div class="avatar">
-                        J
+                        S
                     </div>
 
                     <div class="profile-info">
 
-                        <h5>Janak</h5>
+                        {{-- <h5>Janak</h5> --}}
 
                         <small>
                             Super Admin
@@ -292,14 +175,14 @@ Notification Sidebar
 
                         <div class="profile-content">
                             <div class="profile-avatar">
-                                <span>J</span>
+                                <span>S</span>
                             </div>
 
-                            <h2>Janak Singh</h2>
+                            {{-- <h2>Janak Singh</h2> --}}
 
                             <div class="profile-meta">
-                                <span>Partner ID : P123456</span>
-                                <span class="admin-badge">Admin</span>
+                                {{-- <span>Partner ID : P123456</span> --}}
+                                <span class="admin-badge"> SuperAdmin</span>
                             </div>
                         </div>
                     </div>
@@ -307,7 +190,7 @@ Notification Sidebar
 
                     <div class="profile-menu">
 
-                        <a href="profile.php">
+                        <a href="{{ route('crm.profile') }}">
 
                             <i data-lucide="user"></i>
 
@@ -318,7 +201,7 @@ Notification Sidebar
                         </a>
 
 
-                        <a href="settings.php">
+                        <a href="{{ route('crm.account.settings') }}">
 
                             <i data-lucide="settings"></i>
 
@@ -333,7 +216,7 @@ Notification Sidebar
 
 
                         <a
-                            href="logout.php"
+                            href="{{ route('superadmin.logout') }}"
                             class="logout">
 
                             <i data-lucide="log-out"></i>

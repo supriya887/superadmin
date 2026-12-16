@@ -1,6 +1,31 @@
 @extends('superadmin.layouts.crm')
 
 @section('content')
+<main class="content">
+
+<style>
+    .crm-fu-table .note-col,
+    .crm-fu-table td.note-col {
+        max-width: 100%;
+        height: 100%;
+        padding: 8px;
+        vertical-align: middle;
+        background: #F5F8FC;
+        border-radius: 8px;
+        overflow: hidden;
+    }
+
+    .fu-note-cell {
+        font-size: 13px;
+        color: #475569;
+        line-height: 1.35;
+        display: -webkit-box;
+        -webkit-line-clamp: 2;
+        -webkit-box-orient: vertical;
+        overflow: hidden;
+        word-break: break-word;
+    }
+</style>
 
 <div class="crm-page">
     <div class="page-header">
@@ -57,6 +82,24 @@
                 Upcoming
             </a>
 
+            {{-- Calls (same tab style as Overdue / Upcoming) --}}
+            <a href="{{ route('crm.followups', array_filter([
+                'filter' => 'call',
+                'search' => request('search')
+            ], fn ($v) => $v !== null && $v !== '')) }}"
+                class="{{ request('filter') === 'call' ? 'active' : '' }}">
+                Calls
+            </a>
+
+            {{-- Meetings --}}
+            <a href="{{ route('crm.followups', array_filter([
+                'filter' => 'meeting',
+                'search' => request('search')
+            ], fn ($v) => $v !== null && $v !== '')) }}"
+                class="{{ request('filter') === 'meeting' ? 'active' : '' }}">
+                Meetings
+            </a>
+
         </div>
 
 
@@ -107,6 +150,18 @@
                         name="filter"
                         value="{{ request('filter') }}">
                     @endif
+                    @if(request('status'))
+                    <input type="hidden" name="status" value="{{ request('status') }}">
+                    @endif
+                    @if(request('assigned_to'))
+                    <input type="hidden" name="assigned_to" value="{{ request('assigned_to') }}">
+                    @endif
+                    @if(request('from'))
+                    <input type="hidden" name="from" value="{{ request('from') }}">
+                    @endif
+                    @if(request('to'))
+                    <input type="hidden" name="to" value="{{ request('to') }}">
+                    @endif
 
                     <input
                         type="text"
@@ -122,39 +177,108 @@
             </div>
 
 
-            {{-- Filter --}}
-            <div class="table-filter">
+            @php
+            $employees = $employees ?? [];
+            $leadStatuses = $leadStatuses ?? [];
+            $filtersOpen = $filtersOpen ?? false;
+            $statusQuery = request('status', '');
+            $assignedQuery = request('assigned_to', '');
+            $dateFrom = request('from', '');
+            $dateTo = request('to', '');
+            @endphp
 
+            {{-- Filter panel (opened by #toggleFilter via crm/js/script.js) --}}
+            <form method="GET"
+                action="{{ route('crm.followups') }}"
+                class="table-filter-wrap{{ $filtersOpen ? ' active' : '' }}"
+                id="filterPanel">
+
+                @if(request('filter'))
+                <input type="hidden" name="filter" value="{{ request('filter') }}">
+                @endif
+                @if(request('search'))
+                <input type="hidden" name="search" value="{{ request('search') }}">
+                @endif
+                <input type="hidden" name="filter_open" value="1">
+
+                <div class="filter-grid">
+                    <div class="filter-group">
+                        <h6>Follow Up Date :</h6>
+                        <div class="date-range">
+                            <div class="date-input">
+                                <input type="date" name="from" value="{{ $dateFrom }}" onchange="this.form.submit()">
+                                <i data-lucide="calendar"></i>
+                            </div>
+                            <div class="date-input">
+                                <input type="date" name="to" value="{{ $dateTo }}" onchange="this.form.submit()">
+                                <i data-lucide="calendar"></i>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="filter-group">
+                        <h6>Status :</h6>
+                        <div class="filter-options">
+                            <select name="status" onchange="this.form.submit()">
+                                <option value="">Select</option>
+                                @foreach ($leadStatuses as $st)
+                                <option value="{{ $st }}" @selected($statusQuery===$st)>{{ $st }}</option>
+                                @endforeach
+                            </select>
+                        </div>
+                    </div>
+
+                    <div class="filter-group">
+                        <h6>Employee :</h6>
+                        <div class="filter-options">
+                            <select name="assigned_to" onchange="this.form.submit()">
+                                <option value="">Select</option>
+                                @foreach ($employees as $employee)
+                                @php $empName = is_object($employee) ? ($employee->name ?? '') : (string) $employee; @endphp
+                                @if($empName !== '')
+                                <option value="{{ $empName }}" @selected(strcasecmp($assignedQuery, $empName)===0)>{{ $empName }}</option>
+                                @endif
+                                @endforeach
+                            </select>
+                        </div>
+                    </div>
+                </div>
+            </form>
+
+            <div class="table-filter">
                 <div class="border-line"></div>
 
-                <button class="filter-btn"
+                <button class="filter-btn{{ $filtersOpen ? ' is-open' : '' }}"
                     id="toggleFilter"
                     type="button">
-
-                    <svg xmlns="http://www.w3.org/2000/svg"
-                        width="12"
-                        height="9"
-                        viewBox="0 0 12 9"
-                        fill="none">
-
-                        <path
-                            d="M0.75 0.75H10.75M2.75 4.25H8.75M4.25 7.75H7.25"
-                            stroke="white"
-                            stroke-width="1.5"
-                            stroke-linecap="round"
+                    @if ($filtersOpen)
+                    <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 12 12" fill="none">
+                        <path d="M9 3L3 9M3 3L9 9" stroke="white" stroke-width="1.5" stroke-linecap="round"
                             stroke-linejoin="round" />
-
                     </svg>
-
+                    <span>Close</span>
+                    @else
+                    <svg xmlns="http://www.w3.org/2000/svg" width="12" height="9" viewBox="0 0 12 9" fill="none">
+                        <path d="M0.75 0.75H10.75M2.75 4.25H8.75M4.25 7.75H7.25" stroke="white" stroke-width="1.5"
+                            stroke-linecap="round" stroke-linejoin="round" />
+                    </svg>
                     <span>Filters</span>
-
+                    @endif
                 </button>
 
+                <a href="{{ route('crm.followups', array_filter(['filter' => request('filter'), 'search' => request('search'), 'filter_open' => 1])) }}"
+                    class="filter-btn"
+                    id="resetFilters"
+                    role="button"
+                    style="{{ $filtersOpen ? 'display: inline-flex;' : 'display: none;' }}">
+                    <i data-lucide="rotate-ccw" width="15" height="15"></i>
+                    <span>Reset</span>
+                </a>
             </div>
 
 
             {{-- Table --}}
-            <table class="crm-lead-table">
+            <table class="crm-fu-table">
 
                 <thead>
 
@@ -173,6 +297,10 @@
 
                         <td>
                             Contact Information
+                        </td>
+
+                        <td>
+                            Note
                         </td>
 
                         <td class="status-col">
@@ -291,7 +419,7 @@
 
 
                     <tr
-                        class="crm-lead-row table-row"
+                        class="crm-fu-row table-row"
                         data-href="{{ route('crm.followups.show', $lead->id) }}"
                         style="cursor:pointer;">
 
@@ -354,6 +482,17 @@
 
                         </td>
 
+                        {{-- Note --}}
+                        <td class="note-col"
+                            data-label="Note">
+                            @php
+                            $fuNote = trim((string) ($lead->follow_up_note ?? ''));
+                            @endphp
+                            <div class="fu-note-cell" title="{{ $fuNote }}">
+                                {{ $fuNote !== '' ? \Illuminate\Support\Str::limit($fuNote, 80) : '—' }}
+                            </div>
+                        </td>
+
 
                         {{-- Status --}}
                         <td class="status-col"
@@ -413,8 +552,23 @@
 
 
                                 {{-- Action --}}
-                                <div class="actions">
-
+                                <div class="actions" style="display:flex;gap:6px;align-items:center;">
+                                    @php
+                                        $rowType = strtolower(trim((string) ($lead->follow_up_type ?? '')));
+                                        $rowMeetingLink = trim((string) ($lead->meeting_link ?? ''));
+                                        $rowMeetingShared = !empty($lead->meeting_shared_at);
+                                    @endphp
+                                    @if($rowType === 'meeting' && $rowMeetingLink !== '')
+                                        <button type="button"
+                                            class="action-btn"
+                                            title="{{ $rowMeetingShared ? 'Share again' : 'Share meeting link' }}"
+                                            data-share-meeting
+                                            data-lead-id="{{ $lead->id }}"
+                                            data-meeting-link="{{ $rowMeetingLink }}"
+                                            data-lead-email="{{ strtolower(trim((string) $lead->email)) }}">
+                                            <i data-lucide="{{ $rowMeetingShared ? 'refresh-cw' : 'link' }}"></i>
+                                        </button>
+                                    @endif
                                     <a
                                         href="{{ route('crm.followups.show', $lead->id) }}"
                                         class="action-btn">
@@ -434,17 +588,8 @@
 
                     @empty
 
-                    <tr class="crm-lead-row table-row">
-
-                        <td class="select-col"></td>
-
-                        <td class="customer"
-                            colspan="4">
-
-                            No follow-ups found.
-
-                        </td>
-
+                    <tr class="crm-fu-row table-row crm-empty-row">
+                        <td class="crm-empty-msg" colspan="6">No follow-ups found.</td>
                     </tr>
 
                     @endforelse
@@ -531,15 +676,117 @@
 </div>
 
 <script>
-document.addEventListener('DOMContentLoaded', function () {
-    document.querySelectorAll('tr.table-row[data-href]').forEach(function (row) {
-        row.addEventListener('click', function (e) {
-            if (e.target.closest('a, button, input, label')) {
-                return;
+    document.addEventListener('DOMContentLoaded', function() {
+        function bindRowClicks() {
+            document.querySelectorAll('tr.table-row[data-href]').forEach(function(row) {
+                row.onclick = function(e) {
+                    if (e.target.closest('a, button, input, label')) {
+                        return;
+                    }
+                    var href = row.getAttribute('data-href');
+                    if (href) {
+                        window.location.href = href;
+                    }
+                };
+            });
+        }
+
+        bindRowClicks();
+
+        var searchInput = document.getElementById('partnerSearch');
+        var searchForm = document.querySelector('form.table-search');
+        var searchTimer = null;
+        var searchAbortCtrl = null;
+
+        function doLiveSearch() {
+            if (!searchForm) return;
+
+            if (searchAbortCtrl) {
+                searchAbortCtrl.abort();
             }
-            window.location.href = row.getAttribute('data-href');
-        });
+            searchAbortCtrl = new AbortController();
+
+            var formData = new FormData(searchForm);
+            var params = new URLSearchParams(formData);
+            var url = searchForm.action + '?' + params.toString();
+            var tbody = document.querySelector('.crm-fu-table tbody');
+            if (tbody) {
+                tbody.style.opacity = '0.55';
+                tbody.style.transition = 'opacity 0.2s';
+            }
+
+            fetch(url, {
+                    signal: searchAbortCtrl.signal,
+                    headers: {
+                        'X-Requested-With': 'XMLHttpRequest'
+                    }
+                })
+                .then(function(res) {
+                    return res.text();
+                })
+                .then(function(html) {
+                    var parser = new DOMParser();
+                    var doc = parser.parseFromString(html, 'text/html');
+
+                    var newTitle = doc.querySelector('.crm-lead-title');
+                    var curTitle = document.querySelector('.crm-lead-title');
+                    if (newTitle && curTitle) {
+                        curTitle.innerHTML = newTitle.innerHTML;
+                    }
+
+                    var newTbody = doc.querySelector('.crm-fu-table tbody');
+                    if (newTbody && tbody) {
+                        tbody.innerHTML = newTbody.innerHTML;
+                        tbody.style.opacity = '1';
+                    }
+
+                    var newPagination = doc.querySelector('.table-pagination');
+                    var curPagination = document.querySelector('.table-pagination');
+                    if (newPagination && curPagination) {
+                        curPagination.innerHTML = newPagination.innerHTML;
+                    } else if (!newPagination && curPagination) {
+                        curPagination.innerHTML = '';
+                    }
+
+                    var newTabs = doc.querySelector('.crm-lead-tabs');
+                    var curTabs = document.querySelector('.crm-lead-tabs');
+                    if (newTabs && curTabs) {
+                        curTabs.innerHTML = newTabs.innerHTML;
+                    }
+
+                    window.history.replaceState({}, '', url);
+                    if (window.lucide) {
+                        lucide.createIcons();
+                    }
+                    bindRowClicks();
+                })
+                .catch(function(err) {
+                    if (err.name !== 'AbortError' && tbody) {
+                        tbody.style.opacity = '1';
+                    }
+                });
+        }
+
+        if (searchInput && searchForm) {
+            searchInput.addEventListener('input', function() {
+                clearTimeout(searchTimer);
+                searchTimer = setTimeout(doLiveSearch, 250);
+            });
+            searchInput.addEventListener('keyup', function(e) {
+                if (e.key === 'Enter') {
+                    e.preventDefault();
+                    clearTimeout(searchTimer);
+                    doLiveSearch();
+                }
+            });
+            searchForm.addEventListener('submit', function(e) {
+                e.preventDefault();
+                clearTimeout(searchTimer);
+                doLiveSearch();
+            });
+        }
     });
-});
 </script>
+@include('superadmin.crm.followups.partials.share-meeting-modal')
+</main>
 @endsection

@@ -23,9 +23,17 @@ class IndustryController extends Controller
     }
     public function store(Request $request)
     {
+        $data = $request->validate([
+            'name' => 'required|string|max:255',
+            'description' => 'required|string',
+        ], [
+            'name.required' => 'Industry Name is required.',
+            'description.required' => 'Description is required.',
+        ]);
+
         $industry = new CrmIndustry();
-        $industry->name = $request->name;
-        $industry->description = $request->description;
+        $industry->name = $data['name'];
+        $industry->description = $data['description'];
         $industry->save();
         return redirect()->route('crm.industries.index')->with('success', 'Industry added successfully');
     }
@@ -37,9 +45,17 @@ class IndustryController extends Controller
     }
     public function update(Request $request, $id)
     {
-        $industry = CrmIndustry::find($id);
-        $industry->name = $request->name;
-        $industry->description = $request->description;
+        $data = $request->validate([
+            'name' => 'required|string|max:255',
+            'description' => 'required|string',
+        ], [
+            'name.required' => 'Industry Name is required.',
+            'description.required' => 'Description is required.',
+        ]);
+
+        $industry = CrmIndustry::findOrFail($id);
+        $industry->name = $data['name'];
+        $industry->description = $data['description'];
         $industry->save();
         return redirect()->route('crm.industries.index')->with('success', 'Industry updated successfully');
     }

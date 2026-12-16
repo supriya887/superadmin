@@ -22,9 +22,16 @@ class LeadBifurcationController extends Controller
 
     public function store(Request $request)
     {
+        $data = $request->validate([
+            'name' => 'required|string|max:255',
+            'description' => 'required|string',
+        ], [
+            'description.required' => 'Description is required.',
+        ]);
+
         $bifurcation = new CrmLeadBifurcation();
-        $bifurcation->name = $request->name;
-        $bifurcation->description = $request->description;
+        $bifurcation->name = $data['name'];
+        $bifurcation->description = $data['description'];
         $bifurcation->save();
         return redirect()->route('crm.lead-bifurcation.index')->with('success', 'Lead Bifurcation added successfully');
     }
@@ -38,9 +45,16 @@ class LeadBifurcationController extends Controller
 
     public function update(Request $request, $id)
     {
-        $bifurcation = CrmLeadBifurcation::find($id);
-        $bifurcation->name = $request->name;
-        $bifurcation->description = $request->description;
+        $data = $request->validate([
+            'name' => 'required|string|max:255',
+            'description' => 'required|string',
+        ], [
+            'description.required' => 'Description is required.',
+        ]);
+
+        $bifurcation = CrmLeadBifurcation::findOrFail($id);
+        $bifurcation->name = $data['name'];
+        $bifurcation->description = $data['description'];
         $bifurcation->save();
         return redirect()->route('crm.lead-bifurcation.index')->with('success', 'Lead Bifurcation updated successfully');
     }

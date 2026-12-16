@@ -2,9 +2,10 @@
 $pageQuotation = $pageQuotation ?? $quotation;
 $pageSheets = $pageSheets ?? $sheets;
 $isOpen = $isOpen ?? true;
-$showArrow = $showArrow ?? false;
+$showArrow = true; // always — single quote or many versions
+$multiVersion = $multiVersion ?? false;
 $pageLatest = $pageLatest ?? false;
-$logo = $logo ?? asset('superadmin/crm/images/logo.png');
+$logo = $logo ?? \App\Http\Controllers\SuperAdmin\Crm\CrmSetting\CompanyProfileController::logoPublicUrl();
 $validDate = optional($pageQuotation->valid_date)->format('d F Y') ?: optional($pageQuotation->created_at)->format('d F Y');
 $createdDate = optional($pageQuotation->created_at)->format('d F Y');
 $cityLine = collect([
@@ -21,7 +22,26 @@ $totalSub = collect($pageSheets)->sum('sub');
 $totalDiscount = collect($pageSheets)->sum('discountAmt');
 $totalGst = collect($pageSheets)->sum('gstAmt');
 $totalGrand = collect($pageSheets)->sum('grand');
-$periodMeta = $pageSheets[0]['periodMeta'] ?? ['period' => ($pageQuotation->quotation_period ?: 'Yearly'), 'unit' => 'Per Annual', 'total' => 'For Year'];
+$firstSheet = $pageSheets[0] ?? [];
+$periodMeta = $firstSheet['periodMeta'] ?? ['period' => ($pageQuotation->quotation_period ?: 'Yearly'), 'unit' => 'Per Annual', 'total' => 'For Year'];
+$orderType = $pageQuotation->order_type ?: 'new';
+$orderLabel = \App\Models\Quotation::DEAL_TYPES[$orderType] ?? 'New';
+$priceHead = [
+    'license_addon' => 'Price per Licence',
+    'renewal' => 'Renewal Rate',
+    'upgrade' => 'Price Difference',
+    'partial_upgrade' => 'Price Difference',
+    'downgrade' => 'Rate',
+][$orderType] ?? 'Price Per Unit';
+$qtyHead = [
+    'license_addon' => 'Licences to Add',
+    'renewal' => 'Licences to Renew',
+    'upgrade' => 'Licences',
+    'partial_upgrade' => 'Licences to Upgrade',
+    'downgrade' => 'Licences',
+][$orderType] ?? 'Licenses';
+$quoteTitle = $orderType === 'new' ? ('Quotation for ' . $subjectName) : ($orderLabel . ' quotation for ' . $subjectName);
+$planDomain = $pageQuotation->planDomain();
 @endphp
 
 @php
@@ -43,13 +63,13 @@ $invoiceStatus = $quotationStatus === 'approved'
 : 'not_sent';
 $quoteLabels = [
 'not_shared' => 'Not shared',
-'shared' => 'Shared, approval pending',
+'shared' => 'Shared',
 'approved' => 'Approved',
 'rejected' => 'Rejected',
 ];
 $invoiceLabels = [
 'not_sent' => 'Not sent',
-'sent' => 'Sent, approval pending',
+'sent' => 'Sent',
 'approved' => 'Approved',
 'rejected' => 'Rejected',
 ];
@@ -59,7 +79,7 @@ $waText = rawurlencode('Tax invoice for quotation ' . ($pageQuotation->quotation
 $waLink = $waPhone !== '' ? ('https://wa.me/' . $waCode . $waPhone . '?text=' . $waText) : ('https://wa.me/?text=' . $waText);
 @endphp
 
-<div>
+<div class="quotation-preview {{ $isOpen ? '' : 'is-collapsed' }}">
 
     <div class="quotation-top-meta">
         <div class="qmeta-field">
@@ -75,31 +95,30 @@ $waLink = $waPhone !== '' ? ('https://wa.me/' . $waCode . $waPhone . '?text=' . 
         </div>
     </div>
 
-    <div class="quotation-header quotation-toggle">
+    <div class="quotation-header quotation-toggle has-arrow" data-toggle-quote="1">
 
         <div class="quotation-number">
             <span>Quotation No :</span>
             <strong>{{ $pageQuotation->quotation_no }}</strong>
             <small>{{ $createdDate }}</small>
-
-
         </div>
 
         <div class="quotation-company">
             Tizzy Cloud Computing Private Limited
-
         </div>
 
         <div class="quotation-logo">
             <img src="{{ $logo }}" alt="Tizzy Cloud Group">
-            @if($showArrow)
-            <div class="quotation-arrow">
-                <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
-                    <path d="M6 9l6 6 6-6" />
-                </svg>
-            </div>
-            @endif
         </div>
+
+        {{-- Always show: open / collapse this quotation --}}
+        <span class="quotation-arrow" role="button" tabindex="0"
+            aria-label="{{ $isOpen ? 'Collapse quotation' : 'Open quotation' }}"
+            title="{{ $isOpen ? 'Collapse quotation' : 'Open quotation' }}">
+            <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M9 18l6-6-6-6" />
+            </svg>
+        </span>
 
     </div>
 
@@ -115,11 +134,14 @@ $waLink = $waPhone !== '' ? ('https://wa.me/' . $waCode . $waPhone . '?text=' . 
             @if($cityLine)
             <span>{{ $cityLine }}</span>
             @endif
+            @if($planDomain)
+            <span>Domain: {{ $planDomain }}</span>
+            @endif
         </div>
 
         <div class="quotation-subject">
             Subject :
-            <strong>Quotation for {{ $subjectName }}</strong>
+            <strong>{{ $quoteTitle }}</strong>
         </div>
 
         <div class="quotation-content">
@@ -146,7 +168,7 @@ $waLink = $waPhone !== '' ? ('https://wa.me/' . $waCode . $waPhone . '?text=' . 
         </div>
 
         <div class="commercial-title">
-            Commercial Proposal for requirement :
+            Commercial Proposal for {{ strtolower($orderLabel) }} :
             <strong>{{ $subjectName }}</strong>
         </div>
 
@@ -156,25 +178,39 @@ $waLink = $waPhone !== '' ? ('https://wa.me/' . $waCode . $waPhone . '?text=' . 
                     <tr>
                         <th>SKU</th>
                         <th>Description</th>
-                        <th>Price Per Unit </th>
-                        <th>Licenses</th>
+                        <th>Domain</th>
+                        <th>{{ $priceHead }}</th>
+                        <th>{{ $qtyHead }}</th>
                         <th>Total Price </th>
                     </tr>
                 </thead>
                 <tbody>
                     @foreach ($pageSheets as $line)
                     @php
-                    $linePlan = $line['plan'];
+                    $linePlan = is_array($line['plan'] ?? null) ? $line['plan'] : [];
                     $lineQty = (int) ($linePlan['quantity'] ?? 0);
                     $lineRate = (float) ($linePlan['rate'] ?? 0);
+                    $domainStartLabel = $pageQuotation->domainDateLabel('domain_start');
+                    $domainEndLabel = $pageQuotation->domainDateLabel('domain_end');
+                    $domainWhen = $domainStartLabel ? (' (' . $domainStartLabel . ($domainEndLabel ? ' to ' . $domainEndLabel : '') . ')') : '';
                     @endphp
                     <tr>
                         <td>{{ $linePlan['sku'] ?? '-' }}</td>
                         <td>{{ $linePlan['name'] ?? '-' }}@if(!empty($line['period'])) ({{ $line['period'] }})@endif
+                            @if(!empty($linePlan['from_plan_name']))
+                                <br>Current plan: {{ $linePlan['from_plan_name'] }}
+                            @endif
+                            @if(!empty($linePlan['renewal_date']))
+                                <br>Renewal date: {{ \Carbon\Carbon::parse($linePlan['renewal_date'])->format('d-m-Y') }}
+                            @endif
+                            @if(!empty($linePlan['annual_rate']) && abs((float) $linePlan['annual_rate'] - $lineRate) > 0.009)
+                                <br>Yearly rate ₹ {{ number_format((float) $linePlan['annual_rate'], 2) }}
+                            @endif
                             @if(!empty($linePlan['note']))
-                                — {{ $linePlan['note'] }}
+                                <br>{{ $linePlan['note'] }}
                             @endif
                         </td>
+                        <td>{{ $planDomain ?: '—' }}</td>
                         <td>₹ {{ number_format($lineRate, 2) }}</td>
                         <td>{{ $lineQty }}</td>
                         <td>₹ {{ number_format($lineQty * $lineRate, 2) }}</td>
@@ -182,7 +218,8 @@ $waLink = $waPhone !== '' ? ('https://wa.me/' . $waCode . $waPhone . '?text=' . 
                     @if(!empty($line['showDomain']))
                     <tr>
                         <td>{{ $pageQuotation->sac ?: '-' }}</td>
-                        <td>Domain - {{ $pageQuotation->domain_name }}@if($pageQuotation->domain_start) ({{ $pageQuotation->domain_start->format('d-m-Y') }}@if($pageQuotation->domain_end) to {{ $pageQuotation->domain_end->format('d-m-Y') }}@endif)@endif</td>
+                        <td>Domain{{ $domainWhen }}</td>
+                        <td>{{ $pageQuotation->domain_name }}</td>
                         <td>₹ {{ number_format((float) $pageQuotation->domain_rate, 2) }}</td>
                         <td>1</td>
                         <td>₹ {{ number_format((float) $pageQuotation->domain_rate, 2) }}</td>
@@ -193,24 +230,25 @@ $waLink = $waPhone !== '' ? ('https://wa.me/' . $waCode . $waPhone . '?text=' . 
                         <td></td>
                         <td>Sub Total</td>
                         <td></td>
+                        <td></td>
                         <td>{{ $totalQty }}</td>
                         <td>₹ {{ number_format($totalSub, 2) }}</td>
                     </tr>
                     <tr>
                         <td></td>
-                        <td colspan="2">Discount {{ (float) $pageQuotation->discount }}%</td>
+                        <td colspan="3">Discount {{ (float) $pageQuotation->discount }}%</td>
                         <td></td>
                         <td>₹ {{ number_format($totalDiscount, 2) }}</td>
                     </tr>
                     <tr>
                         <td></td>
-                        <td colspan="2">GST (18%)</td>
+                        <td colspan="3">GST (18%)</td>
                         <td></td>
                         <td>₹ {{ number_format($totalGst, 2) }}</td>
                     </tr>
                     <tr class="total-row">
                         <td></td>
-                        <td colspan="2"><strong>Total</strong></td>
+                        <td colspan="3"><strong>Total</strong></td>
                         <td></td>
                         <td><strong>₹ {{ number_format($totalGrand, 2) }}</strong></td>
                     </tr>
@@ -221,7 +259,7 @@ $waLink = $waPhone !== '' ? ('https://wa.me/' . $waCode . $waPhone . '?text=' . 
         <div class="quotation-terms">
             <p>
                 This quotation is valid till {{ $validDate }}. All Orders and payments will be in favour
-                of ‘Tizzy Cloud Computing Private Limited’. Price quoted is exclusive of 18% GST.
+                of ‘Tizzy Cloud Computing Private Limited’. Price quoted is inclusive of 18% GST.
                 Payment term is 100% Advance. Activation/Transfer/Renewal within 3-5 working days.
                 License term is {{ $periodMeta['period'] }} commitment &amp; payment.
             </p>
@@ -250,10 +288,15 @@ $waLink = $waPhone !== '' ? ('https://wa.me/' . $waCode . $waPhone . '?text=' . 
         </div>
 
         <div class="quotation-actions">
-            @if(empty($isLocked))
-            <button type="button" data-modal-open="sendDiscountModal">
+            @php
+                $pageDiscountStatus = strtolower(trim((string) ($pageQuotation->discount_status ?? '')));
+                $canResendDiscount = empty($isLocked) && $pageDiscountStatus !== 'pending';
+            @endphp
+            @if($canResendDiscount)
+            <button type="button" data-modal-open="sendDiscountModal"
+                onclick="var f=document.getElementById('sendDiscountForm'); if(f){f.action='{{ url('/crm/quotations/'.$pageQuotation->id.'/discount-request') }}';} var qid=document.getElementById('sendDiscountQuotationId'); if(qid){qid.value='{{ $pageQuotation->id }}';}">
                 <i data-lucide="corner-up-right"></i>
-                Send For More Discount
+                {{ $pageDiscountStatus === 'rejected' ? 'Send Discount Approval Again' : 'Send For More Discount' }}
             </button>
             @endif
             <button type="button" onclick="window.location.href='{{ route('crm.quotations.download', $pageQuotation) }}'">
@@ -266,8 +309,13 @@ $waLink = $waPhone !== '' ? ('https://wa.me/' . $waCode . $waPhone . '?text=' . 
                 Edit
             </button>
             @endif
-            @if($pageLatest && empty($isLocked))
-            <button type="button" data-modal-open="sendQuotationModal" onclick="var qid=document.getElementById('sendQuotationId'); if(qid){qid.value='{{ $pageQuotation->id }}';} var e=document.getElementById('sendQuotationEmails'); if(e){e.value='{{ implode("\n", array_values(array_unique(array_filter(array_merge([$pageQuotation->email], $pageQuotation->sent_emails ?? []))))) }}';} var pe=document.getElementById('sendQuotationPrimaryEmail'); if(pe){pe.value='{{ strtolower($pageQuotation->email) }}';}">
+            @if($pageLatest && empty($isLocked) && $quoteNow !== 'approved')
+            @php
+                $sentList = $pageQuotation->sent_emails ?? [];
+                $sentList = is_array($sentList) ? $sentList : [];
+                $sendEmails = implode("\n", array_values(array_unique(array_filter(array_merge([$pageQuotation->email], $sentList)))));
+            @endphp
+            <button type="button" data-modal-open="sendQuotationModal" onclick="var qid=document.getElementById('sendQuotationId'); if(qid){qid.value='{{ $pageQuotation->id }}';} var e=document.getElementById('sendQuotationEmails'); if(e){e.value='{{ $sendEmails }}';} var pe=document.getElementById('sendQuotationPrimaryEmail'); if(pe){pe.value='{{ strtolower((string) $pageQuotation->email) }}';}">
                 <i data-lucide="mail"></i>
                 Send
             </button>

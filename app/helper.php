@@ -152,22 +152,24 @@ function numberTowords($num)
     $num = number_format($num, 2, ".", ",");
     $num_arr = explode(".", $num);
     $wholenum = $num_arr[0];
-    $decnum = $num_arr[1];
+    $decnum = (int) $num_arr[1];
     $whole_arr = array_reverse(explode(",", $wholenum));
     krsort($whole_arr);
     $rettxt = "";
     foreach ($whole_arr as $key => $i) {
+        $i = (int) $i;
         if ($i < 20) {
             $rettxt .= $ones[$i];
         }
         elseif ($i < 100) {
-            $rettxt .= $tens[substr($i, 0, 1)];
-            $rettxt .= " " . $ones[substr($i, 1, 1)];
+            $rettxt .= $tens[(int) substr((string) $i, 0, 1)];
+            $rettxt .= " " . $ones[(int) substr((string) $i, 1, 1)];
         }
         else {
-            $rettxt .= $ones[substr($i, 0, 1)] . " " . $hundreds[0];
-            $rettxt .= " " . $tens[substr($i, 1, 1)];
-            $rettxt .= " " . $ones[substr($i, 2, 1)];
+            $digits = str_pad((string) $i, 3, '0', STR_PAD_LEFT);
+            $rettxt .= $ones[(int) $digits[0]] . " " . $hundreds[0];
+            $rettxt .= " " . $tens[(int) $digits[1]];
+            $rettxt .= " " . $ones[(int) $digits[2]];
         }
         if ($key > 0) {
             $rettxt .= " " . $hundreds[$key] . " ";
@@ -179,8 +181,9 @@ function numberTowords($num)
             $rettxt .= $ones[$decnum];
         }
         elseif ($decnum < 100) {
-            $rettxt .= $tens[substr($decnum, 0, 1)];
-            $rettxt .= " " . $ones[substr($decnum, 1, 1)];
+            $decDigits = str_pad((string) $decnum, 2, '0', STR_PAD_LEFT);
+            $rettxt .= $tens[(int) $decDigits[0]];
+            $rettxt .= " " . $ones[(int) $decDigits[1]];
         }
     }
     return $rettxt;

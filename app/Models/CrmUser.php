@@ -36,7 +36,10 @@ class CrmUser extends Authenticatable implements CanResetPasswordContract
         'profile_image',
         'manager',
         'max_quot_discount',
+        'revenue_target',
         'jd_lead_assign',
+        'shift_start',
+        'shift_end',
         'last_login_at',
         'ip_address',
     ];
@@ -51,21 +54,47 @@ class CrmUser extends Authenticatable implements CanResetPasswordContract
         'last_login_at' => 'datetime',
     ];
 
+    protected $appends = [
+        'avatar_url',
+        'profile_image_url',
+    ];
+
     public function getAvatarUrlAttribute(): ?string
     {
-        $img = $this->avatar ?: $this->profile_image;
-        if (!$img) {
+        return $this->publicStorageUrl($this->avatar ?: $this->profile_image);
+    }
+
+    public function getProfileImageUrlAttribute(): ?string
+    {
+        return $this->publicStorageUrl($this->profile_image ?: $this->avatar);
+    }
+
+    protected function publicStorageUrl(?string $path): ?string
+    {
+        $img = trim((string) ($path ?? ''));
+        if ($img === '') {
             return null;
         }
         if (str_starts_with($img, 'http://') || str_starts_with($img, 'https://')) {
             return $img;
         }
-        return asset('storage/' . ltrim($img, '/'));
+
+        $relative = ltrim(str_replace('\\', '/', $img), '/');
+        if (str_starts_with($relative, 'storage/')) {
+            $relative = ltrim(substr($relative, strlen('storage/')), '/');
+        }
+
+        return rtrim((string) config('app.url'), '/') . '/storage/' . $relative;
     }
 
     public function tokens(): MorphMany
     {
         return $this->morphMany(CrmPersonalAccessToken::class, 'tokenable');
+    }
+
+    public function attendanceSessions()
+    {
+        return $this->hasMany(CrmAttendanceSession::class, 'user_id');
     }
 
     public function isAdmin(): bool
@@ -91,6 +120,41 @@ class CrmUser extends Authenticatable implements CanResetPasswordContract
     public function hasAnyRole(array $roles): bool
     {
         return in_array($this->role, $roles);
+    }
+
+    /**
+     * Self + active Sales Executives who have this user as manager (by name).
+     *
+     * @return \Illuminate\Support\Collection<int, self>
+     */
+    public function teamMemberUsers()
+    {
+        $members = collect([$this])->keyBy('id');
+        $name = trim((string) ($this->name ?? ''));
+        if ($name === '') {
+            return $members->values();
+        }
+
+        try {
+            $query = static::query()
+                ->whereNotNull('manager')
+                ->whereRaw('LOWER(TRIM(manager)) = ?', [strtolower($name)]);
+
+            if (\Illuminate\Support\Facades\Schema::connection('pgsql_crm')->hasColumn('crm_users', 'status')) {
+                $query->where(function ($q) {
+                    $q->whereNull('status')
+                        ->orWhereIn('status', ['active', 'Active', '1', 1]);
+                });
+            }
+
+            foreach ($query->get() as $row) {
+                $members->put($row->id, $row);
+            }
+        } catch (\Throwable $e) {
+            // ignore
+        }
+
+        return $members->values();
     }
 
     public function sendPasswordResetNotification($token): void

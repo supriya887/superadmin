@@ -41,6 +41,10 @@ class Lead extends Model
 
         'follow_up_date',
         'follow_up_note',
+        'follow_up_type',
+        'meeting_link',
+        'meeting_shared_at',
+        'meeting_shared_emails',
 
         'document',
         'domain',
@@ -55,6 +59,8 @@ class Lead extends Model
 
     protected $casts = [
         'follow_up_date' => 'datetime',
+        'meeting_shared_at' => 'datetime',
+        'meeting_shared_emails' => 'array',
         'domain_start' => 'date',
         'domain_end' => 'date',
         'domain_renewal_date' => 'date',
@@ -90,23 +96,82 @@ class Lead extends Model
 
     public static function assigneeKeys($employee): array
     {
-        return array_values(array_unique(array_filter([
+        $keys = [
             (string) ($employee->id ?? ''),
             trim((string) ($employee->name ?? '')),
-        ])));
+            trim((string) ($employee->email ?? '')),
+        ];
+
+        $name = trim((string) ($employee->name ?? ''));
+        if ($name !== '') {
+            $keys[] = preg_replace('/\s+/', '', $name) ?? $name;
+            $keys[] = preg_replace('/[^a-zA-Z0-9]+/', '', $name) ?? $name;
+            try {
+                foreach (CrmUser::query()
+                    ->whereRaw('LOWER(TRIM(name)) = ?', [strtolower($name)])
+                    ->pluck('id') as $id) {
+                    $keys[] = (string) $id;
+                }
+            } catch (\Throwable $e) {
+                // ignore
+            }
+        }
+
+        $email = trim((string) ($employee->email ?? ''));
+        if ($email !== '' && str_contains($email, '@')) {
+            $keys[] = strstr($email, '@', true) ?: '';
+        }
+
+        return array_values(array_unique(array_filter($keys, fn ($k) => $k !== '' && $k !== '0')));
     }
 
     public function scopeForEmployee($query, $employee)
     {
-        $name = strtolower(trim((string) ($employee->name ?? '')));
-        $id = (string) ($employee->id ?? '');
+        $keys = array_values(array_unique(array_filter(array_map(
+            static fn ($k) => strtolower(trim((string) $k)),
+            self::assigneeKeys($employee)
+        ))));
+        if ($keys === []) {
+            return $query->whereRaw('1 = 0');
+        }
 
-        return $query->where(function ($q) use ($name, $id) {
-            if ($id !== '') {
-                $q->orWhere('assigned_to', $id);
+        $compactKeys = array_values(array_unique(array_filter(array_map(
+            static fn ($k) => preg_replace('/[^a-z0-9]+/', '', $k) ?? '',
+            $keys
+        ))));
+
+        return $query->where(function ($q) use ($keys, $compactKeys) {
+            foreach ($keys as $key) {
+                $q->orWhereRaw('LOWER(TRIM(COALESCE(assigned_to::text, \'\'))) = ?', [$key]);
             }
-            if ($name !== '') {
-                $q->orWhereRaw('LOWER(TRIM(assigned_to::text)) = ?', [$name]);
+            foreach ($compactKeys as $key) {
+                if ($key === '') {
+                    continue;
+                }
+                $q->orWhereRaw(
+                    "LOWER(REGEXP_REPLACE(TRIM(COALESCE(assigned_to::text, '')), '[^a-zA-Z0-9]', '', 'g')) = ?",
+                    [$key]
+                );
+            }
+        });
+    }
+
+    /** Sales Manager: self + executives under them. */
+    public function scopeForTeam($query, $manager)
+    {
+        $members = $manager instanceof \App\Models\CrmUser
+            ? $manager->teamMemberUsers()
+            : collect([$manager]);
+
+        if ($members->isEmpty()) {
+            return $query->whereRaw('1 = 0');
+        }
+
+        return $query->where(function ($q) use ($members) {
+            foreach ($members as $member) {
+                $q->orWhere(function ($sub) use ($member) {
+                    $sub->forEmployee($member);
+                });
             }
         });
     }

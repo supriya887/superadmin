@@ -69,20 +69,20 @@ class NotificationPreference extends Model
     ];
 
     protected $attributes = [
-        'subscription_sms' => 0,
-        'subscription_whatsapp' => 0,
+        'subscription_sms' => 1,
+        'subscription_whatsapp' => 1,
         'subscription_email' => 0,
 
-        'security_sms' => 0,
-        'security_whatsapp' => 0,
+        'security_sms' => 1,
+        'security_whatsapp' => 1,
         'security_email' => 0,
 
-        'service_sms' => 0,
-        'service_whatsapp' => 0,
+        'service_sms' => 1,
+        'service_whatsapp' => 1,
         'service_email' => 0,
 
-        'offers_sms' => 0,
-        'offers_whatsapp' => 0,
+        'offers_sms' => 1,
+        'offers_whatsapp' => 1,
         'offers_email' => 0,
     ];
 
@@ -92,7 +92,8 @@ class NotificationPreference extends Model
     }
 
     /**
-     * Default OFF row used when a customer doesn't have a preferences row yet.
+     * Default row used when a customer doesn't have a preferences row yet.
+     * SMS + WhatsApp default ON; email left OFF at row level (API still treats email as on).
      *
      * @return array<string, mixed>
      */
@@ -101,7 +102,7 @@ class NotificationPreference extends Model
         $row = ['partner_id' => $partnerId];
         foreach (self::CATEGORIES as $category) {
             foreach (self::CHANNELS as $channel) {
-                $row[$category . '_' . $channel] = 0;
+                $row[$category . '_' . $channel] = in_array($channel, ['sms', 'whatsapp'], true) ? 1 : 0;
             }
         }
 
@@ -109,7 +110,7 @@ class NotificationPreference extends Model
     }
 
     /**
-     * Lookup row for a partner; lazily creates a defaults-OFF row if missing.
+     * Lookup row for a partner; lazily creates a defaults row if missing.
      */
     public static function forPartner(int $partnerId): self
     {

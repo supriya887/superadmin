@@ -19,6 +19,9 @@ class AuthController extends Controller
         $request->validate([
             'email' => 'required|email',
             'password' => 'required|string|min:6',
+            'source' => 'nullable|string|in:web,app',
+            'platform' => 'nullable|string|in:web,app',
+            'device' => 'nullable|string|in:web,app',
         ]);
 
         $email = strtolower(trim($request->email));
@@ -43,6 +46,8 @@ class AuthController extends Controller
             'ip_address' => $request->ip(),
         ]);
 
+        $newToken = $user->createToken('crm-auth-token');
+
         return response()->json([
             'success' => true,
             'message' => 'Login successful.',
@@ -55,7 +60,7 @@ class AuthController extends Controller
                     'role' => $user->role,
                     'status' => $user->status,
                 ],
-                'token' => $user->createToken('crm-auth-token')->plainTextToken,
+                'token' => $newToken->plainTextToken,
                 'token_type' => 'Bearer',
             ],
         ]);
@@ -64,12 +69,24 @@ class AuthController extends Controller
     public function logout(Request $request)
     {
         try {
-            $request->user()->currentAccessToken()->delete();
+            $user = $request->user();
+            $token = $user?->currentAccessToken();
+
+            $logoutAt = now();
+
+            if ($token && method_exists($token, 'delete')) {
+                $token->delete();
+            }
 
             return response()->json([
                 'success' => true,
                 'message' => 'Logged out successfully.',
-                'data' => null,
+                'data' => [
+                    'user_id' => $user ? (int) $user->getKey() : null,
+                    'logout_at' => ($logoutAt ?: now())->toIso8601String(),
+                    'logout_time' => ($logoutAt ?: now())->format('h:i A'),
+                    'logout_date' => ($logoutAt ?: now())->format('d M Y'),
+                ],
             ], 200);
 
         } catch (\Exception $e) {

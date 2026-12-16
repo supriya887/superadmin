@@ -23,6 +23,8 @@ use App\Http\Controllers\Partner\CustomerApi;
 use App\Http\Controllers\Partner\PartnerController;
 use App\Http\Controllers\SuperAdmin\BillingController as SuperAdminBillingController;
 use App\Http\Controllers\Api\WhatsAppDemoController;
+use App\Http\Controllers\Api\Tally\TallyOrderController;
+use App\Http\Controllers\Api\Tally\TallyInvoiceController;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Route;
 use App\Http\Controllers\Api\Report;
@@ -31,8 +33,43 @@ use App\Http\Controllers\Api\SupportInboundMailController;
 use App\Http\Controllers\Api\AccountDeletionController;
 use App\Http\Controllers\Api\ChatController;
 use App\Http\Controllers\Api\GlobalSearchController;
+use App\Http\Controllers\Api\B2cAuthController;
+use App\Http\Controllers\Api\ReportOtpController;
+use App\Http\Controllers\Api\S3TestController;
+use App\Http\Controllers\Api\SmsDemoController;
+use App\Models\Partner;
+use App\Models\PartnerPermission;
+use App\Models\PersonalAccessToken;
+use App\Models\PartnerSession;
+
+
+
+
+/*
+|--------------------------------------------------------------------------
+| Tally integration APIs
+|--------------------------------------------------------------------------
+| Auth: Authorization: Bearer <TALLY_API_KEY>  (or X-Tally-Api-Key)
+| Base: /api/tally/...
+*/
+Route::prefix('tally')->middleware('tally.api')->group(function () {
+    Route::get('/orders/pending', [TallyOrderController::class, 'pending'])->name('api.tally.orders.pending');
+    Route::get('/orders/{orderId}', [TallyOrderController::class, 'show'])->whereNumber('orderId')->name('api.tally.orders.show');
+    Route::post('/orders/{orderId}/ack', [TallyOrderController::class, 'ack'])->whereNumber('orderId')->name('api.tally.orders.ack');
+    Route::post('/invoices', [TallyInvoiceController::class, 'store'])->name('api.tally.invoices.store');
+});
 
 Route::prefix('v1')->group(function () {
+
+    // S3 upload smoke test (remove after verifying)
+    Route::get('/test/s3-check', [S3TestController::class, 'check'])->name('api.v1.test.s3_check');
+    Route::post('/test/s3-upload', [S3TestController::class, 'upload'])->name('api.v1.test.s3_upload');
+
+    // SMS smoke tests (remove after verifying)
+    Route::match(['get', 'post'], '/test/sms-otp', [SmsDemoController::class, 'sendDemoSms'])
+        ->name('api.v1.test.sms_otp');
+    Route::match(['get', 'post'], '/test/sms-partner-approved', [SmsDemoController::class, 'sendPartnerApprovedSms'])
+        ->name('api.v1.test.sms_partner_approved');
 
     // WhatsApp (JMD) — check templates
     Route::match(['get', 'post'], '/whatsapp/templates', [WhatsAppDemoController::class, 'listTemplates'])
@@ -46,7 +83,6 @@ Route::prefix('v1')->group(function () {
 
     Route::middleware('auth:sanctum')->group(function () {
         Route::post('/logout', [AuthController::class, 'logoutPost']);
-
     });
 
     //user api
@@ -66,6 +102,11 @@ Route::prefix('v1')->group(function () {
         Route::get('/test/send-otp', [ApiPartnerAuthController::class, 'sendOtp']);
         Route::post('/support/inbound-email', SupportInboundMailController::class);
         Route::post('/partner-approval-status', [ApiPartnerAuthController::class, 'partnerApproval'])->middleware('throttle:10,1');
+
+        // FCM device token — public (no login / single-session check)
+        Route::post('/device-token', [ApiDeviceTokenController::class, 'store'])->name('api.partner.device_token.store');
+        Route::post('/device-token/remove', [ApiDeviceTokenController::class, 'destroy'])->name('api.partner.device_token.remove');
+        Route::post('/device-token/test-push', [ApiDeviceTokenController::class, 'testPush'])->name('api.partner.device_token.test_push');
 
         // --- PROTECTED PARTNER APIs ---
         Route::middleware(['auth:sanctum', \App\Http\Middleware\EnsurePartnerSingleSession::class])->group(function () {
@@ -98,6 +139,12 @@ Route::prefix('v1')->group(function () {
             Route::post('/reply-ticket', [SupportController::class, 'reply_message']);
             Route::post('/reopen-ticket', [SupportController::class, 'reopenTicket']);
             Route::post('/close-ticket', [SupportController::class, 'closeTicket']);
+
+            // Generate report & Send OTP 
+            Route::post('/report/send', [ReportOtpController::class, 'sendOtp'])->middleware('throttle:3,1');
+            Route::post('/report/resend', [ReportOtpController::class, 'resendOtp'])->middleware('throttle:3,1');
+            Route::post('/report/verify', [ReportOtpController::class, 'verifyOtp'])->middleware('throttle:5,1');
+            Route::get('/report/download-file', [ReportOtpController::class, 'downloadFile'])->name('api.partner.report.download-file');
 
             // Live Chat APIs
             Route::post('/get-conversation', [ChatController::class, 'getConversation']);
@@ -196,10 +243,6 @@ Route::prefix('v1')->group(function () {
             Route::post('/save-notification-preferences',[ApiPartnerAuthController::class, 'saveNotificationPreferences']);
             Route::post('/get-notification-preferences',[ApiPartnerAuthController::class, 'getNotificationPreferences']);
 
-            Route::post('/device-token', [ApiDeviceTokenController::class, 'store'])->name('api.partner.device_token.store');
-            Route::post('/device-token/remove', [ApiDeviceTokenController::class, 'destroy'])->name('api.partner.device_token.remove');
-            Route::post('/device-token/test-push', [ApiDeviceTokenController::class, 'testPush'])->name('api.partner.device_token.test_push');
-
             Route::post('/credit-request', [ApiPartnerAuthController::class, 'creditRequest']);
 
             Route::middleware('throttle:payment')->withoutMiddleware('throttle:api')->group(function () {
@@ -216,7 +259,15 @@ Route::prefix('v1')->group(function () {
             Route::post('/report', [Report::class, 'reportBySlug']);
             Route::post('/send-purchase-request', [Report::class, 'sendPurchaseRequest']);
             Route::post('/upgrade-request', [Report::class, 'sendPurchaseRequest']);
+            // revenue 
+            Route::post('/total-revenue', [ApiPartnerAuthController::class, 'totalRevenue']);
         });
+    });
+
+    // Mobile FCM alias — public (no login check)
+    Route::prefix('notifications')->group(function () {
+        Route::post('/device-token', [ApiDeviceTokenController::class, 'store'])->name('api.notifications.device_token.store');
+        Route::post('/device-token/remove', [ApiDeviceTokenController::class, 'destroy'])->name('api.notifications.device_token.remove');
     });
 
     // SuperAdmin / internal refund & approval processing
@@ -244,7 +295,26 @@ Route::prefix('v1')->group(function () {
     Route::post('/orders/aadhaar/init', [SuperAdminBillingController::class, 'aadharVerifyInit'])->name('api.v1.orders.aadhaar.init');
     Route::post('/orders/aadhaar/otp-verify', [SuperAdminBillingController::class, 'aadharVerifyOtp'])->name('api.v1.orders.aadhaar.otp_verify');
     Route::post('/orders/generate-upgrade', [SuperAdminBillingController::class, 'generateUpgradeOrder'])->name('api.v1.orders.generate_upgrade');
+
+    Route::prefix('b2c')->group(function () {
+        Route::post('/register', [B2cAuthController::class, 'register']);
+        Route::post('/login', [B2cAuthController::class, 'login']);
+        Route::post('/send-otp', [B2cAuthController::class, 'login']);
+        Route::post('/verify-otp', [B2cAuthController::class, 'verifyOtp']);
+        Route::post('/resend-otp', [B2cAuthController::class, 'resendOtp']);
+        Route::get('/plans/{slug}', [B2cAuthController::class, 'getPlanDetails']);
+        Route::get('/cart/plan/{slug}', [B2cAuthController::class, 'getPlanDetails']);
+        Route::post('/checkout/calculate', [B2cAuthController::class, 'calculateSummary']);
+        Route::post('/cart/calculate', [B2cAuthController::class, 'calculateSummary']);
+        Route::post('/checkout/b2c-order', [B2cAuthController::class, 'processB2cCheckout']);
+        Route::post('/checkout/initiate', [B2cAuthController::class, 'processB2cCheckout']);
+        Route::post('/checkout/verify-payment', [B2cAuthController::class, 'verifyPayment']);
+        Route::post('/checkout/payment-failed', [B2cAuthController::class, 'paymentFailed']);
+        Route::get('/cart', [B2cAuthController::class, 'getCart']);
+    });
 });
+
+
 
 Route::get('/plans', [PlanController::class, 'index'])->name('plans.index');
 Route::get('/plans/{id}', [PlanController::class, 'show'])->name('plans.show');
@@ -286,4 +356,60 @@ Route::fallback(function () {
         'message' => 'API endpoint not found.',
         'data' => null,
     ], 400);
+});
+Route::get('/generate-staging-partner-token', function (\Illuminate\Http\Request $request) {
+    // Staging load-test helper — Partner 7 only. Do not expose on production.
+    $tokenName = 'cloud-minister-test-token';
+    $expiresAt = now()->addDays(7);
+
+    $partner = Partner::find(7);
+    if (!$partner) {
+        return response()->json([
+            'success' => false,
+            'message' => 'Partner ID 7 not found in staging database.',
+        ], 404);
+    }
+
+    // Replace only previous load-test tokens (do not wipe normal partner logins).
+    $partner->tokens()->where('name', $tokenName)->delete();
+
+    $newAccessToken = $partner->createToken($tokenName, ['*'], $expiresAt);
+
+    if (method_exists(PersonalAccessToken::class, 'stampLoginType')) {
+        PersonalAccessToken::stampLoginType($newAccessToken->accessToken, PersonalAccessToken::TYPE_B2B);
+    }
+
+    // Do NOT overwrite partners.current_session_token — load-test token is allowed
+    // separately by EnsurePartnerSingleSession so Partner 7 app login won't kill it.
+
+    rescue(function () use ($partner, $newAccessToken, $request, $tokenName) {
+        PartnerSession::query()
+            ->where('partner_id', (int) $partner->id)
+            ->where('device_id', 'cloud-minister-test-device')
+            ->whereNull('logout')
+            ->update(['logout' => now()]);
+
+        PartnerSession::create([
+            'partner_id'      => $partner->id,
+            'partner_user_id' => null,
+            'token_id'        => $newAccessToken->accessToken->id,
+            'device_id'       => 'cloud-minister-test-device',
+            'device_name'     => 'API Testing Client (' . $tokenName . ')',
+            'platform'        => 'Postman/API',
+            'ip_address'      => $request->ip(),
+            'logged_in'       => now(),
+        ]);
+    }, null, false);
+
+    return response()->json([
+        'success'     => true,
+        'message'     => 'Valid staging load-test token generated for Partner 7 (7-day expiry).',
+        'partner_id'  => $partner->id,
+        'email'       => $partner->email,
+        'token_name'  => $tokenName,
+        'expires_at'  => $expiresAt->toIso8601String(),
+        'token_type'  => 'Bearer',
+        'token'       => $newAccessToken->plainTextToken,
+        'header'      => 'Authorization: Bearer ' . $newAccessToken->plainTextToken,
+    ]);
 });

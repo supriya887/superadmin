@@ -1,13 +1,10 @@
 @extends('superadmin.layouts.crm')
 
 @section('content')
+<main class="content">
     @php
         $items = $leadSources ?? ($sources ?? collect());
         $totalSourcesCount = $totalSources ?? (method_exists($items, 'total') ? $items->total() : $items->count());
-        $totalLeadsCount = $totalLeads ?? 788;
-        $topSourceName = $topLeadSource ?? 'Website';
-        $convRate = $conversionRate ?? '24.6%';
-        $monthLeads = $newLeadsThisMonth ?? 126;
     @endphp
 @include('superadmin.crm.crmsetting.partials.sidebar')
     
@@ -205,6 +202,21 @@
             if (typeof lucide !== 'undefined') {
                 lucide.createIcons();
             }
+
+            document.querySelectorAll('#addModal form, #editModal form').forEach(function(form) {
+                form.setAttribute('novalidate', 'novalidate');
+                form.addEventListener('submit', function(e) {
+                    var miss = Array.from(form.querySelectorAll('[required]')).find(function(el) {
+                        if (el.type === 'file') return !(el.files && el.files.length);
+                        return !String(el.value || '').trim();
+                    });
+                    if (miss) {
+                        e.preventDefault();
+                        alert('Please fill all required fields.');
+                    }
+                });
+            });
         });
     </script>
+</main>
 @endsection

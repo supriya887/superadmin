@@ -5,14 +5,15 @@ namespace App\Models;
 use Carbon\Carbon;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Eloquent\Relations\HasOne;
 
 class Order extends Model
 {
-    protected $connection = 'pgsql_billing';
-
     use HasFactory;
+
+    protected $connection = 'pgsql_billing';
 
     protected $table = 'orders';
 
@@ -60,30 +61,34 @@ class Order extends Model
         'source_cart_id',
         'transfer_domain',
         'po_document_url',
-        // NOTE: Aadhaar journey columns (aadhaar_verified, aadhaar_masked,
-        // aadhaar_ref_no, aadhaar_journey_status, etc.) were dropped from
-        // `orders` — they live on `order_po_details` (PO journey) and
-        // `partner_aadhaar_verifications` (raw value + OTP audit).
-        // NOTE: Sandbox e-invoicing fields (irn, signed_qr_code, ack_no, etc.)
-        // are stored on the `invoices` table — see App\Models\Invoice.
+        'domain_suggestions',
+        'tally_sync_status',
+        'tally_ref',
+        'tally_synced_at',
+        'tally_invoice_no',
+        'tally_invoice_date',
+        'tally_invoice_pdf_url',
     ];
 
     protected $casts = [
         'subscription_start_date' => 'date',
-        'subscription_end_date' => 'date',
-        'renewal_at' => 'date',
-        'apply_gst' => 'boolean',
-        'is_legacy' => 'boolean',
-        'price' => 'decimal:2',
-        'discount_amount' => 'decimal:2',
-        'pro_rata_adjustment' => 'decimal:2',
-        'gst_rate' => 'decimal:2',
-        'gst_amount' => 'decimal:2',
-        'tax_amount' => 'decimal:2',
-        'total_amount' => 'decimal:2',
-        'subtotal' => 'decimal:2',
-        'credit_used' => 'decimal:2',
-        'parent_order_sub_id' => 'integer',
+        'subscription_end_date'   => 'date',
+        'renewal_at'              => 'date',
+        'tally_synced_at'         => 'datetime',
+        'tally_invoice_date'      => 'date',
+        'apply_gst'               => 'boolean',
+        'is_legacy'               => 'boolean',
+        'price'                   => 'decimal:2',
+        'discount_amount'         => 'decimal:2',
+        'pro_rata_adjustment'     => 'decimal:2',
+        'gst_rate'                => 'decimal:2',
+        'gst_amount'              => 'decimal:2',
+        'tax_amount'              => 'decimal:2',
+        'total_amount'            => 'decimal:2',
+        'subtotal'                => 'decimal:2',
+        'credit_used'             => 'decimal:2',
+        'parent_order_sub_id'     => 'integer',
+        'domain_suggestions'      => 'array', // Automatically decodes JSONB from PostgreSQL into PHP array
     ];
 
     public const PAYMENT_LINK_WINDOW_HOURS = 24;
@@ -97,68 +102,81 @@ class Order extends Model
 
     /** Order lifecycle statuses that mean the payment link is settled (not merely placed). */
     private const PAYMENT_LINK_PAID_STATUSES = ['paid', 'success'];
-    public function plan()
+
+    /* -------------------------------------------------------------------------
+     | Relationships
+     | -------------------------------------------------------------------------
+     */
+
+    public function plan(): BelongsTo
     {
         return $this->belongsTo(Plan::class, 'plan_id');
     }
 
-    public function customer()
+    public function customer(): BelongsTo
     {
         return $this->belongsTo(Customer::class, 'user_id');
     }
 
-    public function user()
+    public function user(): BelongsTo
     {
         return $this->belongsTo(User::class, 'user_id');
     }
 
-    public function partner()
+    public function b2cUser(): BelongsTo
+    {
+        return $this->belongsTo(B2cUser::class, 'user_id');
+    }
+
+    public function partner(): BelongsTo
     {
         return $this->belongsTo(Partner::class, 'partner_id');
     }
 
-    public function invoice()
+    public function invoice(): HasOne
     {
         return $this->hasOne(InvoiceMst::class, 'order_id');
     }
 
-    public function parentOrder()
+    public function parentOrder(): BelongsTo
     {
         return $this->belongsTo(Order::class, 'parent_order_id');
     }
 
-    public function childOrders()
+    public function childOrders(): HasMany
     {
         return $this->hasMany(Order::class, 'parent_order_id');
     }
-    public function provider()
+
+    public function provider(): BelongsTo
     {
         return $this->belongsTo(Provider::class);
     }
 
-    public function creditRequests()
+    public function creditRequests(): HasMany
     {
         return $this->hasMany(CreditRequest::class, 'order_id');
     }
 
-    /**
-     * Per-plan line items for this order (multi-plan orders).
-     * Cart checkout, legacy/manual orders and home-flow all write here so
-     * a single order can carry many plan rows with their own quantity/price.
-     */
     public function items(): HasMany
     {
         return $this->hasMany(OrderItem::class, 'order_id');
     }
 
-    /**
-     * Canonical Aadhaar verification record for this order — raw Aadhaar
-     * value, masking, OTP audit and journey status all live here.
-     */
-    public function aadhaarVerification()
+    public function orderPoDetails(): HasOne
+    {
+        return $this->hasOne(OrderPoDetail::class, 'order_id');
+    }
+
+    public function aadhaarVerification(): BelongsTo
     {
         return $this->belongsTo(PartnerAadhaarVerification::class, 'aadhaar_verification_id');
     }
+
+    /* -------------------------------------------------------------------------
+     | Helper Methods & Payment Link Logic
+     | -------------------------------------------------------------------------
+     */
 
     /**
      * @return array{
@@ -177,30 +195,26 @@ class Order extends Model
             $decoded = json_decode(trim((string) ($matches[1] ?? '')), true);
             if (is_array($decoded)) {
                 return [
-                    'started_at' => $decoded['started_at'] ?? null,
-                    'expires_at' => $decoded['expires_at'] ?? null,
-                    'attempts' => max(0, (int) ($decoded['attempts'] ?? 0)),
-                    'last_failed_at' => $decoded['last_failed_at'] ?? null,
+                    'started_at'          => $decoded['started_at'] ?? null,
+                    'expires_at'          => $decoded['expires_at'] ?? null,
+                    'attempts'            => max(0, (int) ($decoded['attempts'] ?? 0)),
+                    'last_failed_at'      => $decoded['last_failed_at'] ?? null,
                     'cooldown_expires_at' => $decoded['cooldown_expires_at'] ?? null,
-                    'expired_at' => $decoded['expired_at'] ?? null,
+                    'expired_at'          => $decoded['expired_at'] ?? null,
                 ];
             }
         }
 
         return [
-            'started_at' => null,
-            'expires_at' => null,
-            'attempts' => 0,
-            'last_failed_at' => null,
+            'started_at'          => null,
+            'expires_at'          => null,
+            'attempts'            => 0,
+            'last_failed_at'      => null,
             'cooldown_expires_at' => null,
-            'expired_at' => null,
+            'expired_at'          => null,
         ];
     }
 
-    /**
-     * Human-readable order note for UI (strips internal <!--PAYMENT_RETRY:...--> payloads,
-     * including truncated markers that never got a closing -->).
-     */
     public function displayOrderNote(): string
     {
         $note = (string) ($this->order_note ?? '');
@@ -211,9 +225,6 @@ class Order extends Model
         return trim($note);
     }
 
-    /**
-     * Cancellation / rejection reason for admin UI (never exposes payment-retry JSON).
-     */
     public function displayCancellationReason(): string
     {
         return $this->displayOrderNote();
@@ -225,12 +236,12 @@ class Order extends Model
         $note = preg_replace('/' . preg_quote(self::PAYMENT_RETRY_MARKER, '/') . '.+?-->/s', '', $note) ?? $note;
         $note = rtrim($note);
         $payload = self::PAYMENT_RETRY_MARKER . json_encode([
-            'started_at' => $meta['started_at'] ?? null,
-            'expires_at' => $meta['expires_at'] ?? null,
-            'attempts' => max(0, (int) ($meta['attempts'] ?? 0)),
-            'last_failed_at' => $meta['last_failed_at'] ?? null,
+            'started_at'          => $meta['started_at'] ?? null,
+            'expires_at'          => $meta['expires_at'] ?? null,
+            'attempts'            => max(0, (int) ($meta['attempts'] ?? 0)),
+            'last_failed_at'      => $meta['last_failed_at'] ?? null,
             'cooldown_expires_at' => $meta['cooldown_expires_at'] ?? null,
-            'expired_at' => $meta['expired_at'] ?? null,
+            'expired_at'          => $meta['expired_at'] ?? null,
         ]) . '-->';
         $this->order_note = $note !== '' ? ($note . "\n" . $payload) : $payload;
     }
@@ -270,7 +281,7 @@ class Order extends Model
         $this->writePaymentRetryMeta([
             'started_at' => $started->toIso8601String(),
             'expires_at' => $started->copy()->addHours(self::PAYMENT_LINK_WINDOW_HOURS)->toIso8601String(),
-            'attempts' => 0,
+            'attempts'   => 0,
             'expired_at' => null,
         ]);
         $this->save();
@@ -278,10 +289,6 @@ class Order extends Model
         return $this->fresh() ?? $this;
     }
 
-    /**
-     * True when online payment has been captured (Razorpay id or explicit paid status).
-     * B2B orders are often marked completed before invoice payment — that is not paid here.
-     */
     public function isPaymentLinkPaid(): bool
     {
         if (trim((string) ($this->razorpay_payment_id ?? '')) !== '') {
@@ -341,7 +348,6 @@ class Order extends Model
         return !$cooldownEnd instanceof Carbon || $this->paymentLinkNow()->gte($cooldownEnd);
     }
 
-    /** Blocked from paying online (24h link over, or 3 failures during cooldown). */
     public function isPaymentLinkExpired(): bool
     {
         if ($this->isPaymentLinkPaid()) {
@@ -353,19 +359,12 @@ class Order extends Model
         return $this->isPaymentLinkWindowExpired() || $this->isPaymentLinkInAttemptCooldown();
     }
 
-    /**
-     * Re-open payment when:
-     * - 3 failed attempts cooldown has finished, OR
-     * - the 24h payment window has ended (and not inside attempt cooldown).
-     * Always starts a fresh 24h window with attempts reset.
-     */
     public function maybeResetPaymentLinkAfterCooldown(): self
     {
         if ($this->isPaymentLinkPaid()) {
             return $this;
         }
 
-        // Still locked after 3 failures — wait out remaining_hrs.
         if ($this->isPaymentLinkInAttemptCooldown()) {
             return $this;
         }
@@ -373,7 +372,6 @@ class Order extends Model
         $attemptsExhausted = $this->isPaymentLinkAttemptsExhausted();
         $windowExpired = $this->isPaymentLinkWindowExpired();
 
-        // Nothing to renew: window still open and attempts not exhausted.
         if (!$windowExpired && !$attemptsExhausted) {
             return $this;
         }
@@ -463,7 +461,6 @@ class Order extends Model
         return max(0, (int) ($meta['attempts'] ?? 0));
     }
 
-    /** Remaining tries before the link is blocked for attempts (informational). */
     public function paymentLinkRemainingAttemptsLegacy(): int
     {
         if ($this->isPaymentLinkWindowExpired()) {
@@ -523,9 +520,6 @@ class Order extends Model
         }
     }
 
-    /**
-     * Whole hours until retry unlocks — only after all 3 attempts (IST, no decimals).
-     */
     public function paymentLinkRemainingHoursForApi(): int
     {
         if ($this->isPaymentLinkPaid() || !$this->isPaymentLinkInAttemptCooldown()) {
@@ -545,16 +539,6 @@ class Order extends Model
         return max(0, (int) round($now->floatDiffInRealHours($cooldownEnd), 0));
     }
 
-    /**
-     * @return array{
-     *     allowed: bool,
-     *     message?: string,
-     *     failed_payment_attempts: int,
-     *     remaining_attempts: int,
-     *     remaining_hrs: int,
-     *     expires_at: ?string
-     * }
-     */
     public function paymentLinkGate(): array
     {
         $this->ensurePaymentLinkWindow();
@@ -564,16 +548,14 @@ class Order extends Model
 
         if ($this->isPaymentLinkPaid()) {
             return [
-                'allowed' => false,
-                'message' => 'This order is already paid.',
+                'allowed'                 => false,
+                'message'                 => 'This order is already paid.',
                 'failed_payment_attempts' => $failedAttempts,
-                'remaining_attempts' => $this->paymentLinkRemainingAttemptsLegacy(),
-                'remaining_hrs' => 0,
-                'expires_at' => $expiresLabel,
+                'remaining_attempts'      => $this->paymentLinkRemainingAttemptsLegacy(),
+                'remaining_hrs'           => 0,
+                'expires_at'              => $expiresLabel,
             ];
         }
-
-        $partnerId = (int) ($this->partner_id ?? 0);
 
         $this->markPaymentLinkExpiredIfTimedOut();
         $this->maybeResetPaymentLinkAfterCooldown();
@@ -582,67 +564,50 @@ class Order extends Model
 
         if ($this->isPaymentLinkWindowExpired()) {
             return [
-                'allowed' => false,
-                'message' => $this->paymentLinkBlockReason() ?? 'This payment link has expired.',
+                'allowed'                 => false,
+                'message'                 => $this->paymentLinkBlockReason() ?? 'This payment link has expired.',
                 'failed_payment_attempts' => $failedAttempts,
-                'remaining_attempts' => $this->paymentLinkRemainingAttemptsLegacy(),
-                'remaining_hrs' => 0,
-                'expires_at' => $expiresLabel,
+                'remaining_attempts'      => $this->paymentLinkRemainingAttemptsLegacy(),
+                'remaining_hrs'           => 0,
+                'expires_at'              => $expiresLabel,
             ];
         }
-
-
 
         if ($this->isPaymentLinkInAttemptCooldown() || $this->isPaymentLinkAttemptsExhausted()) {
             $remainingHrs = $this->paymentLinkRemainingHoursForApi();
 
             return [
-                'allowed' => false,
-                'message' => $this->paymentLinkBlockReason()
+                'allowed'                 => false,
+                'message'                 => $this->paymentLinkBlockReason()
                     ?? 'Maximum payment attempts reached for this payment link.',
                 'failed_payment_attempts' => $failedAttempts,
-                'remaining_attempts' => 0,
-                'remaining_hrs' => $remainingHrs,
-                'expires_at' => $this->paymentLinkExpiresAtLabel(),
+                'remaining_attempts'      => 0,
+                'remaining_hrs'           => $remainingHrs,
+                'expires_at'              => $this->paymentLinkExpiresAtLabel(),
             ];
         }
 
         $remainingAttempts = $this->paymentLinkRemainingAttemptsLegacy();
 
         return [
-            'allowed' => true,
-            'message' => sprintf(
+            'allowed'                 => true,
+            'message'                 => sprintf(
                 'You have %d payment attempt(s) remaining. Link expires %s (IST).',
                 $remainingAttempts,
                 $expiresLabel ?? 'soon'
             ),
             'failed_payment_attempts' => $failedAttempts,
-            'remaining_attempts' => $remainingAttempts,
-            'remaining_hrs' => 0,
-            'expires_at' => $expiresLabel,
+            'remaining_attempts'      => $remainingAttempts,
+            'remaining_hrs'           => 0,
+            'expires_at'              => $expiresLabel,
         ];
     }
 
-    /**
-     * Standard payment-retry payload for partner/B2B APIs.
-     *
-     * @return array{
-     *     payment_link_expired: bool,
-     *     payment_link_allowed: bool,
-     *     failed_payment_attempts: int,
-     *     payment_link_expires_at: ?string,
-     *     payment_link_message: ?string
-     * }
-     */
     public function paymentLinkRetryForApi(): array
     {
         $this->ensurePaymentLinkWindow();
         $this->markPaymentLinkExpiredIfTimedOut();
         $this->maybeResetPaymentLinkAfterCooldown();
-
-        $partnerId = (int) ($this->partner_id ?? 0);
-
-
 
         $failedAttempts = $this->paymentLinkFailedAttempts();
         $expiresLabel = $this->paymentLinkExpiresAtLabel();
@@ -655,36 +620,36 @@ class Order extends Model
 
         if ($this->isPaymentLinkPaid()) {
             return [
-                'payment_link_expired' => false,
-                'payment_link_allowed' => false,
+                'payment_link_expired'    => false,
+                'payment_link_allowed'    => false,
                 'failed_payment_attempts' => $failedAttempts,
-                'remaining_attempts' => $remainingAttempts,
-                'remaining_hrs' => 0,
+                'remaining_attempts'      => $remainingAttempts,
+                'remaining_hrs'           => 0,
                 'payment_link_expires_at' => $expiresLabel,
-                'payment_link_message' => 'This order is already paid.',
+                'payment_link_message'    => 'This order is already paid.',
             ];
         }
 
         if ($blocked) {
             return [
-                'payment_link_expired' => true,
-                'payment_link_allowed' => false,
+                'payment_link_expired'    => true,
+                'payment_link_allowed'    => false,
                 'failed_payment_attempts' => $failedAttempts,
-                'remaining_attempts' => 0,
-                'remaining_hrs' => $remainingHrs,
+                'remaining_attempts'      => 0,
+                'remaining_hrs'           => $remainingHrs,
                 'payment_link_expires_at' => $expiresLabel,
-                'payment_link_message' => $this->paymentLinkBlockReason(),
+                'payment_link_message'    => $this->paymentLinkBlockReason(),
             ];
         }
 
         return [
-            'payment_link_expired' => false,
-            'payment_link_allowed' => true,
+            'payment_link_expired'    => false,
+            'payment_link_allowed'    => true,
             'failed_payment_attempts' => $failedAttempts,
-            'remaining_attempts' => $remainingAttempts,
-            'remaining_hrs' => 0,
+            'remaining_attempts'      => $remainingAttempts,
+            'remaining_hrs'           => 0,
             'payment_link_expires_at' => $expiresLabel,
-            'payment_link_message' => sprintf(
+            'payment_link_message'    => sprintf(
                 'You have %d payment attempt(s) remaining. Link expires %s (IST).',
                 $remainingAttempts,
                 $expiresLabel ?? 'soon'
@@ -737,7 +702,6 @@ class Order extends Model
             return $this;
         }
 
-        // Unlock first if attempt-cooldown finished (may open a fresh window).
         $this->maybeResetPaymentLinkAfterCooldown();
 
         if (!$this->isPaymentLinkWindowExpired()) {

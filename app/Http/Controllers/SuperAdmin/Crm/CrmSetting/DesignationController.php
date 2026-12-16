@@ -4,10 +4,12 @@ namespace App\Http\Controllers\SuperAdmin\Crm\CrmSetting;
 
 use App\Http\Controllers\Controller;
 use App\Models\CrmDesignation;
+use App\Models\CrmUser;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 
-class designationController extends Controller
+class DesignationController extends Controller
 {
     /**
      * Auto-ensure table exists in PostgreSQL database
@@ -28,56 +30,6 @@ class designationController extends Controller
                 );
             ");
 
-            $count = DB::connection('pgsql_crm')->table('crm_designations')->count();
-            if ($count === 0) {
-                DB::connection('pgsql_crm')->table('crm_designations')->insert([
-                    [
-                        'name' => 'Sales Executive',
-                        'department' => 'Sales',
-                        'employee_count' => 18,
-                        'description' => 'Handles direct sales and customer inquiries',
-                        'status' => 'active',
-                        'created_at' => \Carbon\Carbon::parse('2026-08-20 10:00:00'),
-                        'updated_at' => \Carbon\Carbon::parse('2026-08-20 10:00:00'),
-                    ],
-                    [
-                        'name' => 'Sales Manager',
-                        'department' => 'Sales',
-                        'employee_count' => 6,
-                        'description' => 'Manages the sales department and team targets',
-                        'status' => 'active',
-                        'created_at' => \Carbon\Carbon::parse('2026-08-20 10:00:00'),
-                        'updated_at' => \Carbon\Carbon::parse('2026-08-20 10:00:00'),
-                    ],
-                    [
-                        'name' => 'Business Development Executive',
-                        'department' => 'Sales',
-                        'employee_count' => 12,
-                        'description' => 'Identifies new business opportunities and leads',
-                        'status' => 'active',
-                        'created_at' => \Carbon\Carbon::parse('2026-08-19 10:00:00'),
-                        'updated_at' => \Carbon\Carbon::parse('2026-08-19 10:00:00'),
-                    ],
-                    [
-                        'name' => 'Account Manager',
-                        'department' => 'Accounts',
-                        'employee_count' => 5,
-                        'description' => 'Manages client accounts and billing coordination',
-                        'status' => 'active',
-                        'created_at' => \Carbon\Carbon::parse('2026-08-19 10:00:00'),
-                        'updated_at' => \Carbon\Carbon::parse('2026-08-19 10:00:00'),
-                    ],
-                    [
-                        'name' => 'Admin',
-                        'department' => 'Management',
-                        'employee_count' => 4,
-                        'description' => 'Oversees system operations and team management',
-                        'status' => 'active',
-                        'created_at' => \Carbon\Carbon::parse('2026-08-18 10:00:00'),
-                        'updated_at' => \Carbon\Carbon::parse('2026-08-18 10:00:00'),
-                    ],
-                ]);
-            }
         } catch (\Throwable $e) {
             // Ignore if already handled
         }
@@ -101,18 +53,46 @@ class designationController extends Controller
             });
         }
 
-        $designations = $query->orderBy('id', 'asc')->get();
-        $totalDesignations = CrmDesignation::count();
-        $totalEmployees = CrmDesignation::sum('employee_count');
-        if ($totalEmployees == 0) {
-            $totalEmployees = 48;
+        $employeeQuery = CrmUser::query();
+        if (Schema::connection('pgsql_crm')->hasColumn('crm_users', 'status')) {
+            $employeeQuery->where(function ($q) {
+                $q->whereNull('status')
+                    ->orWhereIn('status', ['active', 'Active', '1', 1]);
+            });
         }
 
-        $mostCommon = CrmDesignation::orderBy('employee_count', 'desc')->first();
-        $mostCommonDesignation = $mostCommon ? $mostCommon->name : 'Sales Executive';
+        $employeeCounts = (clone $employeeQuery)
+            ->whereNotNull('role')
+            ->whereRaw("TRIM(role) <> ''")
+            ->selectRaw('LOWER(TRIM(role)) as role_key, COUNT(*) as employee_count')
+            ->groupBy('role_key')
+            ->pluck('employee_count', 'role_key');
 
-        $mgmtCount = CrmDesignation::where('department', 'ilike', '%Management%')->sum('employee_count');
-        $managementDesignations = $mgmtCount > 0 ? $mgmtCount : 4;
+        $setEmployeeCount = static function (CrmDesignation $designation) use ($employeeCounts) {
+            $roleKey = strtolower(trim((string) $designation->name));
+            $designation->setAttribute('employee_count', (int) ($employeeCounts[$roleKey] ?? 0));
+        };
+
+        $allDesignations = CrmDesignation::query()->get(['id', 'name', 'department']);
+        $allDesignations->each($setEmployeeCount);
+
+        $designations = $query->orderByDesc('id')->get();
+        $designations->each($setEmployeeCount);
+
+        $totalDesignations = $allDesignations->count();
+        $totalEmployees = (clone $employeeQuery)->count();
+
+        $mostCommon = $allDesignations->sortByDesc('employee_count')->first();
+        $mostCommonDesignation = $mostCommon ? $mostCommon->name : '—';
+
+        $managementRoleKeys = $allDesignations
+            ->filter(fn ($designation) => stripos((string) $designation->department, 'Management') !== false)
+            ->map(fn ($designation) => strtolower(trim((string) $designation->name)))
+            ->unique()
+            ->values();
+        $managementDesignations = $managementRoleKeys->sum(
+            fn ($roleKey) => (int) ($employeeCounts[$roleKey] ?? 0)
+        );
 
         $data = compact(
             'designations',
@@ -143,14 +123,12 @@ class designationController extends Controller
         $request->validate([
             'name' => 'required|string|max:255',
             'department' => 'nullable|string|max:255',
-            'employee_count' => 'nullable|numeric|min:0',
             'description' => 'nullable|string',
         ]);
 
         $designation = new CrmDesignation();
         $designation->name = $request->name;
         $designation->department = $request->department ?? 'General';
-        $designation->employee_count = $request->employee_count ?? 0;
         $designation->description = $request->description;
         $designation->status = 'active';
         $designation->save();
@@ -179,14 +157,12 @@ class designationController extends Controller
         $request->validate([
             'name' => 'required|string|max:255',
             'department' => 'nullable|string|max:255',
-            'employee_count' => 'nullable|numeric|min:0',
             'description' => 'nullable|string',
         ]);
 
         $designation = CrmDesignation::findOrFail($id);
         $designation->name = $request->name;
         $designation->department = $request->department ?? $designation->department;
-        $designation->employee_count = $request->employee_count ?? $designation->employee_count;
         $designation->description = $request->description;
         $designation->save();
 

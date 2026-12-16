@@ -1,6 +1,7 @@
 @extends('superadmin.layouts.crm')
 
 @section('content')
+<main class="content">
 <div class="page-header">
     <div>
         <div class="breadcrumb welcome-text">
@@ -82,4 +83,5 @@
         <p>No plans found for this provider.</p>
     @endforelse
 </section>
+</main>
 @endsection

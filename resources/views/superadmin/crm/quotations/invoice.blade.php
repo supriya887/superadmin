@@ -6,7 +6,7 @@
     <style>
         @page {
             size: A4 portrait;
-            margin: 6mm 5mm;
+            margin: 12mm;
         }
         * {
             box-sizing: border-box;
@@ -24,23 +24,30 @@
             font-size: 10px;
             line-height: 1.35;
             background: #fff;
+            padding: 0;
+            margin: 0;
         }
         table {
             border-collapse: collapse;
             width: 100%;
+            max-width: 100%;
         }
         td, th {
             vertical-align: top;
+            word-wrap: break-word;
+            overflow-wrap: break-word;
         }
         .page {
             width: 100%;
-            max-width: 800px;
-            margin: 0 auto;
-            padding: 6px 8px;
+            max-width: 100%;
+            margin: 0;
+            padding: 0;
             box-sizing: border-box;
         }
         .layout {
             width: 100%;
+            max-width: 100%;
+            table-layout: fixed;
             border-collapse: collapse;
         }
         .layout td, .layout th {
@@ -157,6 +164,7 @@
         }
         .items-table {
             width: 100%;
+            table-layout: fixed;
             border-collapse: collapse;
             border-left: 1px solid #000;
             border-right: 1px solid #000;
@@ -164,8 +172,10 @@
         .items-table th, .items-table td {
             border-left: 1px solid #000;
             border-right: 1px solid #000;
-            padding: 4px 6px;
-            font-size: 9.5px;
+            padding: 3px 4px;
+            font-size: 9px;
+            word-wrap: break-word;
+            overflow-wrap: break-word;
         }
         .items-table th {
             border-top: 1px solid #000;
@@ -174,11 +184,12 @@
             text-align: left;
             font-weight: bold;
         }
-        .items-table .c-sl { width: 32px; text-align: center; }
-        .items-table .c-hsn { width: 70px; text-align: center; }
-        .items-table .c-qty { width: 60px; text-align: center; }
-        .items-table .c-rate { width: 75px; text-align: right; }
-        .items-table .c-amt { width: 85px; text-align: right; }
+        .items-table .c-sl { width: 28px; text-align: center; }
+        .items-table .c-domain { width: 70px; word-break: break-all; }
+        .items-table .c-hsn { width: 52px; text-align: center; }
+        .items-table .c-qty { width: 48px; text-align: center; }
+        .items-table .c-rate { width: 62px; text-align: right; }
+        .items-table .c-amt { width: 70px; text-align: right; }
         .items-table tbody tr.item-line-row td,
         .items-table tbody tr.tax-row td {
             border-top: none !important;
@@ -322,6 +333,13 @@
 </div>
 @endif
 
+@if(!empty($forPdf))
+{{-- Dompdf: table cell padding = visible margins on all sides (body padding gets clipped) --}}
+<table width="100%" cellspacing="0" cellpadding="0" style="width:100%; border:none; border-collapse:collapse; margin:0;">
+<tr>
+<td style="padding:24px 28px; border:none; vertical-align:top;">
+@endif
+
 @php
     $buyerAddressLines = collect([
         $quotation->mailing_address,
@@ -341,7 +359,16 @@
     }
 
     $planCount = count($sheets);
-    $spacerRowCount = max(3, 14 - ($planCount * 2));
+    $spacerRowCount = max(1, 8 - ($planCount * 2));
+    $orderType = $quotation->order_type ?: 'new';
+    $orderLabel = \App\Models\Quotation::DEAL_TYPES[$orderType] ?? 'New';
+    $qtyHead = [
+        'license_addon' => 'Licences to Add',
+        'renewal' => 'Licences to Renew',
+        'upgrade' => 'Licences',
+        'partial_upgrade' => 'Licences to Upgrade',
+        'downgrade' => 'Licences',
+    ][$orderType] ?? 'Quantity';
 @endphp
 
 <div class="page">
@@ -350,7 +377,7 @@
     <table class="no-border" style="width:100%; margin:0 0 4px 0;">
         <tr>
             <td style="width:90px; border:0;"></td>
-            <td class="hdr-title" style="border:0;">{{ $docTitle ?? 'Tax Invoice' }}</td>
+            <td class="hdr-title" style="border:0;">{{ $docTitle ?? 'Proforma Invoice' }}</td>
             <td class="hdr-einv" style="width:90px; border:0;">{{ ($docTitle ?? 'Tax Invoice') === 'Tax Invoice' ? 'e-Invoice' : '' }}</td>
         </tr>
     </table>
@@ -395,6 +422,9 @@
                                 <div>Email: {{ $quotation->email }}</div>
                             @endif
                             <div>GSTIN/UIN : {{ $custGstin }}</div>
+                            @if($quotation->planDomain())
+                                <div>Domain: {{ $quotation->planDomain() }}</div>
+                            @endif
                             @if ($custState !== '')
                                 <div>State Name : {{ $custState }}</div>
                             @endif
@@ -418,12 +448,29 @@
                         <td colspan="2">
                             <div class="meta-lbl">Reference Quotation No.</div>
                             <div class="meta-val">{{ $quotation->quotation_no ?: ('#' . $quotation->id) }}</div>
+                            @if($orderType !== 'new')
+                            <div style="margin-top:4px;">{{ $orderLabel }}</div>
+                            @endif
                         </td>
                     </tr>
                     <tr>
                         <td colspan="2">
                             <div class="meta-val">Mode/Terms of Payment</div>
-                            <div>100% Advance / Net 15 days</div>
+                            <div>
+                                @if (($paymentStatus ?? 'pending') === 'paid')
+                                    Paid
+                                @elseif (($paymentStatus ?? 'pending') === 'refunded')
+                                    Refunded
+                                @else
+                                    Pending — 100% Advance / Net 15 days
+                                @endif
+                            </div>
+                        </td>
+                    </tr>
+                    <tr>
+                        <td colspan="2">
+                            <div class="meta-lbl">Payment Status</div>
+                            <div class="meta-val">{{ $paymentStatusLabel ?? (($paymentStatus ?? 'pending') === 'paid' ? 'Paid' : 'Pending') }}</div>
                         </td>
                     </tr>
                     <tr>
@@ -443,8 +490,9 @@
             <tr>
                 <th class="c-sl">Sl<br>No.</th>
                 <th>Description of Services</th>
+                <th class="c-domain">Domain</th>
                 <th class="c-hsn">HSN/SAC</th>
-                <th class="c-qty">Quantity</th>
+                <th class="c-qty">{{ $qtyHead }}</th>
                 <th class="c-rate">Rate</th>
                 <th class="c-amt">Amount</th>
             </tr>
@@ -462,9 +510,18 @@
                 <tr class="item-line-row">
                     <td class="c-sl">{{ $itemIndex++ }}</td>
                     <td>
-                        <strong>{{ $linePlan['name'] ?? ($quotation->service_name ?: 'Cloud Service') }}</strong>
+                        <strong>{{ $orderType !== 'new' ? ($orderLabel . ' — ') : '' }}{{ $linePlan['name'] ?? ($quotation->service_name ?: 'Cloud Service') }}</strong>
                         @if(!empty($line['period']))
                             <span>({{ $line['period'] }})</span>
+                        @endif
+                        @if(!empty($linePlan['from_plan_name']))
+                            <div style="font-size: 8.5px; color: #555;">Current plan: {{ $linePlan['from_plan_name'] }}</div>
+                        @endif
+                        @if(!empty($linePlan['renewal_date']))
+                            <div style="font-size: 8.5px; color: #555;">Renewal date: {{ \Carbon\Carbon::parse($linePlan['renewal_date'])->format('d-m-Y') }}</div>
+                        @endif
+                        @if(!empty($linePlan['annual_rate']) && abs((float) $linePlan['annual_rate'] - $lineRate) > 0.009)
+                            <div style="font-size: 8.5px; color: #555;">Yearly rate ₹ {{ number_format((float) $linePlan['annual_rate'], 2) }}</div>
                         @endif
                         @if(!empty($linePlan['note']))
                             <div style="font-size: 8.5px; color: #555;">{{ $linePlan['note'] }}</div>
@@ -473,6 +530,7 @@
                             <div style="font-size: 8.5px; color: #555;">SKU: {{ $linePlan['sku'] }}</div>
                         @endif
                     </td>
+                    <td class="c-domain">{{ $quotation->planDomain() ?: '—' }}</td>
                     <td class="c-hsn">{{ $sac }}</td>
                     <td class="c-qty">{{ $lineQty }} nos</td>
                     <td class="c-rate">{{ number_format($lineRate, 2) }}</td>
@@ -484,10 +542,16 @@
                         <td class="c-sl">{{ $itemIndex++ }}</td>
                         <td>
                             <strong>Domain - {{ $quotation->domain_name }}</strong>
-                            @if($quotation->domain_start)
-                                <span style="font-size: 8.5px; color: #555;">({{ $quotation->domain_start->format('d-m-Y') }} @if($quotation->domain_end) to {{ $quotation->domain_end->format('d-m-Y') }} @endif)</span>
+                            @php
+                                $domainStartLabel = $quotation->domainDateLabel('domain_start');
+                                $domainEndLabel = $quotation->domainDateLabel('domain_end');
+                                $domainWhen = $domainStartLabel ? (' (' . $domainStartLabel . ($domainEndLabel ? ' to ' . $domainEndLabel : '') . ')') : '';
+                            @endphp
+                            @if($domainWhen !== '')
+                                <span style="font-size: 8.5px; color: #555;">{{ $domainWhen }}</span>
                             @endif
                         </td>
+                        <td class="c-domain">{{ $quotation->domain_name }}</td>
                         <td class="c-hsn">{{ $sac }}</td>
                         <td class="c-qty">1 nos</td>
                         <td class="c-rate">{{ number_format((float) $quotation->domain_rate, 2) }}</td>
@@ -500,6 +564,7 @@
                 <tr class="tax-row">
                     <td class="c-sl"></td>
                     <td class="tax-label">Discount {{ (float) $quotation->discount }}%</td>
+                    <td class="c-domain"></td>
                     <td class="c-hsn"></td>
                     <td class="c-qty"></td>
                     <td class="c-rate"></td>
@@ -511,6 +576,7 @@
                 <tr class="tax-row">
                     <td class="c-sl"></td>
                     <td class="tax-label">OUTPUT IGST</td>
+                    <td class="c-domain"></td>
                     <td class="c-hsn"></td>
                     <td class="c-qty"></td>
                     <td class="c-rate">18 %</td>
@@ -520,6 +586,7 @@
                 <tr class="tax-row">
                     <td class="c-sl"></td>
                     <td class="tax-label">OUTPUT CGST</td>
+                    <td class="c-domain"></td>
                     <td class="c-hsn"></td>
                     <td class="c-qty"></td>
                     <td class="c-rate">9 %</td>
@@ -528,6 +595,7 @@
                 <tr class="tax-row">
                     <td class="c-sl"></td>
                     <td class="tax-label">OUTPUT SGST</td>
+                    <td class="c-domain"></td>
                     <td class="c-hsn"></td>
                     <td class="c-qty"></td>
                     <td class="c-rate">9 %</td>
@@ -539,6 +607,7 @@
                 <tr class="spacer-row">
                     <td class="c-sl">&nbsp;</td>
                     <td>&nbsp;</td>
+                    <td class="c-domain">&nbsp;</td>
                     <td class="c-hsn">&nbsp;</td>
                     <td class="c-qty">&nbsp;</td>
                     <td class="c-rate">&nbsp;</td>
@@ -549,6 +618,7 @@
             <tr class="total-row">
                 <td class="c-sl"></td>
                 <td style="text-align:right;">Total</td>
+                <td class="c-domain"></td>
                 <td class="c-hsn"></td>
                 <td class="c-qty">{{ $totalQty }} nos</td>
                 <td class="c-rate"></td>
@@ -585,6 +655,12 @@
     <div class="foot-note">This is a Computer Generated Invoice</div>
 
 </div>
+
+@if(!empty($forPdf))
+</td>
+</tr>
+</table>
+@endif
 
 </body>
 </html>
