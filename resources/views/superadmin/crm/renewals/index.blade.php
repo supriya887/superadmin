@@ -1,6 +1,7 @@
 @extends('superadmin.layouts.crm')
 
 @section('content')
+<main class="content">
 @php
     $searchQuery = request('search');
     $status = request('status');
@@ -152,8 +153,8 @@
                         </td>
                     </tr>
                 @empty
-                    <tr class="crm-quo-row crm-renewal-row crm-renewal-empty table-row">
-                        <td colspan="6">No CRM orders with a renewal date.</td>
+                    <tr class="crm-quo-row crm-renewal-row crm-renewal-empty table-row crm-empty-row">
+                        <td class="crm-empty-msg" colspan="6">No CRM orders with a renewal date.</td>
                     </tr>
                 @endforelse
             </tbody>
@@ -286,4 +287,5 @@ document.addEventListener('DOMContentLoaded', function () {
     }
 });
 </script>
+</main>
 @endsection

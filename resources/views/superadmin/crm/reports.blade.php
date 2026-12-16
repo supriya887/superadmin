@@ -1,6 +1,11 @@
 @extends('superadmin.layouts.crm')
 
 @section('content')
+<main class="content">
+@php
+$allReports = $allReports ?? [];
+$categories = $categories ?? [];
+@endphp
 <div class="crm-reports-page">
     <div class="page-header" style="display:flex;align-items:flex-start;justify-content:space-between;gap:16px;flex-wrap:wrap;">
         <div>
@@ -8,12 +13,22 @@
                 <p><a href="{{ route('crm.dashboard') }}">Dashboard</a> <span>/</span> <span>Reports</span></p>
             </div>
             <h2>Reports</h2>
-            <p class="rpt-sub" style="margin-top:4px;">{{ $scopeLabel ?? 'New business only' }} · Detailed analytics with CSV export on each report</p>
+            <p class="rpt-sub" style="margin-top:4px;">{{ $scopeLabel ?? 'New business only' }} · View any report or export CSV</p>
         </div>
-        <a href="{{ route('crm.reports.show', 'sales') }}" class="submit-btn rpt-export-btn">
-            <i data-lucide="file-spreadsheet"></i>
-            <span>Open Sales Report</span>
-        </a>
+        <div class="rpt-header-actions" style="display:flex;flex-wrap:wrap;gap:8px;">
+            <a href="{{ route('crm.reports.export', 'sales') }}" class="crm-action-btn active">
+                <i data-lucide="download"></i>
+                <span>Export Sales CSV</span>
+            </a>
+            <a href="{{ route('crm.reports.export', 'employees') }}" class="crm-action-btn">
+                <i data-lucide="download"></i>
+                <span>Export Employees</span>
+            </a>
+            <a href="{{ route('crm.reports.show', 'sales') }}" class="crm-action-btn">
+                <i data-lucide="file-spreadsheet"></i>
+                <span>Open Sales Report</span>
+            </a>
+        </div>
     </div>
 
     <div class="stats-grid">
@@ -63,10 +78,10 @@
             </div>
             <div class="rpt-bars">
                 @foreach ($months as $m)
-                    <div class="rpt-bar-col">
-                        <div class="rpt-bar" style="--h: {{ $m['h'] }}%"></div>
-                        <small>{{ $m['label'] }}</small>
-                    </div>
+                <div class="rpt-bar-col">
+                    <div class="rpt-bar" style="--h: {{ $m['h'] }}%"></div>
+                    <small>{{ $m['label'] }}</small>
+                </div>
                 @endforeach
             </div>
         </div>
@@ -80,18 +95,22 @@
                     <p class="rpt-sub">Individual new-business sales and conversion</p>
                 </div>
                 <div class="rpt-toolbar">
-                    <form method="GET" action="{{ route('crm.reports') }}" class="search-box rpt-search">
+                    <form method="GET" action="{{ route('crm.reports') }}" class="table-search">
                         <input type="text" name="search" value="{{ request('search') }}" placeholder="Search Employee">
                         <button type="submit"><i data-lucide="search"></i></button>
                     </form>
-                    <a href="{{ route('crm.reports.show', ['report' => 'won', 'employee' => '']) }}" class="filter-btn">View deals</a>
+                    <a href="{{ route('crm.reports.show', 'employees') }}" class="view-all">View All</a>
+                    <!-- <a href="{{ route('crm.reports.export', 'employees') }}" class="crm-action-btn active">
+                        <i data-lucide="download"></i>
+                        <span>Export CSV</span>
+                    </a> -->
                 </div>
             </div>
             <div class="crm-lead-table-wrap">
-                <table class="rpt-emp-table">
+                <table class="">
                     <thead>
-                        <tr>
-                            <th>Employee</th>
+                        <tr class="table-head ep">
+                            <th class="text-left">Employee</th>
                             <th>Leads</th>
                             <th>Calls</th>
                             <th>Follow-ups</th>
@@ -103,28 +122,28 @@
                     </thead>
                     <tbody>
                         @forelse ($employees as $emp)
-                            <tr>
-                                <td>
-                                    <div class="rpt-emp">
-                                        <span class="avatar {{ $emp['color'] }}">{{ strtoupper(substr($emp['name'], 0, 1)) }}</span>
-                                        <div>
-                                            <h5>{{ $emp['name'] }}</h5>
-                                            <p>{{ $emp['role'] }}</p>
-                                        </div>
+                        <tr class="table-row ep">
+                            <td class="text-left">
+                                <div class="rpt-emp">
+                                    <span class="avatar {{ $emp['color'] }}">{{ strtoupper(substr($emp['name'], 0, 1)) }}</span>
+                                    <div>
+                                        <h5>{{ $emp['name'] }}</h5>
+                                        <p>{{ $emp['role'] }}</p>
                                     </div>
-                                </td>
-                                <td>{{ $emp['leads'] }}</td>
-                                <td>{{ $emp['calls'] }}</td>
-                                <td>{{ $emp['followups'] }}</td>
-                                <td>{{ $emp['opps'] }}</td>
-                                <td>{{ $emp['won'] }}</td>
-                                <td>{{ $emp['revenue'] }}</td>
-                                <td class="rpt-conv">{{ $emp['conv'] }}</td>
-                            </tr>
+                                </div>
+                            </td>
+                            <td>{{ $emp['leads'] }}</td>
+                            <td>{{ $emp['calls'] }}</td>
+                            <td>{{ $emp['followups'] }}</td>
+                            <td>{{ $emp['opps'] }}</td>
+                            <td>{{ $emp['won'] }}</td>
+                            <td>{{ $emp['revenue'] }}</td>
+                            <td class="rpt-conv">{{ $emp['conv'] }}</td>
+                        </tr>
                         @empty
-                            <tr>
-                                <td colspan="8">No employees found.</td>
-                            </tr>
+                        <tr class="crm-empty-row">
+                            <td class="crm-empty-msg" colspan="8">No employees found.</td>
+                        </tr>
                         @endforelse
                     </tbody>
                 </table>
@@ -135,28 +154,84 @@
     <h3 class="rpt-section-title">Report Categories</h3>
     <div class="rpt-cats">
         @foreach ($categories as $cat)
-            <div class="rpt-cat tone-{{ $cat['tone'] }}">
-                <div class="rpt-cat-icon"><i data-lucide="{{ $cat['icon'] }}"></i></div>
-                <h4>{{ $cat['title'] }}</h4>
-                <p>{{ $cat['desc'] }}</p>
-                <div class="rpt-cat-links">
-                    @foreach ($cat['links'] as $link)
-                        <a href="{{ $link['href'] }}">{{ $link['text'] }}</a>
-                    @endforeach
-                </div>
-                <a href="{{ $cat['href'] }}" class="rpt-cat-more">View Reports →</a>
+        <div class="rpt-cat tone-{{ $cat['tone'] }}">
+            <div class="rpt-cat-icon"><i data-lucide="{{ $cat['icon'] }}"></i></div>
+            <h4>{{ $cat['title'] }}</h4>
+            <p>{{ $cat['desc'] }}</p>
+            <div class="rpt-cat-links">
+                @foreach ($cat['links'] as $link)
+                <a href="{{ $link['href'] }}">{{ $link['text'] }}</a>
+                @if (!empty($link['export']))
+                <a href="{{ $link['export'] }}" class="rpt-cat-export" title="Export CSV">Export</a>
+                @endif
+                @endforeach
             </div>
+            <div class="rpt-cat-actions">
+                <a href="{{ $cat['href'] }}" class="rpt-cat-more">View Reports →</a>
+                @if (!empty($cat['export']))
+                <a href="{{ $cat['export'] }}" class="rpt-cat-more">Export CSV</a>
+                @endif
+            </div>
+        </div>
         @endforeach
     </div>
+
+    <h3 class="rpt-section-title">All Reports</h3>
+    <section class="common-table-section">
+        <div class="common-table-card rpt-card">
+            <div class="common-table-header">
+                <div>
+                    <h3>Full report list</h3>
+                    <p class="rpt-sub">Open any report or download CSV instantly</p>
+                </div>
+            </div>
+            <div class="crm-lead-table-wrap">
+                <table class="">
+                    <thead>
+                        <tr class="table-head rl">
+                            <th class="text-left">Report</th>
+                            <th>Group</th>
+                            <th>Records</th>
+                            <th>Actions</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @forelse ($allReports as $report)
+                        <tr class="table-row rl">
+                            <td class="text-left">
+                                <strong>{{ $report['title'] }}</strong>
+                                <div class="rpt-sub">{{ $report['key'] }}</div>
+                            </td>
+                            <td>{{ $report['group'] }}</td>
+                            <td>{{ number_format((int) ($report['count'] ?? 0)) }}</td>
+                            <td>
+                                <div class="actions">
+                                    <a href="{{ $report['href'] }}" class="action-btn"><i data-lucide="eye"></i></a>
+                                    <a href="{{ $report['export'] }}" class="action-btn">
+                                        <i data-lucide="download"></i>
+                                    </a>
+                                </div>
+                            </td>
+                        </tr>
+                        @empty
+                        <tr class="crm-empty-row">
+                            <td class="crm-empty-msg" colspan="4">No reports available.</td>
+                        </tr>
+                        @endforelse
+                    </tbody>
+                </table>
+            </div>
+        </div>
+    </section>
 
     <h3 class="rpt-section-title">Quick Insights</h3>
     <div class="rpt-insights">
         @foreach ($insights as $item)
-            <div class="rpt-insight tone-{{ $item['tone'] }}">
-                <span>{{ $item['label'] }}</span>
-                <strong>{{ $item['value'] }}</strong>
-                <p>{{ $item['meta'] }}</p>
-            </div>
+        <div class="rpt-insight tone-{{ $item['tone'] }}">
+            <span>{{ $item['label'] }}</span>
+            <strong>{{ $item['value'] }}</strong>
+            <p>{{ $item['meta'] }}</p>
+        </div>
         @endforeach
     </div>
 
@@ -171,18 +246,19 @@
             </div>
             <div class="rpt-forecast">
                 @foreach ($forecast as $row)
-                    <div class="rpt-forecast-row tone-{{ $row['tone'] }}">
-                        <div class="rpt-forecast-label">
-                            <span>{{ $row['label'] }}</span>
-                            <strong>{{ $row['value'] }}</strong>
-                        </div>
-                        <div class="rpt-forecast-track">
-                            <span style="--w: {{ $row['pct'] }}%"></span>
-                        </div>
+                <div class="rpt-forecast-row tone-{{ $row['tone'] }}">
+                    <div class="rpt-forecast-label">
+                        <span>{{ $row['label'] }}</span>
+                        <strong>{{ $row['value'] }}</strong>
                     </div>
+                    <div class="rpt-forecast-track">
+                        <span style="--w: {{ $row['pct'] }}%"></span>
+                    </div>
+                </div>
                 @endforeach
             </div>
         </div>
     </section>
 </div>
+</main>
 @endsection

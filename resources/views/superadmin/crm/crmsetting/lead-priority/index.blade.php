@@ -1,10 +1,10 @@
 @extends('superadmin.layouts.crm')
 
 @section('content')
+<main class="content">
     @php
         $items = $priorities ?? ($leadPriorities ?? collect());
         $totalCount = $totalPriorities ?? (method_exists($items, 'total') ? $items->total() : count($items));
-        $leadsMap = $leadsCountMap ?? ['Hot' => 86, 'Normal' => 245, 'Cold' => 132];
     @endphp
 
     
@@ -162,4 +162,5 @@
             });
         });
     </script>
+</main>
 @endsection

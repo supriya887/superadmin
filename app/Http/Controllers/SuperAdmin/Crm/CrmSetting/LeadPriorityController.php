@@ -10,7 +10,7 @@ class LeadPriorityController extends Controller
 {
     public function index()
     {
-        $priorities = CrmLeadPriority::orderBy('id', 'asc')->get();
+        $priorities = CrmLeadPriority::orderByDesc('id')->get();
 
         $data['pageTitle'] = 'Lead Priority';
         $data['priorities'] = $priorities;

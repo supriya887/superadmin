@@ -66,9 +66,9 @@
             <tr style="background: #eef5ff;">
                 <th style="padding: 12px 18px; text-align: left; font-size: 12.5px; font-weight: 600; color: #334155; border-top-left-radius: 8px; border-bottom-left-radius: 8px;">Id</th>
                 <th style="padding: 12px 18px; text-align: left; font-size: 12.5px; font-weight: 600; color: #334155;">Designation</th>
-                <th style="padding: 12px 18px; text-align: left; font-size: 12.5px; font-weight: 600; color: #334155;">Department</th>
-                <th style="padding: 12px 18px; text-align: center; font-size: 12.5px; font-weight: 600; color: #334155;">Employee Count</th>
-                <th style="padding: 12px 18px; text-align: left; font-size: 12.5px; font-weight: 600; color: #334155;">Status</th>
+                {{-- <th style="padding: 12px 18px; text-align: left; font-size: 12.5px; font-weight: 600; color: #334155;">Department</th> --}}
+                {{-- <th style="padding: 12px 18px; text-align: center; font-size: 12.5px; font-weight: 600; color: #334155;">Employee Count</th> --}}
+                <th style="padding: 12px 18px; text-align: left; font-size: 12.5px; font-weight: 600; color: #334155;">Created At</th>
                 <th style="padding: 12px 18px; text-align: center; font-size: 12.5px; font-weight: 600; color: #334155; border-top-right-radius: 8px; border-bottom-right-radius: 8px;">Action</th>
             </tr>
         </thead>
@@ -83,19 +83,19 @@
                     <td style="padding: 14px 18px; border-top: 1px solid #edf2f7; border-bottom: 1px solid #edf2f7; font-weight: 500; font-size: 13.5px; color: #1e293b; white-space: nowrap;">
                         {{ $item->name }}
                     </td>
-                    <td style="padding: 14px 18px; border-top: 1px solid #edf2f7; border-bottom: 1px solid #edf2f7; font-size: 13px; color: #64748b;">
+                    {{-- <td style="padding: 14px 18px; border-top: 1px solid #edf2f7; border-bottom: 1px solid #edf2f7; font-size: 13px; color: #64748b;">
                         {{ $item->department ?? 'General' }}
                     </td>
                     <td style="padding: 14px 18px; text-align: center; border-top: 1px solid #edf2f7; border-bottom: 1px solid #edf2f7; font-size: 13px; color: #475569; font-weight: 500;">
                         {{ $item->employee_count ?? 0 }}
-                    </td>
+                    </td> --}}
                     <td style="padding: 14px 18px; border-top: 1px solid #edf2f7; border-bottom: 1px solid #edf2f7; font-size: 13px; color: #64748b; white-space: nowrap;">
                         {{ $item->created_at ? $item->created_at->format('d M Y') : '—' }}
                     </td>
                     <td style="padding: 14px 18px; text-align: center; border-top: 1px solid #edf2f7; border-bottom: 1px solid #edf2f7; border-right: 1px solid #edf2f7; border-top-right-radius: 8px; border-bottom-right-radius: 8px;">
                         <div style="display: inline-flex; align-items: center; gap: 10px;">
                             <button type="button"
-                                onclick="openEditModal({{ $item->id }}, {{ json_encode($item->name) }}, {{ json_encode($item->department ?? 'General') }}, {{ json_encode((string) ($item->employee_count ?? 0)) }}, {{ json_encode($item->description ?? '') }})"
+                                onclick="openEditModal({{ $item->id }}, {{ json_encode($item->name) }}, {{ json_encode($item->department ?? 'General') }}, {{ json_encode($item->description ?? '') }})"
                                 style="background: transparent; border: none; cursor: pointer; color: #64748b; padding: 4px; display: inline-flex; align-items: center;"
                                 title="Edit">
                                 <i data-lucide="square-pen" style="width: 16px; height: 16px;"></i>

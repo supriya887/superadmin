@@ -14,6 +14,8 @@ class LeadService extends Model
         'lead_id',
         'provider_id',
         'plan_id',
+        'provider_name',
+        'plan_name',
         'quote_period',
         'sku',
         'quantity',

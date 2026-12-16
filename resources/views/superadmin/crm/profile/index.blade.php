@@ -1,6 +1,7 @@
 @extends('superadmin.layouts.crm')
 
 @section('content')
+<main class="content">
 @php
     $name = $user->name ?? $user->user_name ?? session('userName', 'Admin');
     $email = $user->email ?? '';
@@ -100,4 +101,5 @@
         </div>
     </div>
 </div>
+</main>
 @endsection

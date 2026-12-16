@@ -1,6 +1,7 @@
 @extends('superadmin.layouts.crm')
 
 @section('content')
+<main class="content">
 @php
     $quoteLabels = [
         'not_shared' => 'Not shared',
@@ -151,4 +152,5 @@
         </div>
     </section>
 </div>
+</main>
 @endsection

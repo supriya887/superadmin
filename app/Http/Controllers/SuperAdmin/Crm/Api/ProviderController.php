@@ -113,6 +113,8 @@ class ProviderController extends Controller
             $rate = (float) ($plan->actual_price > 0
                 ? $plan->actual_price
                 : ($plan->price > 0 ? $plan->price : 0));
+            $billingCycle = strtolower(trim((string) ($plan->billing_cycle ?? 'yearly')));
+            $quotePeriod = $billingCycle === 'monthly' ? 'Monthly' : 'Yearly';
 
             $features = array_values(array_filter(array_map('trim', $plan->features_array ?: [])));
             if ($features === [] && !empty($plan->description)) {
@@ -131,6 +133,8 @@ class ProviderController extends Controller
                 'slug' => (string) ($plan->slug ?? ''),
                 'actual_price' => (float) ($plan->actual_price ?? 0),
                 'rate' => $rate,
+                'billing_cycle' => $billingCycle !== '' ? $billingCycle : 'yearly',
+                'quote_period' => $quotePeriod,
                 'variant_id' => (int) ($plan->variant_id ?? 0) ?: null,
                 'variant_name' => optional($plan->variant)->name,
                 'category_id' => (int) ($plan->category_id ?? 0) ?: null,

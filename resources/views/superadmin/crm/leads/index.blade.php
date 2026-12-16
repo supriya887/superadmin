@@ -1,6 +1,7 @@
 @extends('superadmin.layouts.crm')
 
 @section('content')
+<main class="content">
     <div class="crm-leads-page crm-leads-list">
 
         @php
@@ -461,9 +462,8 @@
 
                             </tr>
                         @empty
-                            <tr class="crm-lead-row table-row">
-                                <td class="select-col"></td>
-                                <td class="customer" colspan="4">No leads found.</td>
+                            <tr class="crm-lead-row table-row crm-empty-row">
+                                <td class="crm-empty-msg" colspan="5">No leads found.</td>
                             </tr>
                         @endforelse
 
@@ -747,8 +747,8 @@
                             <tbody>
                                 @foreach (session('import_errors') as $err)
                                     @php
-                                        $rowNum = is_array($err) ? $err['row'] ?? 'â€”' : 'â€”';
-                                        $leadName = is_array($err) ? $err['lead'] ?? 'â€”' : 'â€”';
+                                        $rowNum = is_array($err) ? $err['row'] ?? '—' : '—';
+                                        $leadName = is_array($err) ? $err['lead'] ?? '—' : '—';
                                         $reason = is_array($err) ? $err['reason'] ?? $err : $err;
                                     @endphp
                                     <tr style="border-bottom: 1px solid #f1f5f9;">
@@ -772,4 +772,5 @@
         @endif
 
     </div>
+</main>
 @endsection

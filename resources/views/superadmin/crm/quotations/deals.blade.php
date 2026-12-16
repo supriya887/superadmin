@@ -1,12 +1,16 @@
 @extends('superadmin.layouts.crm')
 
 @section('content')
+<main class="content">
     @php
         $searchQuery = request('search');
         $statusQuery = request('status', '');
         $dealTypeQuery = request('deal_type', '');
         $assignedQuery = request('assigned_to', '');
         $poStatusQuery = request('po_status', '');
+        $paymentStatusQuery = request('payment_status', '');
+        $monthQuery = $monthFilter ?? request('month', '');
+        $monthOptions = $monthOptions ?? [];
         $dateType = request('date_type', $dateType ?? 'created');
         $dateFrom = request('from', '');
         $dateTo = request('to', '');
@@ -15,7 +19,13 @@
         $employees = $employees ?? collect();
         $dealTypes = $dealTypes ?? [];
         $filtersOpen = $filtersOpen ?? false;
+        $accountDealsActiveOnly = $accountDealsActiveOnly ?? false;
+        $progress = $progress ?? null;
+        $monthProgress = is_array($progress) ? ($progress['this_month'] ?? []) : [];
+        $overallProgress = is_array($progress) ? ($progress['overall'] ?? []) : [];
         $avatarClasses = ['blue', 'purple', 'teal', 'yellow', 'red'];
+        $crmUser = auth('crm')->user();
+        $canSendInvoice = \App\Support\CrmPermissions::canSendInvoice($crmUser);
     @endphp
 
     <div class="page-header">
@@ -26,6 +36,33 @@
             <h2>CRM Deals</h2>
         </div>
     </div>
+
+    @if (!empty($progress))
+        <div class="crm-deals-progress" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:12px;margin:0 0 16px;">
+            <div style="background:#fff;border:1px solid #e2e8f0;border-radius:10px;padding:14px 16px;">
+                <div style="font-size:12px;font-weight:600;color:#64748b;margin-bottom:8px;">
+                    {{ $progress['month_label'] ?? 'This month' }} &middot; Payment
+                </div>
+                <div style="display:flex;flex-wrap:wrap;gap:10px 14px;font-size:13px;">
+                    <span><strong style="color:#16a34a;">{{ (int) ($monthProgress['paid'] ?? 0) }}</strong> Paid</span>
+                    <span><strong style="color:#d97706;">{{ (int) ($monthProgress['pending'] ?? 0) }}</strong> Pending</span>
+                    <span><strong style="color:#dc2626;">{{ (int) ($monthProgress['refunded'] ?? 0) }}</strong> Refunded</span>
+                    <span style="color:#94a3b8;">{{ (int) ($monthProgress['total'] ?? 0) }} total</span>
+                </div>
+            </div>
+            <div style="background:#fff;border:1px solid #e2e8f0;border-radius:10px;padding:14px 16px;">
+                <div style="font-size:12px;font-weight:600;color:#64748b;margin-bottom:8px;">
+                    Overall &middot; Payment
+                </div>
+                <div style="display:flex;flex-wrap:wrap;gap:10px 14px;font-size:13px;">
+                    <span><strong style="color:#16a34a;">{{ (int) ($overallProgress['paid'] ?? 0) }}</strong> Paid</span>
+                    <span><strong style="color:#d97706;">{{ (int) ($overallProgress['pending'] ?? 0) }}</strong> Pending</span>
+                    <span><strong style="color:#dc2626;">{{ (int) ($overallProgress['refunded'] ?? 0) }}</strong> Refunded</span>
+                    <span style="color:#94a3b8;">{{ (int) ($overallProgress['total'] ?? 0) }} total</span>
+                </div>
+            </div>
+        </div>
+    @endif
 
     @if (session('success'))
         <div class="alert alert-success">{{ session('success') }}</div>
@@ -45,7 +82,7 @@
                     </p>
                 </div>
                 <form method="GET" action="{{ route('crm.deals') }}" class="table-search">
-                    @foreach (['status', 'deal_type', 'assigned_to', 'po_status', 'date_type', 'from', 'to', 'sort', 'sort_dir'] as $keep)
+                    @foreach (['status', 'deal_type', 'assigned_to', 'po_status', 'payment_status', 'month', 'date_type', 'from', 'to', 'sort', 'sort_dir'] as $keep)
                         @if (request($keep))
                             <input type="hidden" name="{{ $keep }}" value="{{ request($keep) }}">
                         @endif
@@ -75,6 +112,20 @@
                     </div>
 
                     <div class="filter-group">
+                        <h6>Month :</h6>
+                        <div class="filter-options">
+                            <select name="month" onchange="this.form.submit()">
+                                <option value="">All months</option>
+                                @foreach ($monthOptions as $opt)
+                                    <option value="{{ $opt['value'] }}" {{ $monthQuery === ($opt['value'] ?? '') ? 'selected' : '' }}>
+                                        {{ $opt['label'] ?? $opt['value'] }}
+                                    </option>
+                                @endforeach
+                            </select>
+                        </div>
+                    </div>
+
+                    <div class="filter-group">
                         <h6>Date Range :</h6>
                         <div class="date-range">
                             <div class="date-input">
@@ -92,9 +143,26 @@
                         <h6>Status :</h6>
                         <div class="filter-options">
                             <select name="status" onchange="this.form.submit()">
+                                @if ($accountDealsActiveOnly)
+                                <option value="active" selected>Active</option>
+                                @else
                                 <option value="">All</option>
                                 <option value="pending" {{ $statusQuery === 'pending' ? 'selected' : '' }}>Pending</option>
-                                <option value="converted" {{ in_array($statusQuery, ['converted', 'activated', 'active'], true) ? 'selected' : '' }}>Converted</option>
+                                <option value="active" {{ in_array($statusQuery, ['converted', 'activated', 'active'], true) ? 'selected' : '' }}>Active</option>
+                                <option value="refunded" {{ $statusQuery === 'refunded' ? 'selected' : '' }}>Refunded</option>
+                                @endif
+                            </select>
+                        </div>
+                    </div>
+
+                    <div class="filter-group">
+                        <h6>Payment :</h6>
+                        <div class="filter-options">
+                            <select name="payment_status" onchange="this.form.submit()">
+                                <option value="">All</option>
+                                <option value="pending" {{ $paymentStatusQuery === 'pending' ? 'selected' : '' }}>Pending</option>
+                                <option value="paid" {{ $paymentStatusQuery === 'paid' ? 'selected' : '' }}>Paid</option>
+                                <option value="refunded" {{ $paymentStatusQuery === 'refunded' ? 'selected' : '' }}>Refunded</option>
                             </select>
                         </div>
                     </div>
@@ -139,7 +207,7 @@
                                 <option value="">All</option>
                                 <option value="pending" {{ in_array($poStatusQuery, ['pending', 'pending_po'], true) ? 'selected' : '' }}>Pending PO</option>
                                 <option value="po_done" {{ in_array($poStatusQuery, ['po_done', 'done', 'uploaded', 'generated'], true) ? 'selected' : '' }}>PO Done</option>
-                                <option value="placed" {{ $poStatusQuery === 'placed' ? 'selected' : '' }}>Placed</option>
+                                <option value="placed" {{ $poStatusQuery === 'placed' ? 'selected' : '' }}>Order Placed</option>
                             </select>
                         </div>
                     </div>
@@ -228,18 +296,18 @@
                                     <div>
                                         <h5>{{ $deal->company_name }}</h5>
                                         <p>
-                                            {{ $deal->name }}
+                                            {{ $deal->contactNameWithSalutation() ?: $deal->name }}
                                             @if ($deal->planDomain())
-                                                · {{ $deal->planDomain() }}
+                                                &middot; {{ $deal->planDomain() }}
                                             @elseif ($deal->lead_id)
-                                                · Lead #{{ $deal->lead_id }}
+                                                &middot; Lead #{{ $deal->lead_id }}
                                             @endif
                                         </p>
                                     </div>
                                 </td>
                                 <td class="plan-info" data-label="Plan">
                                     <div class="plan-icon">
-                                        <img src="https://img.icons8.com/color/48/microsoft.png" alt="Plan">
+                                        <img src="{{ $deal->planIconUrl() }}" alt="{{ ucfirst($deal->planBrand()) }}">
                                     </div>
                                     <div>
                                         <h5>
@@ -252,14 +320,30 @@
                                             <span>{{ $deal->dealTypeLabel() }}</span>
                                             <span>{{ $deal->quantity ?? 0 }} Licenses</span>
                                             <span>{{ $deal->quotation_period ?: '-' }}</span>
-                                            <span>₹ {{ number_format(round((float) $deal->total_amount * 1.18, 2), 2) }}</span>
+                                            <span>&#8377; {{ number_format(round((float) $deal->total_amount * 1.18, 2), 2) }}</span>
                                         </p>
                                     </div>
                                 </td>
                                 <td class="status-col deal-status" data-label="Status">
-                                    @if ($converted)
-                                        <span class="badge approved">Converted</span>
+                                    @php
+                                        $payStatus = strtolower(trim((string) ($deal->payment_status ?? 'pending')));
+                                        if (in_array($payStatus, ['success', 'completed'], true)) {
+                                            $payStatus = 'paid';
+                                        }
+                                        if (!in_array($payStatus, ['paid', 'pending', 'refunded'], true)) {
+                                            $payStatus = 'pending';
+                                        }
+                                    @endphp
+                                    @if ($payStatus === 'refunded')
+                                        <span class="badge rejected">Refunded</span>
+                                    @elseif ($converted)
+                                        <span class="badge approved">Active</span>
                                         <small>{{ $deal->crm_order_no ?: ('#' . $deal->order_id) }}</small>
+                                        @if ($payStatus === 'paid')
+                                            <span class="badge approved">Paid</span>
+                                        @else
+                                            <span class="badge pending">Pending</span>
+                                        @endif
                                     @else
                                         <span class="badge pending">Pending</span>
                                     @endif
@@ -277,13 +361,35 @@
                                             <a href="{{ route('crm.deals.view', $deal) }}" class="action-btn" title="View order">
                                                 <i data-lucide="eye"></i>
                                             </a>
+                                            @if ($canSendInvoice)
+                                            <button type="button"
+                                                class="action-btn"
+                                                title="Send Invoice"
+                                                data-modal-open="sendQuotationModal"
+                                                data-id="{{ $deal->id }}"
+                                                data-email="{{ strtolower(trim((string) $deal->email)) }}"
+                                                onclick="
+                                                    var f=document.getElementById('sendQuotationForm');
+                                                    if(f){f.action='{{ route('crm.quotations.invoice.send') }}';}
+                                                    var h=document.querySelector('#sendQuotationModal h2');
+                                                    if(h){h.textContent='Send Invoice';}
+                                                    var qid=document.getElementById('sendQuotationId');
+                                                    if(qid){qid.value=this.getAttribute('data-id');}
+                                                    var e=document.getElementById('sendQuotationEmails');
+                                                    if(e){e.value=this.getAttribute('data-email')||'';}
+                                                    var pe=document.getElementById('sendQuotationPrimaryEmail');
+                                                    if(pe){pe.value=(this.getAttribute('data-email')||'').toLowerCase();}
+                                                ">
+                                                <i data-lucide="mail"></i>
+                                            </button>
+                                            @endif
                                         </div>
                                     </div>
                                 </td>
                             </tr>
                         @empty
-                            <tr class="crm-quo-row table-row crm-deals-empty">
-                                <td>No CRM deals yet. Approve both quotation and invoice first.</td>
+                            <tr class="crm-quo-row table-row crm-deals-empty crm-empty-row">
+                                <td class="crm-empty-msg">No CRM deals yet. Approve both quotation and invoice first.</td>
                             </tr>
                         @endforelse
                     </tbody>
@@ -324,4 +430,5 @@
             });
         });
     </script>
+</main>
 @endsection

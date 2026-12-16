@@ -4,7 +4,7 @@
     $tabs = [
         [
             'key' => 'sources',
-            'patterns' => ['crm.lead-sources.*', 'crm.crm-settings'],
+            'patterns' => ['crm.lead-sources.*', 'crm.crm-settings', 'crm.settings'],
             'route' => 'crm.lead-sources.index',
             'icon' => 'globe',
             'label' => 'Lead Sources',
@@ -47,6 +47,15 @@
             'title' => 'Designation',
             'add' => 'Add Designation',
         ],
+        [
+            'key' => 'company-profile',
+            'patterns' => ['crm.company-profile.*'],
+            'route' => 'crm.company-profile.index',
+            'icon' => 'image',
+            'label' => 'Company Profile',
+            'title' => 'Company Profile',
+            'add' => 'Upload',
+        ],
     ];
 
     if (\Illuminate\Support\Facades\Route::has('crm.industries.index')) {
@@ -71,31 +80,66 @@
         }
     }
 
+    // Fallback when route name does not match (staging / cached routes).
+    if ($activeKey === null) {
+        $path = request()->path();
+        if (str_contains($path, 'lead-bifurcation')) {
+            $activeKey = 'bifurcation';
+        } elseif (str_contains($path, 'lead-priority')) {
+            $activeKey = 'priority';
+        } elseif (str_contains($path, 'lead-status')) {
+            $activeKey = 'status';
+        } elseif (str_contains($path, 'lead-sources') || str_contains($path, 'crm-settings')) {
+            $activeKey = 'sources';
+        } elseif (str_contains($path, 'designation')) {
+            $activeKey = 'designation';
+        } elseif (str_contains($path, 'company-profile')) {
+            $activeKey = 'company-profile';
+        } elseif (str_contains($path, 'industr')) {
+            $activeKey = 'industry';
+        }
+    }
+
     $activeTab = collect($tabs)->firstWhere('key', $activeKey) ?? [
         'key' => 'generic',
         'title' => $pageTitle ?? 'CRM Setting',
         'add' => 'Add',
     ];
 
-    $activeLink = 'display: flex; align-items: center; gap: 10px; padding: 10px 14px; border-radius: 8px; background: #f1f5f9; color: #1e293b; font-size: 13px; font-weight: 600; text-decoration: none;';
-    $inactiveLink = 'display: flex; align-items: center; gap: 10px; padding: 10px 14px; border-radius: 8px; color: #64748b; font-size: 13px; font-weight: 500; text-decoration: none;';
-    $activeIcon = 'width: 16px; height: 16px; color: #0284c7;';
-    $inactiveIcon = 'width: 16px; height: 16px; color: #94a3b8;';
-@endphp
-<div style="display: grid; grid-template-columns: 220px minmax(0, 1fr); gap: 24px; align-items: start;">
+    // Keep simple panels consistent even if a page forgets $items / $totalCount.
+    if (!isset($items)) {
+        $items = match ($activeKey) {
+            'status' => $leadStatuses ?? collect(),
+            'bifurcation' => $bifurcations ?? collect(),
+            'priority' => $priorities ?? ($leadPriorities ?? collect()),
+            'industry' => $industries ?? collect(),
+            'designation' => $designations ?? collect(),
+            'sources' => $leadSources ?? ($sources ?? collect()),
+            default => collect(),
+        };
+    }
+    if (!isset($totalCount)) {
+        $totalCount = match ($activeKey) {
+            'status' => $totalStatus ?? (is_countable($items) ? count($items) : 0),
+            'bifurcation' => $totalCategories ?? (is_countable($items) ? count($items) : 0),
+            'priority' => $totalPriorities ?? (is_countable($items) ? count($items) : 0),
+            'industry' => $totalIndustries ?? (is_countable($items) ? count($items) : 0),
+            'designation' => $totalDesignations ?? (is_countable($items) ? count($items) : 0),
+            default => is_countable($items) ? count($items) : 0,
+        };
+    }
 
-    <div class="common-table-card"
-        style="padding: 16px; border-radius: 12px; background: #fff; border: 1px solid #edf2f7;">
-        <p style="font-size: 11.5px; color: #94a3b8; margin: 0 0 14px 4px; font-weight: 500;">
-            Configure lead workflow
-        </p>
-        <ul style="list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 6px;">
+@endphp
+<div class="crm-emp-shell">
+    <div class="common-table-card employee-panel-card">
+        <p class="employee-panel-title">Configure lead workflow</p>
+        <ul class="employee-panel-list">
             @foreach ($tabs as $tab)
                 @php $isActive = $activeKey === $tab['key']; @endphp
                 <li>
                     <a href="{{ route($tab['route']) }}"
-                        style="{{ $isActive ? $activeLink : $inactiveLink }}">
-                        <i data-lucide="{{ $tab['icon'] }}" style="{{ $isActive ? $activeIcon : $inactiveIcon }}"></i>
+                        class="employee-panel-link{{ $isActive ? ' active' : '' }}">
+                        <i data-lucide="{{ $tab['icon'] }}"></i>
                         <span>{{ $tab['label'] }}</span>
                     </a>
                 </li>
@@ -104,25 +148,23 @@
     </div>
 
     <div>
-        <div class="page-header"
-            style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 20px;">
+        <div class="page-header">
             <div>
                 <div class="breadcrumb welcome-text">
-                    <p style="margin: 0; font-size: 13px; color: #64748b;">
-                        <a href="{{ Route::has('crm.dashboard') ? route('crm.dashboard') : '#' }}" style="color: #64748b; text-decoration: none;">Dashboard</a>
+                    <p>
+                        <a href="{{ Route::has('crm.dashboard') ? route('crm.dashboard') : '#' }}">Dashboard</a>
                         <span>/</span>
-                        <a href="javascript:void(0)" style="color: #64748b; text-decoration: none;">Manage</a>
+                        <a href="javascript:void(0)">Manage</a>
                         <span>/</span>
                         CRM Setting
                         <span>/</span>
                     </p>
                 </div>
-                <h2 style="margin: 4px 0 0 0; font-size: 22px; font-weight: 700; color: #1e293b;">{{ $activeTab['title'] }}</h2>
+                <h2>{{ $activeTab['title'] }}</h2>
             </div>
-            <div>
-                <button type="button" onclick="openAddModal()"
-                    style="background: #0056b3; color: #ffffff; border: none; padding: 10px 20px; border-radius: 6px; font-size: 13px; font-weight: 600; cursor: pointer; display: inline-flex; align-items: center; gap: 8px;">
-                    <i data-lucide="plus" style="width: 15px; height: 15px;"></i>
+            <div class="crm-actions">
+                <button type="button" onclick="openAddModal()" class="crm-action-btn active">
+                    <i data-lucide="plus"></i>
                     <span>{{ $activeTab['add'] }}</span>
                 </button>
             </div>
@@ -150,6 +192,8 @@
             @include('superadmin.crm.crmsetting.partials.panels.designation')
         @elseif ($activeKey === 'sources' || $routeName === 'crm.crm-settings')
             @include('superadmin.crm.crmsetting.partials.panels.lead-sources')
+        @elseif ($activeKey === 'company-profile')
+            @include('superadmin.crm.crmsetting.partials.panels.company-profile')
         @else
             @include('superadmin.crm.crmsetting.partials.panels.simple', ['panelKey' => $activeKey])
         @endif

@@ -13,6 +13,7 @@
     <style>
         body { font-family: Arial, Helvetica, sans-serif; background: #f4f6f8; margin: 0; padding: 40px 16px; color: #222; }
         .box { max-width: 540px; margin: 0 auto; background: #fff; border: 1px solid #dbe3ec; border-radius: 10px; padding: 36px 32px; text-align: center; box-shadow: 0 4px 14px rgba(0,0,0,0.06); }
+        .brand-logo { display: block; width: 180px; max-width: 100%; height: auto; margin: 0 auto 26px; }
         .icon { width: 56px; height: 56px; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; font-size: 28px; margin-bottom: 16px; }
         .icon-success { background: #dcfce7; color: #16a34a; }
         .icon-danger { background: #fee2e2; color: #dc2626; }
@@ -25,11 +26,15 @@
         .footer-note { font-size: 13px; color: #94a3b8; margin-top: 24px; border-top: 1px solid #f1f5f9; padding-top: 16px; }
         .btn { display: inline-block; text-decoration: none; padding: 10px 22px; border-radius: 6px; font-weight: bold; margin: 8px 6px 0; }
         .btn-yes { background: {{ $action === 'approve' ? '#16a34a' : '#dc2626' }}; color: #fff; }
+        .btn-yes:disabled { opacity: .75; cursor: wait; }
+        .spinner { display:inline-block; width:14px; height:14px; margin-right:8px; border:2px solid rgba(255,255,255,.55); border-top-color:#fff; border-radius:50%; vertical-align:-2px; animation:spin .7s linear infinite; }
+        @keyframes spin { to { transform:rotate(360deg); } }
         .btn-no { background: #e2e8f0; color: #334155; }
     </style>
 </head>
 <body>
     <div class="box">
+        <img class="brand-logo" src="{{ \App\Http\Controllers\SuperAdmin\Crm\CrmSetting\CompanyProfileController::logoPublicUrl() }}" alt="Tizzy Group">
         @php $invoiceBy = $quotation->invoice_responded_email ?: $quotation->responded_email; @endphp
         @if(!empty($alreadyProcessed))
             <div class="icon {{ $status === 'approved' ? 'icon-success' : 'icon-danger' }}">
@@ -45,10 +50,11 @@
             <h1>Are you sure?</h1>
             <p>Do you want to <strong>{{ $action }}</strong> this Tax Invoice for quotation <strong>{{ $quotation->quotation_no }}</strong>?</p>
             <p>
-                <a class="btn btn-yes" href="{{ $applyUrl }}"
-                   onclick="return confirm('Are you sure you want to {{ $action }} this invoice? This cannot be undone.');">
+                <button class="btn btn-yes" type="button" data-url="{{ $applyUrl }}"
+                        data-confirm="Are you sure you want to {{ $action }} this invoice? This cannot be undone."
+                        onclick="submitInvoiceResponse(this)">
                     Yes, {{ $action }}
-                </a>
+                </button>
                 <a class="btn btn-no" href="javascript:void(0)" onclick="window.close();">Cancel</a>
             </p>
         @else
@@ -64,5 +70,20 @@
         <div class="company-name">{{ $quotation->company_name }}</div>
         <div class="footer-note">Tizzy Cloud Computing Private Limited</div>
     </div>
+    <script>
+        function submitInvoiceResponse(button) {
+            if (button.disabled || !window.confirm(button.getAttribute('data-confirm'))) {
+                return;
+            }
+
+            button.disabled = true;
+            button.setAttribute('aria-busy', 'true');
+            button.innerHTML = '<span class="spinner" aria-hidden="true"></span>Processing...';
+
+            window.setTimeout(function () {
+                window.location.assign(button.getAttribute('data-url'));
+            }, 100);
+        }
+    </script>
 </body>
 </html>

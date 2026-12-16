@@ -103,7 +103,7 @@
   }
   .plan-icon {
     width: 35px;
-    padding: 6px;
+    padding: 0;
     height: 35px;
   }
   .business-header button {
@@ -240,9 +240,17 @@
   .logo {
     width: 15%;
   }
+   .crm-chat-room {
+    display: flex;
+    height: 82vh;
+  }
 }
 
 @media (max-width: 1480px) {
+  .crm-chat-room {
+    display: flex;
+    height: 72vh;
+  }
   .employee-panel-link {
     font-size: 13px;
   }

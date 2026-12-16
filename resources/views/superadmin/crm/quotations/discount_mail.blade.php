@@ -1,65 +1,121 @@
-<!DOCTYPE html>
-<html>
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Discount approval {{ $quotation->quotation_no }}</title>
-</head>
-<body style="margin:0;padding:0;background:#eef2f6;font-family:Arial,Helvetica,sans-serif;color:#1e293b;">
 @php
-    $logo = asset('home/images/logo_tagline.png');
     $ref = $quotation->quotation_no ?: ('#' . $quotation->id);
+    $company = $quotation->company_name ?: $quotation->name ?: '—';
+    $requester = $employee->name ?? 'An employee';
+    $mailTitle = 'Discount approval ' . $ref;
 @endphp
-<table width="100%" cellpadding="0" cellspacing="0" style="background:#eef2f6;padding:28px 12px;">
-    <tr>
-        <td align="center">
-            <table width="600" cellpadding="0" cellspacing="0" style="max-width:600px;width:100%;background:#ffffff;border-radius:12px;overflow:hidden;border:1px solid #dbe3ec;">
-                <tr>
-                    <td style="background:#075db5;padding:22px 28px;">
-                        <img src="{{ $logo }}" alt="Tizzy Cloud" width="150" style="display:block;border:0;max-width:150px;height:auto;">
-                    </td>
-                </tr>
-                <tr>
-                    <td style="padding:28px 28px 8px;">
-                        <p style="margin:0 0 6px;font-size:13px;color:#075db5;font-weight:bold;">Tizzy Cloud Computing Private Limited</p>
-                        <h1 style="margin:0 0 16px;font-size:22px;line-height:1.3;color:#0f172a;">Discount approval needed</h1>
-                        <p style="margin:0 0 18px;font-size:15px;line-height:1.6;color:#334155;">
-                            <strong>{{ $employee->name }}</strong> requested
-                            <strong>{{ $percentLabel }}%</strong> discount on quotation
-                            <strong>{{ $ref }}</strong>
-                            for <strong>{{ $quotation->company_name ?: $quotation->name }}</strong>
-                            (employee limit {{ $capLabel }}%).
-                            @if (!empty($approverName))
-                                <br>Sent to: <strong>{{ $approverName }}</strong>
-                            @endif
-                        </p>
-                    </td>
-                </tr>
-                <tr>
-                    <td style="padding:0 28px 24px;">
-                        <table width="100%" cellpadding="0" cellspacing="0" style="background:#f8fbff;border:1px solid #dbe3ec;border-radius:8px;">
+@include('superadmin.crm.emails.partials.shell-open', ['mailTitle' => $mailTitle])
+
+<tr>
+    <td style="padding:0 24px;">
+        <table width="100%" cellpadding="0" cellspacing="0" border="0" style="border:1px solid #E7E9EB;border-radius:12px;background:#ffffff;">
+            <tr>
+                <td style="padding:32px 28px 8px;" align="center">
+                    <table cellpadding="0" cellspacing="0" border="0" align="center" role="presentation">
+                        <tr>
+                            <td align="center" valign="middle" width="64" height="64" style="width:64px;height:64px;border-radius:50%;background:#FFF7ED;border:2px solid #F59E0B;font-family:Arial,Helvetica,sans-serif;font-size:28px;line-height:64px;color:#F59E0B;font-weight:700;">
+                                %
+                            </td>
+                        </tr>
+                    </table>
+                    <h1 style="margin:18px 0 6px;color:#121A26;font-family:Inter,Arial,Helvetica,sans-serif;font-size:24px;font-weight:700;line-height:140%;text-align:center;">
+                        Discount Approval Needed
+                    </h1>
+                    <p style="margin:0 0 16px;text-align:center;color:#5B6473;font-family:Inter,Arial,Helvetica,sans-serif;font-size:15px;line-height:150%;">
+                        Action required on quotation {{ $ref }}
+                    </p>
+                    <table align="center" cellpadding="0" cellspacing="0" border="0" style="margin:0 auto 20px;">
+                        <tr>
+                            <td style="background:#FFF7ED;border:1px solid #FDE68A;border-radius:20px;padding:6px 16px;font-family:Inter,Arial,Helvetica,sans-serif;font-size:13px;font-weight:600;color:#D97706;">
+                                ● Pending approval
+                            </td>
+                        </tr>
+                    </table>
+                </td>
+            </tr>
+            <tr>
+                <td style="padding:0 28px 28px;">
+                    <p style="margin:0;color:#4C4C5C;font-family:Inter,Arial,Helvetica,sans-serif;font-size:15px;line-height:170%;">
+                        <strong style="color:#121A26;">{{ $requester }}</strong> requested
+                        <strong style="color:#121A26;">{{ $percentLabel }}%</strong> discount on quotation
+                        <strong style="color:#121A26;">{{ $ref }}</strong>
+                        for <strong style="color:#121A26;">{{ $company }}</strong>
+                        (employee limit {{ $capLabel }}%).
+                        @if (!empty($approverName))
+                            <br><span style="color:#5B6473;">Sent to: <strong style="color:#121A26;">{{ $approverName }}</strong></span>
+                        @endif
+                    </p>
+                </td>
+            </tr>
+        </table>
+    </td>
+</tr>
+
+<tr>
+    <td style="padding:20px 24px 0;">
+        <table width="100%" cellpadding="0" cellspacing="0" border="0" style="border:1px solid #E7E9EB;border-radius:12px;background:#ffffff;">
+            <tr>
+                <td style="padding:28px;">
+                    <div style="font-family:Inter,Arial,Helvetica,sans-serif;font-size:18px;font-weight:600;color:#121A26;">
+                        Request Summary
+                    </div>
+                    <hr style="border:none;border-top:1px solid #E7E9EB;margin:18px 0;">
+                    <table width="100%" cellpadding="8" cellspacing="0" border="0">
+                        <tr>
+                            <td width="42%" style="color:#384860;font-family:Inter,Arial,Helvetica,sans-serif;font-size:14px;">Quotation</td>
+                            <td align="right" style="color:#121A26;font-family:Inter,Arial,Helvetica,sans-serif;font-size:14px;font-weight:600;">{{ $ref }}</td>
+                        </tr>
+                        <tr>
+                            <td style="color:#384860;font-family:Inter,Arial,Helvetica,sans-serif;font-size:14px;">Company</td>
+                            <td align="right" style="color:#121A26;font-family:Inter,Arial,Helvetica,sans-serif;font-size:14px;font-weight:600;">{{ $company }}</td>
+                        </tr>
+                        <tr>
+                            <td style="color:#384860;font-family:Inter,Arial,Helvetica,sans-serif;font-size:14px;">Requested discount</td>
+                            <td align="right" style="color:#D97706;font-family:Inter,Arial,Helvetica,sans-serif;font-size:16px;font-weight:700;">{{ $percentLabel }}%</td>
+                        </tr>
+                        <tr>
+                            <td style="color:#384860;font-family:Inter,Arial,Helvetica,sans-serif;font-size:14px;">Employee limit</td>
+                            <td align="right" style="color:#121A26;font-family:Inter,Arial,Helvetica,sans-serif;font-size:14px;font-weight:500;">{{ $capLabel }}%</td>
+                        </tr>
+                        @if (!empty($remark))
                             <tr>
-                                <td style="padding:14px 16px;font-size:14px;color:#334155;">
-                                    Quotation: <strong>{{ $ref }}</strong><br>
-                                    Requested: <strong>{{ $percentLabel }}%</strong><br>
-                                    Limit: <strong>{{ $capLabel }}%</strong>
-                                    @if (!empty($remark))
-                                        <br>Remark: <strong>{{ $remark }}</strong>
-                                    @endif
-                                </td>
+                                <td style="color:#384860;font-family:Inter,Arial,Helvetica,sans-serif;font-size:14px;vertical-align:top;">Remark</td>
+                                <td align="right" style="color:#121A26;font-family:Inter,Arial,Helvetica,sans-serif;font-size:14px;font-weight:500;">{{ $remark }}</td>
                             </tr>
-                        </table>
-                    </td>
-                </tr>
-                <tr>
-                    <td align="center" style="padding:0 28px 32px;">
-                        <a href="{{ $approveUrl }}" style="display:inline-block;margin:0 6px 8px;padding:12px 22px;background:#16a34a;color:#ffffff;text-decoration:none;border-radius:8px;font-weight:bold;font-size:14px;">Approve</a>
-                        <a href="{{ $rejectUrl }}" style="display:inline-block;margin:0 6px 8px;padding:12px 22px;background:#dc2626;color:#ffffff;text-decoration:none;border-radius:8px;font-weight:bold;font-size:14px;">Reject</a>
-                    </td>
-                </tr>
-            </table>
-        </td>
-    </tr>
-</table>
-</body>
-</html>
+                        @endif
+                    </table>
+                </td>
+            </tr>
+        </table>
+    </td>
+</tr>
+
+<tr>
+    <td style="padding:20px 24px 0;" align="center">
+        <table width="100%" cellpadding="0" cellspacing="0" border="0" style="border:1px solid #E7E9EB;border-radius:12px;background:#ffffff;">
+            <tr>
+                <td style="padding:28px;" align="center">
+                    <p style="margin:0 0 18px;font-family:Inter,Arial,Helvetica,sans-serif;font-size:14px;color:#5B6473;line-height:160%;">
+                        Please approve or reject this discount request.
+                    </p>
+                    <table cellpadding="0" cellspacing="0" border="0" align="center">
+                        <tr>
+                            <td style="padding:0 6px 8px;">
+                                <a href="{{ $approveUrl }}" style="display:inline-block;background:#0FA968;color:#ffffff;text-decoration:none;font-family:Inter,Arial,Helvetica,sans-serif;font-size:14px;font-weight:600;padding:14px 28px;border-radius:8px;">
+                                    Approve
+                                </a>
+                            </td>
+                            <td style="padding:0 6px 8px;">
+                                <a href="{{ $rejectUrl }}" style="display:inline-block;background:#DC2626;color:#ffffff;text-decoration:none;font-family:Inter,Arial,Helvetica,sans-serif;font-size:14px;font-weight:600;padding:14px 28px;border-radius:8px;">
+                                    Reject
+                                </a>
+                            </td>
+                        </tr>
+                    </table>
+                </td>
+            </tr>
+        </table>
+    </td>
+</tr>
+
+@include('superadmin.crm.emails.partials.shell-close')

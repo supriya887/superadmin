@@ -2,7 +2,7 @@
   "info": {
     "_postman_id": "a1b2c3d4-tally-tizzy-001",
     "name": "Tizzy ↔ Tally API",
-    "description": "Tally integration with Tizzy SuperAdmin.\n\nAuth: use environment variable `tally_api_key` (from Tizzy `.env` → TALLY_API_KEY).\nDo NOT use CRM employee login tokens.\n\nFlow:\n1. GET pending orders\n2. GET one order\n3. POST ack (optional)\n4. POST invoice",
+    "description": "Tally integration with Tizzy SuperAdmin (staging).\n\nAuth: Bearer token is pre-filled (collection variable `tally_api_key`).\nImport this collection and run — no CRM login token.\n\nFlow:\n1. GET pending orders\n2. GET one order\n3. POST ack (optional)\n4. POST invoice",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "auth": {
@@ -19,6 +19,10 @@
     {
       "key": "base_url",
       "value": "https://stagingsuperadmin.tizzygroup.com/api/tally"
+    },
+    {
+      "key": "tally_api_key",
+      "value": "daebbfb3f038de9486c2bd796737817972410be6"
     },
     {
       "key": "order_id",

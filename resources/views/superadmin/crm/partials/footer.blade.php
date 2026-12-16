@@ -174,6 +174,15 @@
     </div>
 </div>
 
+@php
+    $discountApprovers = [];
+    try {
+        $quoCtrl = app(\App\Http\Controllers\SuperAdmin\Crm\QuotationController::class);
+        $discountApprovers = $quoCtrl->discountApproverOptions();
+    } catch (\Throwable $e) {
+        $discountApprovers = [];
+    }
+@endphp
 <div class="credit-modal" id="sendDiscountModal">
     <div class="credit-modal-box send-quote-box">
 
@@ -183,22 +192,24 @@
 
         <h2>SEND FOR MORE DISCOUNT</h2>
 
-        <form onsubmit="this.closest('.credit-modal').classList.remove('active'); return false;">
+        <form method="POST" action="#" id="sendDiscountForm">
+            @csrf
+            <input type="hidden" name="quotation_id" id="sendDiscountQuotationId" value="">
             <div class="form-grid">
                 <div class="form-group">
-                    <label>Employee</label>
-                    <select name="employee">
-                        <option selected>Admin</option>
-                        <option>Pranali Jadhav</option>
-                        <option>Meera Patil</option>
-                        <option>Sonia Gupta</option>
-                        <option>Aditya Bansal</option>
-                        <option>Karan Verma</option>
+                    <label>Approver (Admin)</label>
+                    <select name="employee" required>
+                        <option value="">Select Admin</option>
+                        @foreach ($discountApprovers as $approver)
+                        <option value="{{ $approver['id'] ?? $approver['value'] ?? '' }}">
+                            {{ $approver['label'] ?? ($approver['name'] ?? 'Admin') }}
+                        </option>
+                        @endforeach
                     </select>
                 </div>
                 <div class="form-group">
                     <label>Requested Discount (%)</label>
-                    <input type="number" name="requested_discount" min="0" max="100" step="0.01">
+                    <input type="number" name="discount" min="0" max="100" step="0.01" required>
                 </div>
             </div>
             <div class="form-group">
@@ -383,8 +394,14 @@
                 $assignEmployees = collect();
                 $assignLeadCounts = collect();
                 try {
+                    // All active CRM users (not only role=executive)
                     $assignEmployees = \App\Models\CrmUser::query()
-                        ->where('role', 'executive')
+                        ->whereNotNull('name')
+                        ->where('name', '!=', '')
+                        ->where(function ($q) {
+                            $q->whereNull('status')
+                                ->orWhereIn('status', ['active', 'Active', '1', 1]);
+                        })
                         ->orderBy('name')
                         ->get(['id', 'name']);
                     $assignLeadCounts = \App\Models\Lead::query()
@@ -478,11 +495,261 @@
     <p id="toastMessage"></p>
 </div>
 
-<script src="https://unpkg.com/lucide@latest"></script>
+{{-- Follow-up due reminder (any CRM page; opened by poll JS) --}}
+<div class="fu-due-modal" id="followupDueModal" aria-hidden="true" role="dialog" aria-modal="true" aria-labelledby="followupDueTitle">
+    <div class="fu-due-backdrop" data-fu-ignore></div>
+    <div class="fu-due-card">
+        <div class="fu-due-head">
+            <div>
+                <p class="fu-due-eyebrow">Reminders</p>
+                <h3 id="followupDueTitle">Follow-up reminder</h3>
+                <p class="fu-due-count" id="followupDueCount">Checking…</p>
+            </div>
+            <button type="button" class="fu-due-x" data-fu-ignore aria-label="Ignore">&times;</button>
+        </div>
+        <div class="fu-due-list" id="followupDueList"></div>
+        <div class="fu-due-actions">
+            <button type="button" class="submit-btn back-btn" id="followupDueIgnoreBtn" data-fu-ignore>Ignore</button>
+            <a href="{{ route('crm.followups') }}" class="submit-btn" id="followupDueViewBtn">View</a>
+        </div>
+    </div>
+</div>
+
+<style>
+    .submit-btn.back-btn {
+        background: #fff;
+        border: 1px solid #d9d9d9 !important;
+        color: #4a4a4a;
+    }
+    .fu-due-modal {
+        position: fixed;
+        inset: 0;
+        z-index: 12000;
+        display: none;
+        align-items: center;
+        justify-content: center;
+        padding: 20px;
+    }
+    .fu-due-modal.show { display: flex; }
+    .fu-due-backdrop {
+        position: absolute;
+        inset: 0;
+        background: rgba(15, 23, 42, .48);
+        backdrop-filter: blur(2px);
+    }
+    .fu-due-card {
+        position: relative;
+        width: min(440px, 100%);
+        background: #fff;
+        border-radius: 18px;
+        box-shadow: 0 24px 60px rgba(15, 23, 42, .28);
+        overflow: hidden;
+        animation: fuDueIn .25s ease;
+    }
+    @keyframes fuDueIn {
+        from { opacity: 0; transform: translateY(12px) scale(.98); }
+        to { opacity: 1; transform: none; }
+    }
+    .fu-due-head {
+        display: flex;
+        justify-content: space-between;
+        align-items: flex-start;
+        gap: 12px;
+        padding: 18px 18px 14px;
+        background: linear-gradient(180deg, #f8fbff 0%, #fff 100%);
+        border-bottom: 1px solid #eef2f7;
+    }
+    .fu-due-eyebrow {
+        margin: 0;
+        font-size: 11px;
+        letter-spacing: .06em;
+        text-transform: uppercase;
+        color: #64748b;
+        font-weight: 700;
+    }
+    .fu-due-head h3 {
+        margin: 4px 0 0;
+        font-size: 18px;
+        line-height: 1.25;
+        color: #0f172a;
+    }
+    .fu-due-count {
+        margin: 6px 0 0;
+        font-size: 13px;
+        color: #075db5;
+        font-weight: 600;
+    }
+    .fu-due-x {
+        border: 0;
+        background: #f1f5f9;
+        width: 32px;
+        height: 32px;
+        border-radius: 8px;
+        font-size: 20px;
+        line-height: 1;
+        cursor: pointer;
+        color: #64748b;
+        flex: 0 0 auto;
+    }
+    .fu-due-x:hover { background: #e2e8f0; color: #334155; }
+    .fu-due-list {
+        max-height: 360px;
+        overflow: auto;
+        padding: 12px;
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+        background: #f8fafc;
+    }
+    .fu-due-item {
+        display: block;
+        padding: 14px;
+        border-radius: 14px;
+        border: 1px solid #e2e8f0;
+        background: #fff;
+        text-decoration: none;
+        color: inherit;
+        box-shadow: 0 1px 2px rgba(15, 23, 42, .04);
+        transition: border-color .15s ease, box-shadow .15s ease;
+    }
+    .fu-due-item:hover {
+        border-color: #bfd7f5;
+        box-shadow: 0 6px 16px rgba(8, 101, 181, .08);
+    }
+    .fu-due-item.is-meeting-row {
+        border-color: #e9d5ff;
+        background: linear-gradient(180deg, #faf5ff 0%, #fff 48%);
+    }
+    .fu-due-item.is-overdue-row {
+        border-color: #fecaca;
+    }
+    .fu-due-item-top {
+        display: flex;
+        align-items: flex-start;
+        justify-content: space-between;
+        gap: 10px;
+    }
+    .fu-due-item-copy {
+        flex: 1 1 auto;
+        min-width: 0;
+    }
+    .fu-due-item-copy strong {
+        display: block;
+        font-size: 14px;
+        line-height: 1.35;
+        color: #0f172a;
+        overflow-wrap: anywhere;
+    }
+    .fu-due-item-copy small {
+        display: block;
+        margin-top: 4px;
+        font-size: 12px;
+        line-height: 1.4;
+        color: #64748b;
+    }
+    .fu-due-tags {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+        justify-content: flex-end;
+        flex: 0 0 auto;
+        max-width: 46%;
+    }
+    .fu-due-tag {
+        display: inline-flex;
+        align-items: center;
+        font-size: 11px;
+        font-weight: 700;
+        padding: 4px 8px;
+        border-radius: 999px;
+        white-space: nowrap;
+        line-height: 1.2;
+    }
+    .fu-due-tag.is-overdue { background: #fee2e2; color: #b91c1c; }
+    .fu-due-tag.is-today { background: #dbeafe; color: #1d4ed8; }
+    .fu-due-tag.is-call { background: #ecfdf5; color: #047857; }
+    .fu-due-tag.is-meeting { background: #f3e8ff; color: #7e22ce; }
+    .fu-due-item-actions {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+        margin-top: 12px;
+    }
+    .fu-due-open-link,
+    .fu-due-meet-link {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 6px;
+        min-height: 34px;
+        padding: 0 12px;
+        border-radius: 8px;
+        font-size: 12.5px;
+        font-weight: 600;
+        text-decoration: none;
+        line-height: 1;
+        white-space: nowrap;
+    }
+    .fu-due-open-link {
+        border: 1px solid #dbe3ee;
+        background: #fff;
+        color: #334155;
+    }
+    .fu-due-open-link:hover {
+        border-color: #0865b5;
+        color: #0865b5;
+    }
+    .fu-due-meet-link {
+        border: 1px solid #0865b5;
+        background: #0865b5;
+        color: #fff;
+        box-shadow: 0 4px 10px rgba(8, 101, 181, .18);
+    }
+    .fu-due-meet-link:hover {
+        background: #075aa3;
+        border-color: #075aa3;
+        color: #fff;
+        text-decoration: none;
+    }
+    .fu-due-meet-link i,
+    .fu-due-meet-link svg,
+    .fu-due-open-link i,
+    .fu-due-open-link svg {
+        width: 14px;
+        height: 14px;
+        flex: 0 0 auto;
+    }
+    .fu-due-actions {
+        display: flex;
+        justify-content: flex-end;
+        gap: 8px;
+        padding: 14px 16px 16px;
+        border-top: 1px solid #eef2f7;
+        background: #fff;
+        flex-wrap: wrap;
+    }
+    .fu-due-actions .submit-btn {
+        min-width: 96px;
+        height: 40px;
+        border-radius: 8px;
+    }
+    .fu-due-empty {
+        padding: 20px 16px;
+        color: #64748b;
+        margin: 0;
+        text-align: center;
+        background: #fff;
+        border: 1px dashed #dbe3ee;
+        border-radius: 12px;
+    }
+</style>
+
+<script src="{{ asset('superadmin/crm/js/lucide.min.js') }}"></script>
 <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/sweetalert2@11.10.6/dist/sweetalert2.all.min.js"></script>
 <script src="{{ asset('superadmin/crm/js/script.js') }}"></script>
 <script src="{{ asset('superadmin/crm/js/crm.js') }}"></script>
+<script src="{{ asset('superadmin/crm/js/global-search.js') }}"></script>
 
 <script>
     document.addEventListener("DOMContentLoaded", function() {
@@ -594,12 +861,12 @@
         pollJdLeads();
         setInterval(pollJdLeads, 20000);
 
-        // Follow-up due / overdue notifications + header bell
+        // Follow-up due / overdue notifications + header bell + global popup
         var fuPollUrl = @json(route('crm.followups.poll'));
-        var fuOnFollowupsPage = @json(request()->routeIs('crm.followups'));
         var fuSeenKey = 'crm_fu_notified_ids';
-        var fuPopupKey = 'crm_fu_popup_session';
         var fuDismissKey = 'crm_fu_dismissed_until';
+        var fuIgnoredKey = 'crm_fu_ignored_ids'; // Ignore hides these due reminders this session
+        var fuActivePopupIds = [];
 
         function fuSeenIds() {
             try { return JSON.parse(sessionStorage.getItem(fuSeenKey) || '[]'); } catch (e) { return []; }
@@ -629,20 +896,31 @@
             var sub = document.getElementById('notificationSubtitle');
             if (!list) return;
 
-            var overdue = (data.items || []).filter(function (i) { return i.is_overdue; });
-            var today = (data.items || []).filter(function (i) { return i.is_today; });
-            var soon = data.soon || [];
-            var total = (data.counts && data.counts.total) ? data.counts.total : (overdue.length + today.length);
+            var hiddenIds = [];
+            try { hiddenIds = JSON.parse(sessionStorage.getItem('crm_fu_hidden_ids') || '[]'); } catch (e) { hiddenIds = []; }
+            var overdue = (data.items || []).filter(function (i) { return i.is_overdue && hiddenIds.indexOf(i.id) === -1; });
+            var today = (data.items || []).filter(function (i) { return i.is_today && hiddenIds.indexOf(i.id) === -1; });
+            var soon = (data.soon || []).filter(function (i) { return hiddenIds.indexOf(i.id) === -1; });
+            var notifications = data.notifications || [];
+            var unreadNotifications = Number(data.notification_count || 0);
+            var total = overdue.length + today.length;
+            var badgeTotal = total + unreadNotifications;
 
             if (sub) {
-                sub.textContent = total > 0
-                    ? (total + ' due · ' + (data.counts.overdue || overdue.length) + ' overdue')
-                    : 'No due follow-ups';
+                if (unreadNotifications > 0 && total > 0) {
+                    sub.textContent = unreadNotifications + ' unread · ' + total + ' due follow-ups';
+                } else if (unreadNotifications > 0) {
+                    sub.textContent = unreadNotifications + ' unread notification' + (unreadNotifications === 1 ? '' : 's');
+                } else if (total > 0) {
+                    sub.textContent = total + ' due · ' + (data.counts.overdue || overdue.length) + ' overdue';
+                } else {
+                    sub.textContent = 'No new notifications';
+                }
             }
             if (countEl) {
-                if (total > 0 && !fuDismissed()) {
+                if (badgeTotal > 0 && (unreadNotifications > 0 || !fuDismissed())) {
                     countEl.hidden = false;
-                    countEl.textContent = total > 99 ? '99+' : String(total);
+                    countEl.textContent = badgeTotal > 99 ? '99+' : String(badgeTotal);
                 } else {
                     countEl.hidden = true;
                 }
@@ -658,15 +936,34 @@
             }
 
             var html = '';
+            notifications.forEach(function (item) {
+                var unread = !item.is_read;
+                var title = item.title || 'CRM notification';
+                html += '<div class="side-notification' + (unread ? ' unread' : '') + '" data-crm-notif-id="' + escapeHtml(item.id) + '">'
+                    + '<a href="' + escapeHtml(item.link || '#') + '" class="side-notification-content">'
+                    + '<div class="side-notification-top"><h4>' + escapeHtml(title) + '</h4>'
+                    + (unread ? '<span class="notification-dot"></span>' : '') + '</div>'
+                    + '<p>' + escapeHtml(item.message || '') + '</p>'
+                    + '<small>' + escapeHtml(item.time_ago || '') + '</small>'
+                    + '</a>'
+                    + '<button type="button" class="crm-notif-del" data-crm-notif-id="' + escapeHtml(item.id) + '" title="Remove" aria-label="Delete notification">'
+                    + '&times;</button></div>';
+            });
+
             function rowHtml(item, label) {
                 var title = item.company_name || item.name || ('Lead #' + item.id);
+                var type = (item.follow_up_type || '').toLowerCase();
+                var typeLabel = item.follow_up_type_label || (type === 'meeting' ? 'Meeting' : (type === 'call' ? 'Call' : ''));
                 var meta = (item.follow_up_label || '') + (item.assigned_to ? (' · ' + item.assigned_to) : '');
-                return '<a href="' + escapeHtml(item.url) + '" class="side-notification unread">'
-                    + '<div class="side-notification-content">'
+                if (typeLabel) meta = typeLabel + (meta ? (' · ' + meta) : '');
+                return '<div class="side-notification unread" data-fu-id="' + escapeHtml(item.id) + '">'
+                    + '<a href="' + escapeHtml(item.url) + '" class="side-notification-content">'
                     + '<div class="side-notification-top"><h4>' + escapeHtml(title) + '</h4><span class="notification-dot"></span></div>'
                     + '<p>' + escapeHtml(label) + (item.lead_status ? (' · ' + escapeHtml(item.lead_status)) : '') + '</p>'
                     + '<small>' + escapeHtml(meta) + '</small>'
-                    + '</div></a>';
+                    + '</a>'
+                    + '<button type="button" class="fu-notif-del" data-fu-id="' + escapeHtml(item.id) + '" title="Remove" aria-label="Delete notification">'
+                    + '&times;</button></div>';
             }
             overdue.slice(0, 8).forEach(function (i) { html += rowHtml(i, 'Overdue follow-up'); });
             today.slice(0, 8).forEach(function (i) { html += rowHtml(i, 'Due today'); });
@@ -674,7 +971,7 @@
 
             if (!html) {
                 html = '<div class="side-notification" id="notificationEmpty"><div class="side-notification-content">'
-                    + '<div class="side-notification-top"><h4>No due follow-ups</h4></div>'
+                    + '<div class="side-notification-top"><h4>No new notifications</h4></div>'
                     + '<p>You’re all caught up for now.</p></div></div>';
             }
             list.innerHTML = html;
@@ -711,72 +1008,147 @@
             }
         }
 
-        function showFollowupPopupOnce(data) {
-            // Prefer page modal on /crm/followups; fallback SweetAlert elsewhere
-            var modal = document.getElementById('followupDueModal');
-            var overdue = (data.counts && data.counts.overdue) || 0;
-            var today = (data.counts && data.counts.today) || 0;
-            if (overdue + today <= 0) return;
-
+        function fuIgnoredIds() {
+            try { return JSON.parse(sessionStorage.getItem(fuIgnoredKey) || '[]'); } catch (e) { return []; }
+        }
+        // Ignore per lead + scheduled time so a rescheduled follow-up can pop again
+        function fuIgnoreKey(item) {
+            var id = parseInt(item && item.id, 10);
+            if (!id) return '';
+            return id + '|' + String((item && (item.follow_up_at || item.follow_up_date)) || '');
+        }
+        function fuIsIgnored(item, ignored) {
+            var key = fuIgnoreKey(item);
+            var id = parseInt(item && item.id, 10);
+            if (!key) return true;
+            // New keys: "123|2026-12-16 11:10:00". Old sessions stored bare ids — still honor those.
+            return ignored.indexOf(key) !== -1 || ignored.indexOf(id) !== -1 || ignored.indexOf(String(id)) !== -1;
+        }
+        function fuMarkIgnored(keys) {
             try {
-                if (sessionStorage.getItem(fuPopupKey) === '1') return;
+                var merged = fuIgnoredIds().concat(keys || []);
+                var uniq = [];
+                merged.forEach(function (key) {
+                    if (key === null || key === undefined || key === '') return;
+                    if (uniq.indexOf(key) === -1) uniq.push(key);
+                });
+                sessionStorage.setItem(fuIgnoredKey, JSON.stringify(uniq.slice(-300)));
             } catch (e) {}
+        }
 
-            var items = (data.items || []).slice(0, 8);
+        function closeFollowupDueModal(ignoreShown) {
+            var modal = document.getElementById('followupDueModal');
+            if (!modal) return;
+            if (ignoreShown && fuActivePopupIds.length) {
+                fuMarkIgnored(fuActivePopupIds);
+            }
+            modal.classList.remove('show');
+            modal.setAttribute('aria-hidden', 'true');
+            document.body.style.overflow = '';
+            fuActivePopupIds = [];
+        }
+
+        function showFollowupPopupOnce(data) {
+            var modal = document.getElementById('followupDueModal');
+            if (!modal) return;
+            if (modal.classList.contains('show')) return;
+
+            var ignored = fuIgnoredIds();
+            var dueItems = (data.due_now || []).filter(function (i) {
+                return !fuIsIgnored(i, ignored);
+            });
+            if (!dueItems.length) return;
+
+            var items = dueItems.slice(0, 8);
+            fuActivePopupIds = items.map(fuIgnoreKey).filter(Boolean);
+
             var lines = items.map(function (i) {
                 var title = i.company_name || i.name || ('#' + i.id);
-                var tag = i.is_overdue ? 'Overdue' : 'Today';
-                return '<a class="fu-due-item" href="' + escapeHtml(i.url) + '">'
-                    + '<span class="fu-due-tag ' + (i.is_overdue ? 'is-overdue' : 'is-today') + '">' + tag + '</span>'
-                    + '<span class="fu-due-main"><strong>' + escapeHtml(title) + '</strong>'
-                    + '<small>' + escapeHtml(i.follow_up_label || '') + (i.assigned_to ? (' · ' + escapeHtml(i.assigned_to)) : '') + '</small></span>'
-                    + '<i data-lucide="chevron-right"></i></a>';
+                var tag = i.is_overdue ? 'Overdue' : (i.is_upcoming_soon ? 'In 15 min' : 'Due now');
+                var type = (i.follow_up_type || '').toLowerCase();
+                var typeLabel = i.follow_up_type_label || (type === 'meeting' ? 'Meeting' : (type === 'call' ? 'Call' : ''));
+                var meta = escapeHtml(i.follow_up_label || '');
+                if (i.assigned_to) {
+                    meta += (meta ? ' · ' : '') + escapeHtml(i.assigned_to);
+                }
+                var tagsHtml = '<span class="fu-due-tag ' + (i.is_overdue ? 'is-overdue' : 'is-today') + '">' + tag + '</span>';
+                if (typeLabel) {
+                    tagsHtml += '<span class="fu-due-tag ' + (type === 'meeting' ? 'is-meeting' : 'is-call') + '">'
+                        + escapeHtml(typeLabel) + '</span>';
+                }
+                var actionsHtml = '<div class="fu-due-item-actions">'
+                    + '<a class="fu-due-open-link" href="' + escapeHtml(i.url) + '">'
+                    + '<i data-lucide="eye"></i><span>Open</span></a>';
+                if (type === 'meeting' && i.meeting_link) {
+                    actionsHtml += '<a class="fu-due-meet-link" href="' + escapeHtml(i.meeting_link)
+                        + '" target="_blank" rel="noopener">'
+                        + '<i data-lucide="video"></i><span>Join meeting</span></a>';
+                }
+                actionsHtml += '</div>';
+                var rowClass = 'fu-due-item'
+                    + (type === 'meeting' ? ' is-meeting-row' : '')
+                    + (i.is_overdue ? ' is-overdue-row' : '');
+                return '<div class="' + rowClass + '">'
+                    + '<div class="fu-due-item-top">'
+                    + '<div class="fu-due-item-copy">'
+                    + '<strong>' + escapeHtml(title) + '</strong>'
+                    + (meta ? ('<small>' + meta + '</small>') : '')
+                    + '</div>'
+                    + '<div class="fu-due-tags">' + tagsHtml + '</div>'
+                    + '</div>'
+                    + actionsHtml
+                    + '</div>';
             }).join('');
 
-            if (modal && fuOnFollowupsPage) {
-                try { sessionStorage.setItem(fuPopupKey, '1'); } catch (e) {}
-                var countEl = document.getElementById('followupDueCount');
-                var listEl = document.getElementById('followupDueList');
-                var overdueBtn = document.getElementById('followupDueOverdueBtn');
-                var todayBtn = document.getElementById('followupDueTodayBtn');
-                if (countEl) countEl.textContent = overdue + ' overdue · ' + today + ' due today';
-                if (listEl) listEl.innerHTML = lines || '<p class="fu-due-empty">No items</p>';
-                if (overdueBtn) overdueBtn.href = data.overdue_url || @json(route('crm.followups', ['filter' => 'overdue']));
-                if (todayBtn) todayBtn.href = data.today_url || @json(route('crm.followups', ['filter' => 'today']));
-                modal.classList.add('show');
-                modal.setAttribute('aria-hidden', 'false');
-                if (window.lucide) lucide.createIcons();
-                return;
+            var overdueCount = items.filter(function (i) { return i.is_overdue; }).length;
+            var dueCount = items.length - overdueCount;
+            var countEl = document.getElementById('followupDueCount');
+            var listEl = document.getElementById('followupDueList');
+            var viewBtn = document.getElementById('followupDueViewBtn');
+            if (countEl) {
+                var parts = [];
+                if (overdueCount) parts.push(overdueCount + ' overdue');
+                if (dueCount) parts.push(dueCount + ' due now');
+                countEl.textContent = parts.join(' · ') || (items.length + ' reminder' + (items.length === 1 ? '' : 's'));
+            }
+            if (listEl) listEl.innerHTML = lines || '<p class="fu-due-empty">No items</p>';
+            if (viewBtn) {
+                if (items.length === 1 && items[0].url) {
+                    viewBtn.href = items[0].url;
+                } else if (overdueCount && !dueCount) {
+                    viewBtn.href = data.overdue_url || @json(route('crm.followups', ['filter' => 'overdue']));
+                } else {
+                    viewBtn.href = data.today_url || data.list_url || @json(route('crm.followups'));
+                }
             }
 
-            if (!fuOnFollowupsPage || typeof Swal === 'undefined') return;
-            try { sessionStorage.setItem(fuPopupKey, '1'); } catch (e) {}
-
-            Swal.fire({
-                icon: overdue > 0 ? 'warning' : 'info',
-                title: overdue > 0 ? 'Overdue Follow-ups' : 'Follow-ups Due Today',
-                html: '<p style="margin:0 0 12px;color:#475569;">'
-                    + overdue + ' overdue · ' + today + ' due today</p>'
-                    + '<ul style="margin:0;padding-left:18px;max-height:220px;overflow:auto;">'
-                    + items.map(function (i) {
-                        var title = i.company_name || i.name || ('#' + i.id);
-                        var tag = i.is_overdue ? 'Overdue' : 'Today';
-                        return '<li style="margin:0 0 8px;text-align:left;"><strong>' + escapeHtml(title) + '</strong>'
-                            + ' <span style="color:#64748b;">(' + tag + ' · ' + escapeHtml(i.follow_up_label || '') + ')</span></li>';
-                    }).join('')
-                    + '</ul>',
-                showCancelButton: true,
-                confirmButtonText: overdue > 0 ? 'View Overdue' : 'View Today',
-                cancelButtonText: 'Later',
-                confirmButtonColor: '#075db5'
-            }).then(function (result) {
-                if (result.isConfirmed) {
-                    window.location.href = overdue > 0
-                        ? (data.overdue_url || @json(route('crm.followups', ['filter' => 'overdue'])))
-                        : (data.today_url || @json(route('crm.followups', ['filter' => 'today'])));
-                }
-            });
+            if (modal.parentElement !== document.body) {
+                document.body.appendChild(modal);
+            }
+            modal.classList.add('show');
+            modal.setAttribute('aria-hidden', 'false');
+            document.body.style.overflow = 'hidden';
+            if (window.lucide) lucide.createIcons();
         }
+
+        document.addEventListener('click', function (e) {
+            var ignoreBtn = e.target && e.target.closest ? e.target.closest('#followupDueModal [data-fu-ignore]') : null;
+            if (ignoreBtn) {
+                e.preventDefault();
+                closeFollowupDueModal(true);
+                return;
+            }
+            var viewBtn = e.target && e.target.closest ? e.target.closest('#followupDueViewBtn') : null;
+            if (viewBtn) {
+                // Leaving to view — treat as acknowledged so it doesn't instantly re-pop
+                fuMarkIgnored(fuActivePopupIds);
+            }
+        });
+        document.addEventListener('keydown', function (e) {
+            if (e.key !== 'Escape') return;
+            var modal = document.getElementById('followupDueModal');
+            if (modal && modal.classList.contains('show')) closeFollowupDueModal(true);
+        });
 
         function pollFollowups() {
             fetch(fuPollUrl, {
@@ -791,18 +1163,98 @@
         }
 
         var markReadBtn = document.getElementById('notificationMarkRead');
+        var crmNotificationReadUrl = @json(route('crm.notifications.read'));
+        var crmNotificationDeleteUrl = @json(route('crm.notifications.delete'));
+
+        function postCrmNotificationAction(url, payload) {
+            var token = document.querySelector('meta[name="csrf-token"]');
+            return fetch(url, {
+                method: 'POST',
+                credentials: 'same-origin',
+                headers: {
+                    'Accept': 'application/json',
+                    'Content-Type': 'application/json',
+                    'X-CSRF-TOKEN': token ? token.getAttribute('content') : ''
+                },
+                body: JSON.stringify(payload || {})
+            }).then(function (res) {
+                return res.json().then(function (data) {
+                    if (!res.ok || !data || !data.success) {
+                        throw new Error((data && data.message) || 'Could not update notifications.');
+                    }
+                    return data;
+                });
+            });
+        }
+
         if (markReadBtn) {
             markReadBtn.addEventListener('click', function () {
+                postCrmNotificationAction(crmNotificationReadUrl, {})
+                    .catch(function (error) {
+                        notifySuccess('Notification update failed', error.message || 'Please try again.');
+                    });
                 try {
                     sessionStorage.setItem(fuDismissKey, String(Date.now() + (2 * 60 * 60 * 1000)));
                 } catch (e) {}
                 var countEl = document.getElementById('notificationCount');
                 if (countEl) countEl.hidden = true;
+                var list = document.getElementById('notificationList');
+                if (list) {
+                    list.querySelectorAll('.side-notification.unread').forEach(function (el) { el.remove(); });
+                    if (!list.querySelector('.side-notification')) {
+                        list.innerHTML = '<div class="side-notification" id="notificationEmpty"><div class="side-notification-content">'
+                            + '<div class="side-notification-top"><h4>No new notifications</h4></div>'
+                            + '<p>You’re all caught up for now.</p></div></div>';
+                    }
+                }
             });
         }
 
+        // Per-item remove (hide for this browser session + sync ids)
+        document.addEventListener('click', function (e) {
+            var btn = e.target && e.target.closest ? e.target.closest('.fu-notif-del') : null;
+            if (!btn) return;
+            e.preventDefault();
+            e.stopPropagation();
+            var id = parseInt(btn.getAttribute('data-fu-id') || '0', 10);
+            if (!id) return;
+            try {
+                var hidden = JSON.parse(sessionStorage.getItem('crm_fu_hidden_ids') || '[]');
+                if (hidden.indexOf(id) === -1) hidden.push(id);
+                sessionStorage.setItem('crm_fu_hidden_ids', JSON.stringify(hidden.slice(-300)));
+            } catch (err) {}
+            var row = btn.closest('.side-notification');
+            if (row) row.remove();
+            var list = document.getElementById('notificationList');
+            if (list && !list.querySelector('.side-notification.unread')) {
+                list.innerHTML = '<div class="side-notification" id="notificationEmpty"><div class="side-notification-content">'
+                    + '<div class="side-notification-top"><h4>No new notifications</h4></div>'
+                    + '<p>You’re all caught up for now.</p></div></div>';
+                var countEl = document.getElementById('notificationCount');
+                if (countEl) countEl.hidden = true;
+            }
+        });
+
+        document.addEventListener('click', function (e) {
+            var btn = e.target && e.target.closest ? e.target.closest('.crm-notif-del') : null;
+            if (!btn) return;
+            e.preventDefault();
+            e.stopPropagation();
+            var id = parseInt(btn.getAttribute('data-crm-notif-id') || '0', 10);
+            if (!id) return;
+            postCrmNotificationAction(crmNotificationDeleteUrl, { id: id })
+                .then(function () {
+                    var row = btn.closest('.side-notification');
+                    if (row) row.remove();
+                    pollFollowups();
+                })
+                .catch(function (error) {
+                    notifySuccess('Notification delete failed', error.message || 'Please try again.');
+                });
+        });
+
         pollFollowups();
-        setInterval(pollFollowups, 45000);
+        setInterval(pollFollowups, 15000);
 
         var bulkBar = document.getElementById('bulkActionBar');
         var downloadBtn = document.getElementById('downloadListBtn');

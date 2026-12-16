@@ -1,22 +1,10 @@
 @extends('superadmin.layouts.crm')
 
 @section('content')
+<main class="content">
     @php
         $items = $leadStatuses ?? collect();
         $totalStatusCount = $totalStatus ?? count($items);
-        $totalLeadsCount = $totalLeads ?? 788;
-        $qualifiedCount = $qualifiedLeads ?? 124;
-        $wonCount = $wonLeads ?? 64;
-        $lostCount = $lostLeads ?? 32;
-
-        $leadsCountMap = [
-            'New' => 245,
-            'Contacted' => 125,
-            'Qualified' => 120,
-            'Quotation Sent' => 82,
-            'Negotiation' => 55,
-            'Won' => 32,
-        ];
     @endphp
 
  
@@ -175,4 +163,5 @@
             });
         });
     </script>
+</main>
 @endsection

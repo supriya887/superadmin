@@ -40,12 +40,12 @@ Share these two files with the Tally team:
 
 **Setup**
 
-1. Postman → **Import** → select both JSON files  
-2. Top-right environment dropdown → **Tizzy Tally — Staging**  
-3. Edit environment → set `tally_api_key` = value of `TALLY_API_KEY` from Tizzy `.env`  
+1. Postman → **Import** → select both JSON files (or just the collection)  
+2. Top-right environment dropdown → **Tizzy Tally — Staging** (optional; key is also on the collection)  
+3. Bearer token is **pre-filled** — no need to paste a key  
 4. Run requests in order: pending → get one → ack → invoice  
 
-Collection auth is already `Authorization: Bearer {{tally_api_key}}`.  
+Collection auth: `Authorization: Bearer {{tally_api_key}}` (staging key included by default).  
 Do **not** use a CRM employee login token.
 
 ### Server setup

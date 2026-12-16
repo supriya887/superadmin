@@ -2,13 +2,18 @@
 
 namespace App\Http\Controllers\SuperAdmin\Crm\Api;
 
+use App\Traits\ScopesCrmOwnData;
 use App\Http\Controllers\SuperAdmin\Crm\DashboardController as WebDashboardController;
 use Illuminate\Http\Request;
 
 class ReportController extends WebDashboardController
 {
+    use ScopesCrmOwnData;
+
     public function index(Request $request)
     {
+        $this->applyOwnDataFilter($request);
+
         return response()->json([
             'success' => true,
             'message' => 'Reports fetched successfully.',
@@ -18,6 +23,7 @@ class ReportController extends WebDashboardController
 
     public function show(Request $request, string $report)
     {
+        $this->applyOwnDataFilter($request);
         $page = $this->reportPage($report, $request);
         if (!$page) {
             return response()->json([

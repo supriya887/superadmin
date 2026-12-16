@@ -6,6 +6,7 @@ use App\Http\Controllers\SuperAdmin\Crm\EmployeeController as WebEmployeeControl
 use App\Models\CrmDesignation;
 use App\Models\CrmEmployeePermission;
 use App\Models\CrmUser;
+use App\Support\CrmPermissions;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Schema;
 
@@ -57,26 +58,53 @@ class EmployeeController extends WebEmployeeController
 
         $paginator = $query->orderByDesc('id')->paginate($perPage);
 
-        $list = collect($paginator->items())
-            ->map(fn ($emp) => $this->employeePayload($emp))
-            ->values();
+        $admins = [];
+        $employees = [];
+        foreach ($paginator->items() as $emp) {
+            if ($this->isRestrictedPermissionRole($emp->role ?? null)) {
+                $admins[] = $this->adminPayload($emp);
+            } else {
+                $employees[] = $this->employeeListPayload($emp);
+            }
+        }
+
+        $leadsAssigned = 0;
+        $pendingTasks = 0;
+        try {
+            $leadsAssigned = (int) \Illuminate\Support\Facades\DB::connection('pgsql_crm')
+                ->table('leads')->whereNotNull('assigned_to')->count();
+            $pendingTasks = (int) \Illuminate\Support\Facades\DB::connection('pgsql_crm')
+                ->table('leads')->whereIn('status', ['new', 'in_progress', 'pending'])->count();
+        } catch (\Throwable $e) {
+            // ignore
+        }
+
+        $employeeIdsForHrs = CrmUser::query()
+            ->get(['id', 'role'])
+            ->filter(fn ($u) => !$this->isRestrictedPermissionRole($u->role ?? null))
+            ->pluck('id')
+            ->all();
+        $workHrs = \App\Models\CrmAttendanceSession::totalWorkingHrs($employeeIdsForHrs);
 
         return response()->json([
             'success' => true,
             'message' => 'Employees fetched successfully.',
             'data' => [
-                'employees' => $list,
+                'employees' => $employees,
+                'admins' => $admins,
                 'pagination' => [
                     'current_page' => $paginator->currentPage(),
                     'last_page' => $paginator->lastPage(),
                     'per_page' => $paginator->perPage(),
                     'total' => $paginator->total(),
                 ],
-                'summary' => [
+                'cards' => [
                     'total' => CrmUser::count(),
                     'active' => CrmUser::whereRaw("LOWER(COALESCE(status,'')) = 'active'")->count(),
-                    'leads_assigned' => 0,
-                    'pending_tasks' => 0,
+                    'leads_assigned' => $leadsAssigned,
+                    'pending_tasks' => $pendingTasks,
+                    'total_working_hrs' => $workHrs['total_working_hrs'],
+                    'total_working_hrs_label' => $workHrs['total_working_hrs_label'],
                 ],
                 'options' => $this->employeeFormOptions(),
             ],
@@ -197,6 +225,9 @@ class EmployeeController extends WebEmployeeController
                     'role' => '',
                     'manager' => '',
                     'max_quot_discount' => '',
+                    'revenue_target' => '',
+                    'shift_start' => '09:30',
+                    'shift_end' => '18:30',
                     'status' => 'active',
                     'jd_lead_assign' => 'no',
                     'password' => '',
@@ -232,6 +263,9 @@ class EmployeeController extends WebEmployeeController
                 'password' => 'required|string|min:6',
                 'manager' => 'nullable|string|max:255',
                 'max_quot_discount' => 'nullable|string|max:100',
+                'revenue_target' => 'nullable|string|max:100',
+                'shift_start' => 'nullable|date_format:H:i,H:i:s',
+                'shift_end' => 'nullable|date_format:H:i,H:i:s',
                 'jd_lead_assign' => 'nullable|in:yes,no',
                 'avatar' => 'nullable|image|mimes:jpeg,png,jpg,gif,webp,svg|max:5120',
                 'profile_image' => 'nullable|image|mimes:jpeg,png,jpg,gif,webp,svg|max:5120',
@@ -255,6 +289,7 @@ class EmployeeController extends WebEmployeeController
             }
         }
 
+        $this->ensureCrmUserColumn('revenue_target', 'varchar(100) NULL');
         $validated['role'] = $this->resolveRoleValue($request->input('role'));
         if (($validated['role'] ?? '') === '') {
             $validated['role'] = 'user';
@@ -263,16 +298,19 @@ class EmployeeController extends WebEmployeeController
         $validated['status'] = in_array($rawStatus, ['active', 'inactive', 'suspended'], true) ? $rawStatus : 'active';
         $validated['jd_lead_assign'] = strtolower((string) ($validated['jd_lead_assign'] ?? 'no')) === 'yes' ? 'yes' : 'no';
         $validated['max_quot_discount'] = (string) ($validated['max_quot_discount'] ?? '0');
+        $validated['revenue_target'] = $this->normalizeRevenueTarget($request->input('revenue_target'));
+        $validated['shift_start'] = $validated['shift_start'] ?? \App\Models\CrmAttendanceSession::DUTY_START;
+        $validated['shift_end'] = $validated['shift_end'] ?? \App\Models\CrmAttendanceSession::DUTY_END;
         $validated['password'] = \Illuminate\Support\Facades\Hash::make($validated['password']);
+        $this->ensureCrmUsersRoleFlexible();
 
         try {
             $employee = CrmUser::create($validated);
         } catch (\Throwable $e) {
             $msg = strtolower($e->getMessage());
-            // Old PG role check constraint — retry with a safe legacy role
             if (str_contains($msg, 'role') || str_contains($msg, 'check constraint')) {
                 try {
-                    $validated['role'] = 'user';
+                    $this->ensureCrmUsersRoleFlexible();
                     $employee = CrmUser::create($validated);
                 } catch (\Throwable $e2) {
                     return response()->json([
@@ -348,13 +386,50 @@ class EmployeeController extends WebEmployeeController
         ]);
     }
 
+    /**
+     * One API to set employee status.
+     * Body: { "status": "active" } or { "status": "inactive" }
+     */
+    public function toggleStatusApi(Request $request, $id)
+    {
+        $employee = CrmUser::find((int) $id);
+        if (!$employee) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Employee not found.',
+                'data' => null,
+            ], 404);
+        }
+
+        $status = strtolower(trim((string) $request->input('status', '')));
+        if (!in_array($status, ['active', 'inactive'], true)) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Pass status as active or inactive.',
+                'data' => null,
+            ], 422);
+        }
+
+        $employee->update(['status' => $status]);
+
+        return response()->json([
+            'success' => true,
+            'message' => $status === 'active' ? 'Account activated.' : 'Account deactivated.',
+            'data' => [
+                'employee' => $this->employeePayload($employee->fresh()),
+                'status' => $status,
+                'status_label' => $status === 'active' ? 'Active' : 'Inactive',
+            ],
+        ]);
+    }
+
     public function destroy($id)
     {
         parent::destroy($id);
 
         return response()->json([
             'success' => true,
-            'message' => 'Employee deleted successfully.',
+            'message' => 'Employee deleted successfully. Lead / quotation assignments were cleared.',
         ]);
     }
 
@@ -454,11 +529,10 @@ class EmployeeController extends WebEmployeeController
             'name' => (string) $role,
         ])->values()->all();
 
-        // Always use current catalog (includes Attendance Overview, Deals, Reports)
         $modules = $this->permissionModules();
-        $permissions = $this->permissionMatrix(
-            is_array($data['permissions'] ?? null) ? $data['permissions'] : []
-        );
+        $permissions = is_array($data['permissions'] ?? null)
+            ? $data['permissions']
+            : $this->permissionMatrix([], true);
 
         return response()->json([
             'success' => true,
@@ -515,8 +589,18 @@ class EmployeeController extends WebEmployeeController
             ], 422);
         }
 
-        $permissionRecord = CrmEmployeePermission::query()->firstOrNew(['role' => $role]);
-        $storedPermissions = $permissionRecord->permissions ?? [];
+        $permissionRecord = CrmPermissions::firstOrNewForRole($role);
+        $storedPermissions = is_array($permissionRecord->permissions) ? $permissionRecord->permissions : [];
+
+        $fromForm = $this->permissionMatrix($validated['permissions'] ?? [], false);
+        $protectedDiscountApproval = null;
+        if (!$this->canManageDiscountApprovalPermission()) {
+            $currentMatrix = $employee
+                ? CrmPermissions::resolve($role, $employee->id, $storedPermissions)
+                : CrmPermissions::roleMatrix($role, $storedPermissions);
+            $protectedDiscountApproval = $this->currentDiscountApprovalFlags($currentMatrix);
+            $fromForm['quotations']['discount_approval'] = $protectedDiscountApproval;
+        }
 
         if ($type === 'employee' && $employee) {
             $employeeKey = (string) $employee->id;
@@ -527,16 +611,38 @@ class EmployeeController extends WebEmployeeController
                 }
                 $message = 'Employee now uses role default permissions.';
             } else {
-                $storedPermissions['_employee_overrides'][$employeeKey] =
-                    $this->permissionMatrix($validated['permissions'] ?? []);
-                $message = 'Permissions saved.';
+                $roleMatrix = CrmPermissions::roleMatrix($role, $storedPermissions);
+                $diff = CrmPermissions::overrideDiff($roleMatrix, $fromForm);
+                if ($diff === []) {
+                    unset($storedPermissions['_employee_overrides'][$employeeKey]);
+                    if (empty($storedPermissions['_employee_overrides'])) {
+                        unset($storedPermissions['_employee_overrides']);
+                    }
+                    $message = 'Same as role defaults — employee inherits role permissions.';
+                } else {
+                    $storedPermissions['_employee_overrides'][$employeeKey] = $diff;
+                    $message = 'Employee override saved.';
+                }
             }
         } else {
-            $storedPermissions = array_replace(
+            $overrides = CrmPermissions::rebuildOverridesForRoleChange($role, $storedPermissions, $fromForm);
+            $storedPermissions = $fromForm;
+            if ($overrides !== []) {
+                $storedPermissions['_employee_overrides'] = $overrides;
+            }
+            $message = 'Role permissions saved for all users of this role.';
+        }
+
+        if ($employee && $protectedDiscountApproval !== null) {
+            $this->preserveEmployeeDiscountApproval(
                 $storedPermissions,
-                $this->permissionMatrix($validated['permissions'] ?? [])
+                $role,
+                $employee,
+                $protectedDiscountApproval
             );
-            $message = 'Permissions saved.';
+        }
+        if ($protectedDiscountApproval !== null) {
+            $message .= ' Discount Approval access can only be changed by an Admin.';
         }
 
         $permissionRecord->permissions = $storedPermissions;
@@ -576,11 +682,16 @@ class EmployeeController extends WebEmployeeController
     }
 
     /**
-     * Full Login Overview — same as web /crm/employee/att (list + filters + summary).
-     * Query: page, search, role, employee_id, status, from, to
+     * Full Attendance Overview — same as web /crm/employee/att (list + filters + summary).
+     * Admin query: page, search, role, employee_id, status, from, to.
+     * Non-admin users are restricted to their own records and receive no employee/search filters.
      */
     public function attendance(Request $request)
     {
+        if ($this->attendanceCsvRequested($request)) {
+            return parent::attendanceExport($request);
+        }
+
         if ($request->filled('page_no') && !$request->filled('page')) {
             $request->merge(['page' => max(1, (int) $request->input('page_no'))]);
         }
@@ -588,55 +699,272 @@ class EmployeeController extends WebEmployeeController
         $data = parent::attindex($request)->getData();
         $employees = $data['employees'];
         $filters = $data['filters'] ?? [];
+        $day = $filters['to'] ?? $filters['from'] ?? now()->toDateString();
+        $month = \Carbon\Carbon::parse($day);
+        $selfOnlyId = !empty($data['attendanceSelfOnly'])
+            ? (int) ($filters['employee_id'] ?? 0) ?: $this->attendanceSelfOnlyUserId()
+            : null;
+        if ($selfOnlyId) {
+            unset($filters['search'], $filters['role'], $filters['employee_id']);
+        }
+
+        // Day KPIs (org-wide for admin; self-only for employee)
+        $dayKpis = \App\Models\CrmAttendanceSession::attendanceKpis($day, $day, $selfOnlyId);
+        $dayWorkHrs = \App\Models\CrmAttendanceSession::totalWorkingHrs(
+            $selfOnlyId ? [$selfOnlyId] : [],
+            $day,
+            $day
+        );
 
         return response()->json([
             'success' => true,
             'message' => 'Attendance fetched successfully.',
             'data' => [
-                'title' => 'Login Overview',
+                'title' => 'Attendance Overview',
+                'date' => $day,
                 'showing' => [
                     'from' => $employees->firstItem(),
                     'to' => $employees->lastItem(),
                     'total' => $employees->total(),
                 ],
-                'employees' => collect($employees->items())->map(function ($emp) {
-                    $row = $this->employeePayload($emp) ?? [];
-                    $loginAt = $emp->last_login_at ?? null;
-                    $status = strtolower((string) ($emp->status ?? 'inactive'));
+                'employees' => collect($employees->items())->map(function ($item) use ($data, $month) {
+                    $usesSessions = !empty($data['attendanceUsesSessions']);
+                    $emp = $usesSessions ? ($item->user ?? null) : $item;
+                    $loginAt = $usesSessions ? ($item->login_at ?? null) : ($item->last_login_at ?? null);
+                    $logoutAt = $usesSessions ? ($item->logout_at ?? null) : null;
+                    $sessionOpen = $usesSessions && $item->isOpen();
+                    $missedCheckOut = $usesSessions && $item->missedCheckOut();
+                    $status = $usesSessions
+                        ? ($sessionOpen ? 'active' : ($missedCheckOut ? 'missed_checkout' : 'logged_out'))
+                        : strtolower((string) ($item->status ?? 'inactive'));
+                    $statusLabel = $usesSessions
+                        ? ($sessionOpen ? 'Checked In' : ($missedCheckOut ? 'Missed Check Out' : 'Checked Out'))
+                        : ucfirst($status);
 
-                    return array_merge($row, [
-                        'role_label' => ucwords(str_replace('_', ' ', (string) ($emp->role ?: 'user'))),
-                        'login_date' => $loginAt ? $loginAt->format('d M Y') : null,
-                        'login_time' => $loginAt ? $loginAt->format('h:i A') : null,
-                        'login_relative' => $loginAt ? $loginAt->diffForHumans() : 'Never logged in',
-                        'ip_address' => $emp->ip_address ?: null,
-                        'account_status' => $status,
-                        'account_status_label' => ucfirst($status),
-                    ]);
+                    $employeeId = (int) ($emp->id ?? $item->user_id ?? $item->id ?? 0);
+                    $name = (string) ($emp->name ?? $item->name ?? 'Employee');
+                    $role = (string) ($emp->role ?? $item->role ?? 'user');
+
+                    $device = \App\Models\CrmAttendanceSession::deviceMeta(
+                        $usesSessions ? ($item->source ?? null) : 'web',
+                        $usesSessions ? ($item->user_agent ?? null) : null
+                    );
+
+                    $dutySecs = $usesSessions
+                        ? \App\Models\CrmAttendanceSession::dutySeconds(
+                            $loginAt,
+                            $logoutAt,
+                            $item->scheduled_start_at ?? null,
+                            $item->scheduled_end_at ?? null
+                        )
+                        : 0.0;
+                    $dutyHrs = round($dutySecs / 3600, 1);
+
+                    $monthly = $employeeId > 0
+                        ? \App\Models\CrmAttendanceSession::monthlyStatsForUser($employeeId, $month)
+                        : [];
+
+                    return [
+                        'session_id' => $usesSessions ? (int) ($item->id ?? 0) : null,
+                        'employee_id' => $employeeId > 0 ? $employeeId : null,
+                        'name' => $name,
+                        'role' => $role,
+                        'role_label' => ucwords(str_replace('_', ' ', $role)),
+                        'avatar_url' => $emp instanceof CrmUser ? $emp->avatar_url : null,
+                        'login_date' => $usesSessions && $item->scheduled_start_at
+                            ? $item->scheduled_start_at->format('d M Y')
+                            : ($loginAt ? $loginAt->format('d M Y') : null),
+                        'check_in' => $loginAt ? $loginAt->format('h:i A') : null,
+                        'check_out' => $logoutAt ? $logoutAt->format('h:i A') : null,
+                        'scheduled_start_at' => $usesSessions ? $item->scheduled_start_at?->toIso8601String() : null,
+                        'scheduled_end_at' => $usesSessions ? $item->scheduled_end_at?->toIso8601String() : null,
+                        'working_hrs' => $dutyHrs,
+                        'working_hrs_label' => number_format($dutyHrs, 1) . ' hrs',
+                        'ip_address' => $usesSessions
+                            ? ($item->ip_address ?: null)
+                            : ($item->ip_address ?: null),
+                        'device' => $device['device'],
+                        'device_label' => $device['device_label'],
+                        'status' => $status,
+                        'status_label' => $statusLabel,
+                        'session_open' => $usesSessions ? $sessionOpen : null,
+                        'missed_check_out' => $missedCheckOut,
+                        'detail_url' => $employeeId > 0
+                            ? url('/api/crm/employees/attendance/' . $employeeId)
+                            : null,
+                        // Month-wise for this employee
+                        'month' => (string) ($monthly['month'] ?? $month->format('Y-m')),
+                        'present_days' => (float) ($monthly['present_days'] ?? 0),
+                        'absent_days' => (float) ($monthly['absent_days'] ?? 0),
+                        'full_days' => (int) ($monthly['full_days'] ?? 0),
+                        'half_days' => (int) ($monthly['half_days'] ?? 0),
+                        'total_working_hrs' => (float) ($monthly['working_hrs'] ?? 0),
+                        'total_working_hrs_label' => (string) ($monthly['working_hrs_label'] ?? '0.0 hrs'),
+                    ];
                 })->values(),
                 'pagination' => $this->pages($employees),
                 'filters' => $filters,
                 'filter_options' => [
-                    'roles' => collect($data['roles'] ?? [])->values()->all(),
-                    'employees' => collect($data['employeeOptions'] ?? [])->map(fn ($e) => [
+                    'roles' => $selfOnlyId ? [] : collect($data['roles'] ?? [])->values()->all(),
+                    'employees' => $selfOnlyId ? [] : collect($data['employeeOptions'] ?? [])->map(fn ($e) => [
                         'id' => (int) ($e->id ?? $e['id'] ?? 0),
                         'name' => (string) ($e->name ?? $e['name'] ?? ''),
                     ])->values()->all(),
                     'statuses' => [
-                        ['id' => 'active', 'name' => 'Active'],
-                        ['id' => 'inactive', 'name' => 'Inactive'],
-                        ['id' => 'suspended', 'name' => 'Suspended'],
+                        ['id' => 'active', 'name' => 'Checked In'],
+                        ['id' => 'logged_out', 'name' => 'Checked Out'],
+                        ['id' => 'missed_checkout', 'name' => 'Missed Check Out'],
                     ],
                 ],
-                // Same summary numbers the web page controller provides
-                'summary' => [
-                    'total' => (int) ($data['totalEmployees'] ?? 0),
-                    'active' => (int) ($data['activeEmployees'] ?? 0),
-                    'logged_in_today' => (int) ($data['loggedInToday'] ?? 0),
-                    'never_logged_in' => (int) ($data['neverLoggedIn'] ?? 0),
+                'capabilities' => [
+                    'can_search_employees' => !$selfOnlyId,
+                    'can_filter_employees' => !$selfOnlyId,
+                ],
+                // Day cards (admin = all; employee = self only)
+                'cards' => [
+                    'date' => $day,
+                    'self_only' => (bool) $selfOnlyId,
+                    'total_employees' => (int) ($dayKpis['total'] ?? 0),
+                    'present' => (int) ($dayKpis['present'] ?? 0),
+                    'absent' => (int) ($dayKpis['absent'] ?? 0),
+                    'late' => (int) ($dayKpis['late'] ?? 0),
+                    'half_day' => (int) ($dayKpis['half_day'] ?? 0),
+                    'working_hrs' => (float) ($dayWorkHrs['total_working_hrs'] ?? 0),
+                    'working_hrs_label' => (string) ($dayWorkHrs['total_working_hrs_label'] ?? '0.0 hrs'),
+                    'total_working_hrs' => (float) ($dayWorkHrs['total_working_hrs'] ?? 0),
+                    'total_working_hrs_label' => (string) ($dayWorkHrs['total_working_hrs_label'] ?? '0.0 hrs'),
+                    'duty_time' => (string) ($dayKpis['duty_time'] ?? '9:30 AM - 6:30 PM'),
                 ],
             ],
         ]);
+    }
+
+    /**
+     * One employee's full attendance history — same as web /crm/employee/att/{id}.
+     * Query: page, status, from, to, export=csv
+     * No from/to → all sessions (not today-only like the web page default).
+     */
+    public function attendanceShow(Request $request, int $id)
+    {
+        $selfOnlyId = $this->attendanceSelfOnlyUserId();
+        if ($selfOnlyId && (int) $id !== $selfOnlyId) {
+            return response()->json([
+                'success' => false,
+                'message' => 'You can only view your own attendance.',
+                'data' => null,
+            ], 403);
+        }
+
+        if ($this->attendanceCsvRequested($request)) {
+            return parent::attendanceExportEmployee($request, $id);
+        }
+
+        if ($request->filled('page_no') && !$request->filled('page')) {
+            $request->merge(['page' => max(1, (int) $request->input('page_no'))]);
+        }
+
+        // API detail: omit dates → full history (web page still defaults to today)
+        if (!$request->filled('from') && !$request->filled('to')
+            && !$request->filled('date') && !$request->filled('date_from') && !$request->filled('date_to')) {
+            $request->attributes->set('attendance_all_dates', true);
+        }
+
+        $data = parent::attShow($request, $id)->getData();
+        $employee = $data['employee'];
+        $sessions = $data['sessions'];
+        $summary = $data['summary'] ?? [];
+        $filters = $data['filters'] ?? [];
+        $empRow = $this->employeePayload($employee) ?? [];
+        $monthRef = !empty($filters['to'])
+            ? \Carbon\Carbon::parse($filters['to'])
+            : now();
+        $monthly = \App\Models\CrmAttendanceSession::monthlyStatsForUser((int) $employee->id, $monthRef);
+
+        return response()->json([
+            'success' => true,
+            'message' => 'Attendance detail fetched successfully.',
+            'data' => [
+                'title' => 'Attendance Detail',
+                'employee' => array_merge($empRow, [
+                    'role_label' => ucwords(str_replace('_', ' ', (string) ($employee->role ?: 'user'))),
+                    'month' => (string) ($monthly['month'] ?? $monthRef->format('Y-m')),
+                    'present_days' => (float) ($monthly['present_days'] ?? 0),
+                    'absent_days' => (float) ($monthly['absent_days'] ?? 0),
+                    'full_days' => (int) ($monthly['full_days'] ?? 0),
+                    'half_days' => (int) ($monthly['half_days'] ?? 0),
+                    'total_working_hrs' => (float) ($monthly['working_hrs'] ?? 0),
+                    'total_working_hrs_label' => (string) ($monthly['working_hrs_label'] ?? '0.0 hrs'),
+                ]),
+                'summary' => [
+                    'month' => (string) ($monthly['month'] ?? $monthRef->format('Y-m')),
+                    'present_days' => (float) ($monthly['present_days'] ?? 0),
+                    'absent_days' => (float) ($monthly['absent_days'] ?? 0),
+                    'total_working_hrs' => (float) ($monthly['working_hrs'] ?? 0),
+                    'total_working_hrs_label' => (string) ($monthly['working_hrs_label'] ?? '0.0 hrs'),
+                    'total_sessions' => (int) ($summary['total_sessions'] ?? 0),
+                    'today' => (int) ($summary['today'] ?? 0),
+                    'open' => (int) ($summary['open'] ?? 0),
+                ],
+                'showing' => [
+                    'from' => $sessions->firstItem(),
+                    'to' => $sessions->lastItem(),
+                    'total' => $sessions->total(),
+                ],
+                'sessions' => collect($sessions->items())->map(function ($session) {
+                    $loginAt = $session->login_at ?? null;
+                    $logoutAt = $session->logout_at ?? null;
+                    $open = $session->isOpen();
+                    $missedCheckOut = $session->missedCheckOut();
+                    $durationMinutes = null;
+                    if ($loginAt && $logoutAt) {
+                        $durationMinutes = round($loginAt->diffInMinutes($logoutAt));
+                    } elseif ($loginAt && $open) {
+                        $durationMinutes = round($loginAt->diffInMinutes(now()));
+                    }
+
+                    $device = \App\Models\CrmAttendanceSession::deviceMeta($session->source ?? null, $session->user_agent ?? null);
+
+                    return [
+                        'id' => (int) $session->id,
+                        'login_date' => ($session->scheduled_start_at ?: $loginAt)?->format('d M Y'),
+                        'check_in' => $loginAt ? $loginAt->format('h:i A') : null,
+                        'check_out' => $logoutAt ? $logoutAt->format('h:i A') : null,
+                        'login_at' => $loginAt ? $loginAt->toIso8601String() : null,
+                        'logout_at' => $logoutAt ? $logoutAt->toIso8601String() : null,
+                        'scheduled_start_at' => $session->scheduled_start_at?->toIso8601String(),
+                        'scheduled_end_at' => $session->scheduled_end_at?->toIso8601String(),
+                        'duration_minutes' => $durationMinutes,
+                        'ip_address' => $session->ip_address ?: null,
+                        'location_label' => $device['location_label'],
+                        'device' => $device['device'],
+                        'device_icon' => $device['device_icon'],
+                        'device_label' => $device['device_label'],
+                        'source' => $session->source ?: null,
+                        'session_open' => $open,
+                        'missed_check_out' => $missedCheckOut,
+                        'status' => $open ? 'active' : ($missedCheckOut ? 'missed_checkout' : 'logged_out'),
+                        'status_label' => $open
+                            ? 'Checked In'
+                            : ($missedCheckOut ? 'Missed Check Out' : 'Checked Out'),
+                    ];
+                })->values(),
+                'pagination' => $this->pages($sessions),
+                'filters' => $filters,
+                'filter_options' => [
+                    'statuses' => [
+                        ['id' => 'active', 'name' => 'Checked In'],
+                        ['id' => 'logged_out', 'name' => 'Checked Out'],
+                        ['id' => 'missed_checkout', 'name' => 'Missed Check Out'],
+                    ],
+                ],
+            ],
+        ]);
+    }
+
+    protected function attendanceCsvRequested(Request $request): bool
+    {
+        return strtolower((string) $request->query('export')) === 'csv'
+            || strtolower((string) $request->query('format')) === 'csv';
     }
 
     /**
@@ -646,7 +974,7 @@ class EmployeeController extends WebEmployeeController
      */
     protected function employeeFormOptions(): array
     {
-        // Roles = CRM Settings designations (same as web create/edit)
+        // Roles = Admin + CRM Settings designations (same as web create/edit)
         $designations = [];
         try {
             $query = CrmDesignation::query()->orderBy('name');
@@ -657,7 +985,6 @@ class EmployeeController extends WebEmployeeController
                 });
             }
             $designations = $query->get(['id', 'name', 'status'])
-                ->filter(fn ($row) => !$this->isRestrictedPermissionRole((string) ($row->name ?? '')))
                 ->map(fn ($row) => [
                     'id' => (int) $row->id,
                     'name' => (string) $row->name,
@@ -669,15 +996,38 @@ class EmployeeController extends WebEmployeeController
             $designations = [];
         }
 
-        $roles = collect($designations)
-            ->filter(fn ($row) => !$this->isRestrictedPermissionRole((string) ($row['name'] ?? '')))
-            ->map(fn ($row) => [
-                'id' => (string) $row['name'],
-                'name' => (string) $row['name'],
-                'designation_id' => (int) $row['id'],
-            ])
+        $roles = collect($this->designationRoleOptions())
+            ->map(function ($label, $value) use ($designations) {
+                $id = is_numeric($value) ? (string) $label : (string) $value;
+                $name = $this->roleLabel($id);
+                $designationId = null;
+                foreach ($designations as $row) {
+                    if (strcasecmp((string) ($row['name'] ?? ''), $id) === 0
+                        || strcasecmp((string) ($row['name'] ?? ''), (string) $label) === 0) {
+                        $designationId = (int) $row['id'];
+                        break;
+                    }
+                }
+
+                return [
+                    'id' => $id,
+                    'name' => $name === '—' ? (string) $label : $name,
+                    'designation_id' => $designationId,
+                ];
+            })
             ->values()
             ->all();
+
+        // Keep Admin first in API dropdown
+        usort($roles, function ($a, $b) {
+            $aAdmin = strcasecmp((string) ($a['id'] ?? ''), 'admin') === 0 ? 0 : 1;
+            $bAdmin = strcasecmp((string) ($b['id'] ?? ''), 'admin') === 0 ? 0 : 1;
+            if ($aAdmin !== $bAdmin) {
+                return $aAdmin <=> $bAdmin;
+            }
+
+            return strcasecmp((string) ($a['name'] ?? ''), (string) ($b['name'] ?? ''));
+        });
 
         // Same list as web create: Sales Manager users only
         $managerNames = $this->salesManagerNames();
@@ -734,10 +1084,72 @@ class EmployeeController extends WebEmployeeController
         return null;
     }
 
+    /** Lean admin object (no attendance / card clutter). */
+    protected function adminPayload($employee): ?array
+    {
+        if (!$employee) {
+            return null;
+        }
+
+        $id = (int) ($employee->id ?? 0);
+
+        return [
+            'id' => $id,
+            'name' => (string) ($employee->name ?? ''),
+            'email' => (string) ($employee->email ?? ''),
+            'mobile' => (string) ($employee->mobile ?? ''),
+            'role' => (string) ($employee->role ?? 'admin'),
+            'role_label' => ucwords(str_replace('_', ' ', (string) ($employee->role ?? 'admin'))),
+            'status' => strtolower((string) ($employee->status ?? 'active')),
+            'shift_start' => substr((string) ($employee->shift_start ?? \App\Models\CrmAttendanceSession::DUTY_START), 0, 5),
+            'shift_end' => substr((string) ($employee->shift_end ?? \App\Models\CrmAttendanceSession::DUTY_END), 0, 5),
+            'avatar_url' => $employee instanceof CrmUser ? $employee->avatar_url : null,
+            'is_admin' => true,
+        ];
+    }
+
+    /** Employee list row: profile + monthly attendance only. */
+    protected function employeeListPayload($employee): ?array
+    {
+        if (!$employee) {
+            return null;
+        }
+
+        $id = (int) ($employee->id ?? 0);
+        $stats = $id > 0
+            ? \App\Models\CrmAttendanceSession::monthlyStatsForUser($id)
+            : [];
+
+        return [
+            'id' => $id,
+            'name' => (string) ($employee->name ?? ''),
+            'email' => (string) ($employee->email ?? ''),
+            'mobile' => (string) ($employee->mobile ?? ''),
+            'role' => (string) ($employee->role ?? ''),
+            'role_label' => ucwords(str_replace('_', ' ', (string) ($employee->role ?? ''))),
+            'status' => strtolower((string) ($employee->status ?? '')),
+            'manager' => (string) ($employee->manager ?? ''),
+            'shift_start' => substr((string) ($employee->shift_start ?? \App\Models\CrmAttendanceSession::DUTY_START), 0, 5),
+            'shift_end' => substr((string) ($employee->shift_end ?? \App\Models\CrmAttendanceSession::DUTY_END), 0, 5),
+            'avatar_url' => $employee instanceof CrmUser ? $employee->avatar_url : null,
+            'present_days' => (float) ($stats['present_days'] ?? 0),
+            'absent_days' => (float) ($stats['absent_days'] ?? 0),
+            'full_days' => (int) ($stats['full_days'] ?? 0),
+            'half_days' => (int) ($stats['half_days'] ?? 0),
+            'working_hrs' => (float) ($stats['working_hrs'] ?? 0),
+            'working_hrs_label' => (string) ($stats['working_hrs_label'] ?? '0.0 hrs'),
+            'is_admin' => false,
+        ];
+    }
+
     protected function employeePayload($employee): ?array
     {
         if (!$employee) {
             return null;
+        }
+
+        if ($this->isRestrictedPermissionRole($employee->role ?? null)) {
+            return $this->adminPayload($employee);
         }
 
         $row = $employee instanceof CrmUser
@@ -750,6 +1162,30 @@ class EmployeeController extends WebEmployeeController
             $row['avatar_url'] = $employee->avatar_url;
             $row['profile_image_url'] = $employee->profile_image_url;
         }
+
+        $row['shift_start'] = substr(
+            (string) ($row['shift_start'] ?? $employee->shift_start ?? \App\Models\CrmAttendanceSession::DUTY_START),
+            0,
+            5
+        );
+        $row['shift_end'] = substr(
+            (string) ($row['shift_end'] ?? $employee->shift_end ?? \App\Models\CrmAttendanceSession::DUTY_END),
+            0,
+            5
+        );
+
+        $userId = (int) ($row['id'] ?? 0);
+        if ($userId > 0 && !isset($row['present_days'])) {
+            $stats = \App\Models\CrmAttendanceSession::monthlyStatsForUser($userId);
+            $row['present_days'] = (float) ($stats['present_days'] ?? 0);
+            $row['full_days'] = (int) ($stats['full_days'] ?? 0);
+            $row['half_days'] = (int) ($stats['half_days'] ?? 0);
+            $row['absent_days'] = (float) ($stats['absent_days'] ?? 0);
+            $row['working_hrs'] = (float) ($stats['working_hrs'] ?? 0);
+            $row['working_hrs_label'] = (string) ($stats['working_hrs_label'] ?? '0.0 hrs');
+        }
+
+        $row['is_admin'] = false;
 
         return $row;
     }

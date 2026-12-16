@@ -35,6 +35,8 @@ use App\Http\Controllers\Api\ChatController;
 use App\Http\Controllers\Api\GlobalSearchController;
 use App\Http\Controllers\Api\B2cAuthController;
 use App\Http\Controllers\Api\ReportOtpController;
+use App\Http\Controllers\Api\S3TestController;
+use App\Http\Controllers\Api\SmsDemoController;
 use App\Models\Partner;
 use App\Models\PartnerPermission;
 use App\Models\PersonalAccessToken;
@@ -59,6 +61,16 @@ Route::prefix('tally')->middleware('tally.api')->group(function () {
 
 Route::prefix('v1')->group(function () {
 
+    // S3 upload smoke test (remove after verifying)
+    Route::get('/test/s3-check', [S3TestController::class, 'check'])->name('api.v1.test.s3_check');
+    Route::post('/test/s3-upload', [S3TestController::class, 'upload'])->name('api.v1.test.s3_upload');
+
+    // SMS smoke tests (remove after verifying)
+    Route::match(['get', 'post'], '/test/sms-otp', [SmsDemoController::class, 'sendDemoSms'])
+        ->name('api.v1.test.sms_otp');
+    Route::match(['get', 'post'], '/test/sms-partner-approved', [SmsDemoController::class, 'sendPartnerApprovedSms'])
+        ->name('api.v1.test.sms_partner_approved');
+
     // WhatsApp (JMD) — check templates
     Route::match(['get', 'post'], '/whatsapp/templates', [WhatsAppDemoController::class, 'listTemplates'])
         ->name('api.v1.whatsapp.templates');
@@ -71,7 +83,6 @@ Route::prefix('v1')->group(function () {
 
     Route::middleware('auth:sanctum')->group(function () {
         Route::post('/logout', [AuthController::class, 'logoutPost']);
-
     });
 
     //user api
@@ -91,6 +102,11 @@ Route::prefix('v1')->group(function () {
         Route::get('/test/send-otp', [ApiPartnerAuthController::class, 'sendOtp']);
         Route::post('/support/inbound-email', SupportInboundMailController::class);
         Route::post('/partner-approval-status', [ApiPartnerAuthController::class, 'partnerApproval'])->middleware('throttle:10,1');
+
+        // FCM device token — public (no login / single-session check)
+        Route::post('/device-token', [ApiDeviceTokenController::class, 'store'])->name('api.partner.device_token.store');
+        Route::post('/device-token/remove', [ApiDeviceTokenController::class, 'destroy'])->name('api.partner.device_token.remove');
+        Route::post('/device-token/test-push', [ApiDeviceTokenController::class, 'testPush'])->name('api.partner.device_token.test_push');
 
         // --- PROTECTED PARTNER APIs ---
         Route::middleware(['auth:sanctum', \App\Http\Middleware\EnsurePartnerSingleSession::class])->group(function () {
@@ -227,10 +243,6 @@ Route::prefix('v1')->group(function () {
             Route::post('/save-notification-preferences',[ApiPartnerAuthController::class, 'saveNotificationPreferences']);
             Route::post('/get-notification-preferences',[ApiPartnerAuthController::class, 'getNotificationPreferences']);
 
-            Route::post('/device-token', [ApiDeviceTokenController::class, 'store'])->name('api.partner.device_token.store');
-            Route::post('/device-token/remove', [ApiDeviceTokenController::class, 'destroy'])->name('api.partner.device_token.remove');
-            Route::post('/device-token/test-push', [ApiDeviceTokenController::class, 'testPush'])->name('api.partner.device_token.test_push');
-
             Route::post('/credit-request', [ApiPartnerAuthController::class, 'creditRequest']);
 
             Route::middleware('throttle:payment')->withoutMiddleware('throttle:api')->group(function () {
@@ -250,6 +262,12 @@ Route::prefix('v1')->group(function () {
             // revenue 
             Route::post('/total-revenue', [ApiPartnerAuthController::class, 'totalRevenue']);
         });
+    });
+
+    // Mobile FCM alias — public (no login check)
+    Route::prefix('notifications')->group(function () {
+        Route::post('/device-token', [ApiDeviceTokenController::class, 'store'])->name('api.notifications.device_token.store');
+        Route::post('/device-token/remove', [ApiDeviceTokenController::class, 'destroy'])->name('api.notifications.device_token.remove');
     });
 
     // SuperAdmin / internal refund & approval processing

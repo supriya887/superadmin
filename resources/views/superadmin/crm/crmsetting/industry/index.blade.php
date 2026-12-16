@@ -1,12 +1,10 @@
 @extends('superadmin.layouts.crm')
 
 @section('content')
+<main class="content">
     @php
         $items = $industries ?? collect();
         $totalCount = $totalIndustries ?? (method_exists($items, 'total') ? $items->total() : $items->count());
-        $topName = $topPerformingIndustry ?? 'IT & Software';
-        $leadsCount = $totalLeads ?? 788;
-        $monthLeads = $newLeadsThisMonth ?? 126;
     @endphp
 
   @include('superadmin.crm.crmsetting.partials.sidebar')
@@ -164,4 +162,5 @@
             });
         });
     </script>
+</main>
 @endsection

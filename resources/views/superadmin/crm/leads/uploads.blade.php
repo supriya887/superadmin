@@ -1,6 +1,7 @@
 @extends('superadmin.layouts.crm')
 
 @section('content')
+<main class="content">
 
 @php
     $preview = $preview ?? null;
@@ -284,4 +285,5 @@ document.addEventListener('DOMContentLoaded', function () {
 @endif
 
 </div>
+</main>
 @endsection

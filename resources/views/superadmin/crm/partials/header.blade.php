@@ -1,7 +1,7 @@
 <header class="header">
 
     <div class="logo">
-        <a href="index.php"><img src="{{ asset('superadmin/crm/images/logo.png') }}" alt="Logo"></a>
+        <a href="index.php"><img src="{{ \App\Http\Controllers\SuperAdmin\Crm\CrmSetting\CompanyProfileController::logoPublicUrl() }}" alt="Logo"></a>
     </div>
 
 
@@ -14,14 +14,21 @@
 
 
         <!-- Search -->
-        <div class="search-box">
-
-            <input type="text" placeholder="Search">
-
-            <button type="button">
-                <i data-lucide="search"></i>
-            </button>
-
+        <div class="global-search" data-search-url="{{ route('crm.search') }}">
+            <div class="search-box">
+                <input
+                    type="search"
+                    id="crmGlobalSearch"
+                    placeholder="Search all CRM records"
+                    aria-label="Search all CRM records"
+                    aria-controls="crmGlobalSearchResults"
+                    aria-expanded="false"
+                    autocomplete="off">
+                <button type="button" aria-label="Search">
+                    <i data-lucide="search"></i>
+                </button>
+            </div>
+            <div class="global-search-results" id="crmGlobalSearchResults" role="listbox" hidden></div>
         </div>
 
 
@@ -43,7 +50,7 @@ Notification
                     type="button"
                     class="icon-btn notification"
                     id="notificationBtn"
-                    aria-label="Follow-up notifications">
+                    aria-label="CRM notifications">
 
                     <i data-lucide="bell"></i>
 
@@ -77,7 +84,7 @@ Notification Sidebar
                 <div class="notification-sidebar-header">
 
                     <div>
-                        <h3>Follow-ups</h3>
+                        <h3>Notifications</h3>
                         <p id="notificationSubtitle">Loading…</p>
                     </div>
 
@@ -93,13 +100,13 @@ Notification Sidebar
                 </div>
 
 
-                <!-- Notification List (filled by follow-up poll) -->
+                <!-- Notification List (filled by CRM notification poll) -->
 
                 <div class="notification-sidebar-body" id="notificationList">
                     <div class="side-notification" id="notificationEmpty">
                         <div class="side-notification-content">
                             <div class="side-notification-top">
-                                <h4>No due follow-ups</h4>
+                                <h4>No new notifications</h4>
                             </div>
                             <p>You’re all caught up for now.</p>
                         </div>
@@ -136,12 +143,12 @@ Notification Sidebar
                     id="profileBtn">
 
                     <div class="avatar">
-                        J
+                        S
                     </div>
 
                     <div class="profile-info">
 
-                        <h5>Janak</h5>
+                        {{-- <h5>Janak</h5> --}}
 
                         <small>
                             Super Admin
@@ -168,14 +175,14 @@ Notification Sidebar
 
                         <div class="profile-content">
                             <div class="profile-avatar">
-                                <span>J</span>
+                                <span>S</span>
                             </div>
 
-                            <h2>Janak Singh</h2>
+                            {{-- <h2>Janak Singh</h2> --}}
 
                             <div class="profile-meta">
-                                <span>Partner ID : P123456</span>
-                                <span class="admin-badge">Admin</span>
+                                {{-- <span>Partner ID : P123456</span> --}}
+                                <span class="admin-badge"> SuperAdmin</span>
                             </div>
                         </div>
                     </div>
@@ -183,7 +190,7 @@ Notification Sidebar
 
                     <div class="profile-menu">
 
-                        <a href="profile.php">
+                        <a href="{{ route('crm.profile') }}">
 
                             <i data-lucide="user"></i>
 
@@ -194,7 +201,7 @@ Notification Sidebar
                         </a>
 
 
-                        <a href="settings.php">
+                        <a href="{{ route('crm.account.settings') }}">
 
                             <i data-lucide="settings"></i>
 
@@ -209,7 +216,7 @@ Notification Sidebar
 
 
                         <a
-                            href="logout.php"
+                            href="{{ route('superadmin.logout') }}"
                             class="logout">
 
                             <i data-lucide="log-out"></i>

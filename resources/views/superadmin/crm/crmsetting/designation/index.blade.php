@@ -1,12 +1,13 @@
 @extends('superadmin.layouts.crm')
 
 @section('content')
+<main class="content">
     @php
         $items = $designations ?? collect();
         $totalCount = $totalDesignations ?? count($items);
-        $employeesCount = $totalEmployees ?? 48;
-        $commonDesignation = $mostCommonDesignation ?? 'Sales Executive';
-        $mgmtDesignations = $managementDesignations ?? 4;
+        $employeesCount = $totalEmployees ?? 0;
+        $commonDesignation = $mostCommonDesignation ?? '—';
+        $mgmtDesignations = $managementDesignations ?? 0;
     @endphp
 
    
@@ -45,15 +46,6 @@
                         Department
                     </label>
                     <input type="text" name="department" placeholder="e.g. Sales, Accounts, Management"
-                        style="width: 100%; border: 1px solid #cbd5e1; border-radius: 8px; padding: 9px 12px; font-size: 13px; box-sizing: border-box; outline: none;">
-                </div>
-
-                <!-- Employee Count -->
-                <div style="margin-bottom: 16px;">
-                    <label style="display: block; font-size: 12.5px; font-weight: 600; color: #334155; margin-bottom: 6px;">
-                        Employee Count
-                    </label>
-                    <input type="number" name="employee_count" placeholder="0" min="0" value="0"
                         style="width: 100%; border: 1px solid #cbd5e1; border-radius: 8px; padding: 9px 12px; font-size: 13px; box-sizing: border-box; outline: none;">
                 </div>
 
@@ -118,15 +110,6 @@
                         style="width: 100%; border: 1px solid #cbd5e1; border-radius: 8px; padding: 9px 12px; font-size: 13px; box-sizing: border-box; outline: none;">
                 </div>
 
-                <!-- Employee Count -->
-                <div style="margin-bottom: 16px;">
-                    <label style="display: block; font-size: 12.5px; font-weight: 600; color: #334155; margin-bottom: 6px;">
-                        Employee Count
-                    </label>
-                    <input type="number" id="edit_employee_count" name="employee_count" min="0"
-                        style="width: 100%; border: 1px solid #cbd5e1; border-radius: 8px; padding: 9px 12px; font-size: 13px; box-sizing: border-box; outline: none;">
-                </div>
-
                 <!-- Description -->
                 <div style="margin-bottom: 22px;">
                     <label style="display: block; font-size: 12.5px; font-weight: 600; color: #334155; margin-bottom: 6px;">
@@ -161,12 +144,11 @@
             document.getElementById('addModal').style.display = 'none';
         }
 
-        function openEditModal(id, name, department, employeeCount, description) {
+        function openEditModal(id, name, department, description) {
             const form = document.getElementById('editForm');
             form.action = "{{ url('crm/designation') }}/" + id + "/update";
             document.getElementById('edit_name').value = name;
             document.getElementById('edit_department').value = department;
-            document.getElementById('edit_employee_count').value = employeeCount;
             document.getElementById('edit_description').value = description;
             document.getElementById('editModal').style.display = 'flex';
         }
@@ -200,4 +182,5 @@
             });
         });
     </script>
+</main>
 @endsection

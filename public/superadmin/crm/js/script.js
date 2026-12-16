@@ -1080,12 +1080,68 @@ document.addEventListener("DOMContentLoaded", function () {
                         lead_ids: ids
                     })
                 }).then(function (res) {
-                    if (!res.ok) {
-                        throw new Error("Assign failed");
+                    return res.text().then(function (body) {
+                        var data = {};
+                        try {
+                            data = body ? JSON.parse(body) : {};
+                        } catch (e) {
+                            data = {};
+                        }
+
+                        if (!res.ok) {
+                            var validationErrors = data.errors || {};
+                            var firstError = Object.keys(validationErrors)
+                                .map(function (key) {
+                                    return validationErrors[key] && validationErrors[key][0];
+                                })
+                                .filter(Boolean)[0];
+                            var message = firstError;
+                            if (!message && data.code === "assignment_failed" && data.message) {
+                                message = data.message;
+                            }
+                            if (!message && res.status >= 400 && res.status < 500) {
+                                message = data.message;
+                            }
+                            if (!message) {
+                                message = res.status >= 500
+                                    ? "Server error (HTTP " + res.status + "). Please contact the administrator."
+                                    : "Assignment failed (HTTP " + res.status + ").";
+                            }
+                            throw new Error(message);
+                        }
+
+                        return data;
+                    });
+                }).then(function (data) {
+                    if (assignEmployeeModal) {
+                        assignEmployeeModal.classList.remove("show");
                     }
-                    window.location.reload();
-                }).catch(function () {
-                    alert("Could not assign employee.");
+
+                    var name = selectedEmployee.value || "employee";
+                    var count = (data && data.updated) ? data.updated : ids.length;
+                    var msg = count + " lead(s) assigned to " + name + " successfully.";
+
+                    if (typeof window.showCrmToast === "function") {
+                        window.showCrmToast("Assigned", msg);
+                    } else if (typeof Swal !== "undefined") {
+                        Swal.fire({
+                            icon: "success",
+                            title: "Assigned",
+                            text: msg,
+                            toast: true,
+                            position: "top-end",
+                            showConfirmButton: false,
+                            timer: 3000
+                        });
+                    } else {
+                        alert(msg);
+                    }
+
+                    setTimeout(function () {
+                        window.location.reload();
+                    }, 900);
+                }).catch(function (error) {
+                    alert(error && error.message ? error.message : "Could not assign employee.");
                 });
 
             }

@@ -6,7 +6,7 @@
     <style>
         @page {
             size: A4 portrait;
-            margin: 8mm 7mm;
+            margin: 12mm;
         }
         * {
             box-sizing: border-box;
@@ -15,7 +15,6 @@
             width: 100%;
             margin: 0;
             padding: 0;
-            overflow-x: hidden;
         }
         body, table, td, th, div {
             font-family: DejaVu Sans, sans-serif;
@@ -25,10 +24,13 @@
             font-size: 10px;
             line-height: 1.35;
             background: #fff;
+            padding: 0;
+            margin: 0;
         }
         table {
             border-collapse: collapse;
             width: 100%;
+            max-width: 100%;
         }
         td, th {
             vertical-align: top;
@@ -38,13 +40,13 @@
         .page {
             width: 100%;
             max-width: 100%;
-            margin: 0 auto;
-            padding: 4px 0;
+            margin: 0;
+            padding: 0;
             box-sizing: border-box;
-            overflow: hidden;
         }
         .layout {
             width: 100%;
+            max-width: 100%;
             table-layout: fixed;
             border-collapse: collapse;
         }
@@ -331,6 +333,13 @@
 </div>
 @endif
 
+@if(!empty($forPdf))
+{{-- Dompdf: table cell padding = visible margins on all sides (body padding gets clipped) --}}
+<table width="100%" cellspacing="0" cellpadding="0" style="width:100%; border:none; border-collapse:collapse; margin:0;">
+<tr>
+<td style="padding:24px 28px; border:none; vertical-align:top;">
+@endif
+
 @php
     $buyerAddressLines = collect([
         $quotation->mailing_address,
@@ -447,7 +456,21 @@
                     <tr>
                         <td colspan="2">
                             <div class="meta-val">Mode/Terms of Payment</div>
-                            <div>100% Advance / Net 15 days</div>
+                            <div>
+                                @if (($paymentStatus ?? 'pending') === 'paid')
+                                    Paid
+                                @elseif (($paymentStatus ?? 'pending') === 'refunded')
+                                    Refunded
+                                @else
+                                    Pending — 100% Advance / Net 15 days
+                                @endif
+                            </div>
+                        </td>
+                    </tr>
+                    <tr>
+                        <td colspan="2">
+                            <div class="meta-lbl">Payment Status</div>
+                            <div class="meta-val">{{ $paymentStatusLabel ?? (($paymentStatus ?? 'pending') === 'paid' ? 'Paid' : 'Pending') }}</div>
                         </td>
                     </tr>
                     <tr>
@@ -632,6 +655,12 @@
     <div class="foot-note">This is a Computer Generated Invoice</div>
 
 </div>
+
+@if(!empty($forPdf))
+</td>
+</tr>
+</table>
+@endif
 
 </body>
 </html>

@@ -30,6 +30,7 @@
         .qtable td { padding: 8px; border-bottom: 1px solid #e5eef2; font-size: 11px; }
         .summary td { font-weight: 600; }
         .total td { font-weight: 700; background: #f8fbfd; }
+        .amount-words { margin-top: 8px; font-size: 11px; }
         .terms { margin-top: 16px; font-size: 11px; line-height: 1.55; }
         .sign { margin-top: 18px; }
         .sign span, .sign strong { display: block; }
@@ -226,6 +227,8 @@
         </tr>
     </tbody>
 </table>
+
+<div class="amount-words"><strong>Amount in words:</strong> {{ $amtWords }}</div>
 
 <div class="terms">
     <p>

@@ -87,7 +87,7 @@ html {
 body {
     overflow-y: auto;
     -webkit-overflow-scrolling: touch;
-    font-family: "Baloo Bhai 2";
+    font-family: "Baloo Bhai 2"!important;
     background: #f4f7fb;
     color: #222
 }
@@ -315,7 +315,9 @@ input[type="number"] {
    Notification Item
 ========================================= */
 .side-notification {
-    display: block;
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
     padding: 18px 22px;
     border-bottom: 1px solid #edf0f3;
     text-decoration: none;
@@ -326,6 +328,29 @@ input[type="number"] {
 }
 .side-notification.unread {
     background: #fbfdff;
+}
+.side-notification-content {
+    flex: 1;
+    min-width: 0;
+    text-decoration: none;
+    color: inherit;
+}
+.fu-notif-del {
+    flex: 0 0 auto;
+    width: 28px;
+    height: 28px;
+    margin: -4px -6px 0 0;
+    border: 0;
+    border-radius: 6px;
+    background: transparent;
+    color: #94a3b8;
+    font-size: 20px;
+    line-height: 1;
+    cursor: pointer;
+}
+.fu-notif-del:hover {
+    background: #fee2e2;
+    color: #dc2626;
 }
 /* =========================================
    Notification Top
@@ -1489,6 +1514,55 @@ li.has-sub.open .arrow {
     color: #fff;
     background: #A88828
 }
+.crm-chat-row:nth-child(1) .crm-chat-avatar {
+    color: #fff;
+    background: #6750A4 !important;
+}
+
+.crm-chat-row:nth-child(2) .crm-chat-avatar {
+    color: #fff;
+    background: #37768B !important;
+}
+
+.crm-chat-row:nth-child(3) .crm-chat-avatar {
+    color: #fff;
+    background: #A88828 !important;
+}
+
+.crm-chat-row:nth-child(4) .crm-chat-avatar {
+    color: #fff;
+    background: #2871A8 !important;
+}
+
+.crm-chat-row:nth-child(5) .crm-chat-avatar {
+    color: #fff;
+    background: #9c2f63 !important;
+}
+
+.crm-chat-row:nth-child(6) .crm-chat-avatar {
+    color: #fff;
+    background: #28468B !important;
+}
+
+.crm-chat-row:nth-child(7) .crm-chat-avatar {
+    color: #fff;
+    background: #C00F0C !important;
+}
+
+.crm-chat-row:nth-child(8) .crm-chat-avatar {
+    color: #fff;
+    background: #6750A4 !important;
+}
+
+.crm-chat-row:nth-child(9) .crm-chat-avatar {
+    color: #fff;
+    background: #37768B !important;
+}
+
+.crm-chat-row:nth-child(10) .crm-chat-avatar {
+    color: #fff;
+    background: #A88828 !important;
+}
 .table-head {
     display: grid;
     grid-template-columns: 120px 2fr 2.3fr 125px 80px 135px;
@@ -2117,7 +2191,7 @@ table {
     display: inline-flex;
     align-items: center;
     gap: 6px;
-    padding: 8px 10px;
+    padding: 8px 20px;
     border: 1px solid #d9d9d9;
     border-radius: 999px;
     background: #fff;
@@ -2125,7 +2199,7 @@ table {
     text-decoration: none;
     font-size: var(--font-size-14px);
     font-weight: 500;
-    font-family: Arial, sans-serif;
+
     transition: all .3s ease
 }
 .back {
@@ -2163,6 +2237,7 @@ table {
     border-radius: 999px;
     padding: 7px 24px;
     font-size: var(--font-size-14px);
+    font-family: "Baloo Bhai 2";
     font-weight: 600;
     cursor: pointer;
     margin-top: -15px;
@@ -2255,7 +2330,7 @@ button.filter-btn.is-open {
 }
 .date-input input,
 .date-input select {
-    width: 100%;
+    width: 150px;
     height: 38px;
     box-sizing: border-box;
     padding: 0 38px 0 12px;

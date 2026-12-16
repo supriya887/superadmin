@@ -1,13 +1,10 @@
 @extends('superadmin.layouts.crm')
 
 @section('content')
+<main class="content">
     @php
         $items = $leadSources ?? ($sources ?? collect());
         $totalSourcesCount = $totalSources ?? (method_exists($items, 'total') ? $items->total() : $items->count());
-        $totalLeadsCount = $totalLeads ?? 788;
-        $topSourceName = $topLeadSource ?? 'Website';
-        $convRate = $conversionRate ?? '24.6%';
-        $monthLeads = $newLeadsThisMonth ?? 126;
     @endphp
 @include('superadmin.crm.crmsetting.partials.sidebar')
     
@@ -221,4 +218,5 @@
             });
         });
     </script>
+</main>
 @endsection

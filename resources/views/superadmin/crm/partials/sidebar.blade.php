@@ -56,6 +56,20 @@
             </a>
         </li>
 
+        <!-- Discount Approval — Admin / Super Admin or explicitly permitted -->
+        {{-- @if (\App\Support\CrmPermissions::canApproveDiscount(auth('crm')->user()))
+        <li class="dashboard {{ request()->routeIs('crm.discount-approval') ? 'active' : '' }}">
+            <a href="{{ route('crm.discount-approval', ['status' => 'pending']) }}">
+                <div class="left">
+                    <div class="icon">
+                        <i data-lucide="badge-percent"></i>
+                    </div>
+                    <span>Discount Approval</span>
+                </div>
+            </a>
+        </li>
+        @endif --}}
+
         <!-- CRM Deals -->
         <li class="dashboard {{ request()->routeIs('crm.deals*') ? 'active' : '' }}">
             <a href="{{ route('crm.deals') }}">
@@ -78,7 +92,7 @@
 
 
         <!-- Manage -->
-        <li class="has-sub {{ request()->routeIs('crm.employees', 'crm.employee.*', 'crm.lead-sources.*', 'crm.lead-status.*', 'crm.lead-priority.*', 'crm.lead-bifurcation.*', 'crm.designation.*', 'crm.providers', 'crm.providers.*', 'crm.crm-settings') ? 'active' : '' }}">
+        <li class="has-sub {{ request()->routeIs('crm.employees', 'crm.employee.*', 'crm.lead-sources.*', 'crm.lead-status.*', 'crm.lead-priority.*', 'crm.lead-bifurcation.*', 'crm.designation.*', 'crm.company-profile.*', 'crm.providers', 'crm.providers.*', 'crm.crm-settings') ? 'active' : '' }}">
             <a href="javascript:void(0)">
                 <div class="left">
                     <div class="icon">
@@ -102,7 +116,7 @@
                 </li>
 
                 <li>
-                    <a href="{{ route('crm.lead-sources.index') }}">
+                    <a href="{{ route('crm.settings') }}">
                         <span>CRM Settings</span>
                     </a>
                 </li>

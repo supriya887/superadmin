@@ -1,6 +1,7 @@
 @extends('superadmin.layouts.crm')
 
 @section('content')
+<main class="content">
 @php
 $searchQuery = request('search');
 $statusQuery = request('status');
@@ -234,11 +235,11 @@ $avatarColors = ['purple', 'blue', 'teal', 'orange', 'green'];
                         @forelse ($employees as $item)
                         @php
                         $id = 'EMP' . str_pad($item->id, 4, '0', STR_PAD_LEFT);
-                        $name = $item->name ?? 'â€”';
+                        $name = $item->name ?? '—';
                         $rawRole = $item->role ?? '';
-                        $role = $roleTitles[$rawRole] ?? ucwords(str_replace('_', ' ', $rawRole ?: 'â€”'));
-                        $email = $item->email ?? 'â€”';
-                        $phone = $item->mobile ?? 'â€”';
+                        $role = $roleTitles[$rawRole] ?? ucwords(str_replace('_', ' ', $rawRole ?: '—'));
+                        $email = $item->email ?? '—';
+                        $phone = $item->mobile ?? '—';
                         $status = $item->status ?? 'active';
                         $initial = strtoupper(substr(trim($name), 0, 1)) ?: 'E';
                         $colorIndex = crc32($name) % count($avatarColors);
@@ -264,7 +265,7 @@ $avatarColors = ['purple', 'blue', 'teal', 'orange', 'green'];
                                     <p>
                                         {{ $role }}
                                         @if (strtolower((string) $rawRole) === 'executive')
-                                        Â· <a href="{{ route('crm.leads', ['assigned_to' => $name]) }}">{{ (int) ($item->leads_count ?? 0) }} Leads</a>
+                                        · <a href="{{ route('crm.leads', ['assigned_to' => $name]) }}">{{ (int) ($item->leads_count ?? 0) }} Leads</a>
                                         @endif
                                     </p>
                                 </div>
@@ -293,6 +294,10 @@ $avatarColors = ['purple', 'blue', 'teal', 'orange', 'green'];
                                     <a href="{{ Route::has('crm.employee.edit') ? route('crm.employee.edit', $item->id) : '#' }}"
                                         class="action-btn" title="Edit Employee">
                                         <i data-lucide="square-pen"></i>
+                                    </a>
+                                    <a href="{{ route('crm.employee.permissions', ['employee_id' => $item->id, 'role' => $rawRole ?: null]) }}"
+                                        class="action-btn" title="Employee Permissions">
+                                        <i data-lucide="shield"></i>
                                     </a>
                                     <a href="{{ route('crm.employee.view', ['id' => $item->id]) }}" class="action-btn"
                                         title="View Employee Details">
@@ -436,4 +441,5 @@ $avatarColors = ['purple', 'blue', 'teal', 'orange', 'green'];
         }
     });
 </script>
+</main>
 @endsection

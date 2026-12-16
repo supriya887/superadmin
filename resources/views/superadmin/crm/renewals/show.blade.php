@@ -1,6 +1,7 @@
 @extends('superadmin.layouts.crm')
 
 @section('content')
+<main class="content">
 @php
     $company = $row['company_name'] ?: $row['name'] ?: 'Customer';
     $initial = strtoupper(substr($company, 0, 1));
@@ -121,4 +122,5 @@
         </ol>
     </aside>
 </div>
+</main>
 @endsection

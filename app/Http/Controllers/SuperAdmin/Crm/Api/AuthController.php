@@ -3,9 +3,14 @@
 namespace App\Http\Controllers\SuperAdmin\Crm\Api;
 
 use App\Http\Controllers\Controller;
-use App\Models\CrmEmployeePermission;
+use App\Http\Controllers\SuperAdmin\Crm\ChatController as CrmChatController;
+use App\Http\Controllers\SuperAdmin\Crm\CrmSetting\CompanyProfileController;
 use App\Models\CrmPersonalAccessToken;
 use App\Models\CrmUser;
+use App\Models\Lead;
+use App\Support\CrmPermissions;
+use App\Traits\ScopesCrmOwnData;
+use Carbon\Carbon;
 use Illuminate\Auth\Events\PasswordReset;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Hash;
@@ -17,11 +22,17 @@ use Laravel\Sanctum\NewAccessToken;
 
 class AuthController extends Controller
 {
+    use ScopesCrmOwnData;
+
     public function login(Request $request)
     {
         $request->validate([
             'email' => 'required|email',
             'password' => 'required|string|min:6',
+            // Frontend: web | app (also accepts platform / device)
+            'source' => 'nullable|string|in:web,app',
+            'platform' => 'nullable|string|in:web,app',
+            'device' => 'nullable|string|in:web,app',
         ]);
 
         $email = strtolower(trim($request->email));
@@ -55,6 +66,12 @@ class AuthController extends Controller
             ? ucwords(str_replace('_', ' ', $role))
             : null;
 
+        if ($role !== '') {
+            CrmPermissions::ensureRoleDefaults([$role]);
+        }
+
+        $companyLogoUrl = $this->companyLogoPayload()['url'] ?? null;
+
         return response()->json([
             'success' => true,
             'message' => 'Login successful.',
@@ -68,15 +85,36 @@ class AuthController extends Controller
                     'role' => $role !== '' ? $role : null,
                     'role_label' => $roleLabel,
                     'status' => $user->status,
+                    'shift_start' => substr((string) ($user->shift_start ?? \App\Models\CrmAttendanceSession::DUTY_START), 0, 5),
+                    'shift_end' => substr((string) ($user->shift_end ?? \App\Models\CrmAttendanceSession::DUTY_END), 0, 5),
                 ],
                 // Auth user's role with permissions (CRM header / menu)
                 'role' => $role !== '' ? $role : null,
                 'role_label' => $roleLabel,
                 'permissions' => $this->loginPermissionsForUser($user),
+                // Quick flags for React menus
+                // Tab under Quotations
+                // Quotations → Discount Status tab (employees)
+                'can_discount_status' => CrmPermissions::canViewDiscountStatus($user),
+                // Sidebar Discount Approval (Admin only)
+                'can_discount_approval' => CrmPermissions::canApproveDiscount($user),
+                'can_send_invoice' => CrmPermissions::canSendInvoice($user),
+                'can_crm_deals' => CrmPermissions::allows($user, 'crm_deals', 'view'),
+                'company_logo' => $companyLogoUrl,
+                'company_logo_url' => $companyLogoUrl,
                 'token' => $token->plainTextToken,
                 'token_type' => 'Bearer',
+                // Pusher bootstrap for chat (no separate realtime-config API)
+                'chat_realtime' => app(CrmChatController::class)->realtimeConfig(),
             ],
         ]);
+    }
+
+    protected function loginCanDiscountApproval(CrmUser $user): bool
+    {
+        // Sidebar only — not the Quotations tab
+        return CrmPermissions::allows($user, 'discount_approval', 'view')
+            || CrmPermissions::canApproveDiscount($user);
     }
 
     /**
@@ -87,105 +125,22 @@ class AuthController extends Controller
      */
     protected function loginPermissionsForUser(CrmUser $user): array
     {
-        $role = trim((string) ($user->role ?? ''));
-        $saved = [];
-        if ($role !== '') {
-            $saved = CrmEmployeePermission::query()
-                ->where('role', $role)
-                ->first()?->permissions ?? [];
-        }
-
-        $roleMatrix = $this->crmPermissionMatrix($saved);
-        $override = $saved['_employee_overrides'][(string) $user->id] ?? null;
-        $matrix = is_array($override)
-            ? $this->crmPermissionMatrix(array_replace_recursive($roleMatrix, $override))
-            : $roleMatrix;
-
-        $rows = [];
-        $moduleId = 1;
-        foreach ($this->crmPermissionCatalog() as $groupKey => $group) {
-            foreach ($group['items'] as $itemKey => $itemName) {
-                $flags = $matrix[$groupKey][$itemKey] ?? [];
-                $rows[] = [
-                    'module_id' => $moduleId++,
-                    'module_key' => (string) $itemKey,
-                    'module_name' => (string) $itemName,
-                    'group_name' => (string) $group['label'],
-                    'role' => $role !== '' ? $role : null,
-                    'is_visible_view' => true,
-                    'is_visible_add' => true,
-                    'is_visible_edit' => true,
-                    'is_visible_delete' => true,
-                    'can_view' => (bool) ($flags['view'] ?? false),
-                    'can_add' => (bool) ($flags['add'] ?? false),
-                    'can_edit' => (bool) ($flags['edit'] ?? false),
-                    'can_delete' => (bool) ($flags['delete'] ?? false),
-                ];
-            }
-        }
-
-        return $rows;
+        return CrmPermissions::loginRows($user);
     }
 
-    /**
-     * Same CRM modules as Employee Permissions screen.
-     *
-     * @return array<string, array{label: string, items: array<string, string>}>
-     */
     protected function crmPermissionCatalog(): array
     {
-        // Same minimal set as EmployeeController::permissionModules()
-        return [
-            'dashboard' => ['label' => 'Dashboard', 'items' => [
-                'dashboard' => 'Dashboard',
-            ]],
-            'leads' => ['label' => 'Leads', 'items' => [
-                'leads' => 'Leads',
-                'jd_leads' => 'JD Leads',
-                'exhibition_leads' => 'Exhibition Leads',
-                'import_leads' => 'Import Leads',
-            ]],
-            'follow_up' => ['label' => 'Follow Up', 'items' => [
-                'follow_ups' => 'Follow Ups',
-            ]],
-            'quotations' => ['label' => 'Quotations', 'items' => [
-                'quotations' => 'Quotations',
-                'discount_approval' => 'Discount Approval',
-                'update_status_of_invoice_and_quotation' => 'Update Status of Invoice and Quotation',
-            ]],
-            'deals' => ['label' => 'CRM Deals', 'items' => [
-                'crm_deals' => 'CRM Deals',
-            ]],
-            'reports' => ['label' => 'Reports', 'items' => [
-                'reports' => 'Reports',
-            ]],
-            'manage' => ['label' => 'Manage', 'items' => [
-                'employees' => 'Employees',
-                'employee_permissions' => 'Employee Permissions',
-                'attendance_overview' => 'Attendance Overview',
-                'services_providers' => 'Services & Providers',
-                'crm_settings' => 'CRM Settings',
-            ]],
-        ];
+        return CrmPermissions::catalog();
     }
 
-    /**
-     * @param  array<string, mixed>  $values
-     * @return array<string, array<string, array<string, bool>>>
-     */
-    protected function crmPermissionMatrix(array $values = []): array
+    protected function crmPermissionMatrix(array $values = [], bool $default = true): array
     {
-        $permissions = [];
-        foreach ($this->crmPermissionCatalog() as $groupKey => $group) {
-            foreach ($group['items'] as $itemKey => $itemLabel) {
-                foreach (['view', 'add', 'edit', 'delete'] as $action) {
-                    $permissions[$groupKey][$itemKey][$action] =
-                        (bool) ($values[$groupKey][$itemKey][$action] ?? false);
-                }
-            }
-        }
+        return CrmPermissions::matrix($values, $default);
+    }
 
-        return $permissions;
+    protected function crmResolvePermissions(array $saved, $employeeId = null, ?string $role = null): array
+    {
+        return CrmPermissions::resolve($role, $employeeId, $saved);
     }
 
     /**
@@ -216,7 +171,20 @@ class AuthController extends Controller
     public function logout(Request $request)
     {
         try {
+            $user = $request->user();
             $accessToken = CrmPersonalAccessToken::findFromRequest($request);
+
+            if (!$accessToken && $user && method_exists($user, 'currentAccessToken')) {
+                $current = $user->currentAccessToken();
+                if ($current instanceof CrmPersonalAccessToken) {
+                    $accessToken = $current;
+                }
+            }
+
+            $userId = $accessToken
+                ? (int) $accessToken->tokenable_id
+                : ($user ? (int) $user->getKey() : null);
+            $logoutAt = now();
 
             if ($accessToken) {
                 $accessToken->delete();
@@ -225,7 +193,12 @@ class AuthController extends Controller
             return response()->json([
                 'success' => true,
                 'message' => 'Logged out successfully.',
-                'data' => null,
+                'data' => [
+                    'user_id' => $userId,
+                    'logout_at' => $logoutAt ? $logoutAt->toIso8601String() : now()->toIso8601String(),
+                    'logout_time' => ($logoutAt ?: now())->format('h:i A'),
+                    'logout_date' => ($logoutAt ?: now())->format('d M Y'),
+                ],
             ], 200);
 
         } catch (\Exception $e) {
@@ -404,11 +377,28 @@ class AuthController extends Controller
                 ], 401);
             }
 
+            $logo = $this->companyLogoPayload();
+            $companyProfile = $this->companyProfileSummary();
+
+            $profile = $this->profilePayload($user);
+
             return response()->json([
                 'success' => true,
                 'message' => 'Profile retrieved successfully.',
                 'data' => [
-                    'profile' => $this->profilePayload($user),
+                    'profile' => $profile,
+                    'followups_count' => (int) ($profile['followups_count'] ?? 0),
+                    'followups' => $profile['followups'] ?? [
+                        'overdue' => 0,
+                        'today' => 0,
+                        'total' => 0,
+                        'all' => 0,
+                    ],
+                    'company_logo' => $logo['url'] ?? null,
+                    'company_logo_url' => $logo['url'] ?? null,
+                    'logo' => $logo,
+                    'company_profile' => $companyProfile,
+                    'request' => $this->profileUpdateRequestSchema(),
                 ],
             ], 200);
 
@@ -491,6 +481,7 @@ class AuthController extends Controller
                 'message' => 'Nothing to update. Send name or avatar. Email and number cannot be changed.',
                 'data' => [
                     'profile' => $this->profilePayload($user),
+                    'request' => $this->profileUpdateRequestSchema(),
                 ],
             ], 422);
         }
@@ -502,6 +493,8 @@ class AuthController extends Controller
             'message' => 'Profile updated successfully.',
             'data' => [
                 'profile' => $this->profilePayload($user->fresh()),
+                'company_profile' => $this->companyProfileSummary(),
+                'request' => $this->profileUpdateRequestSchema(),
             ],
         ]);
     }
@@ -623,6 +616,8 @@ class AuthController extends Controller
     protected function profilePayload(CrmUser $user): array
     {
         $role = trim((string) ($user->role ?? ''));
+        $logo = $this->companyLogoPayload();
+        $followups = $this->followupsCountForUser($user);
 
         return [
             'id' => $user->id,
@@ -635,13 +630,142 @@ class AuthController extends Controller
             'status' => $user->status,
             'manager' => $user->manager,
             'max_quot_discount' => $user->max_quot_discount,
+            'shift_start' => substr((string) ($user->shift_start ?? \App\Models\CrmAttendanceSession::DUTY_START), 0, 5),
+            'shift_end' => substr((string) ($user->shift_end ?? \App\Models\CrmAttendanceSession::DUTY_END), 0, 5),
             'jd_lead_assign' => $user->jd_lead_assign,
+            'permissions' => $this->loginPermissionsForUser($user),
+            'can_discount_status' => CrmPermissions::canViewDiscountStatus($user),
+            'can_discount_approval' => CrmPermissions::canApproveDiscount($user),
+            'can_send_invoice' => CrmPermissions::canSendInvoice($user),
+            'can_crm_deals' => CrmPermissions::allows($user, 'crm_deals', 'view'),
+            // Sidebar-style badge: overdue + today (scoped to own / team)
+            'followups_count' => $followups['total'],
+            'followups' => $followups,
             'avatar' => $user->avatar ?: $user->profile_image,
             'avatar_url' => $user->avatar_url,
+            'company_logo' => $logo['url'] ?? null,
+            'company_logo_url' => $logo['url'] ?? null,
+            'logo' => $logo,
+            'company_profile' => $this->companyProfileSummary(),
             'last_login_at' => $user->last_login_at,
             'ip_address' => $user->ip_address,
             'created_at' => $user->created_at,
         ];
+    }
+
+    /** Company logo + PDF summary for profile responses. */
+    protected function companyProfileSummary(): array
+    {
+        $logo = $this->companyLogoPayload();
+
+        return [
+            'logo' => [
+                'exists' => (bool) ($logo['exists'] ?? false),
+                'is_custom' => (bool) ($logo['is_custom'] ?? false),
+                'name' => $logo['name'] ?? null,
+                'url' => $logo['url'] ?? null,
+                'updated_at' => $logo['updated_at'] ?? null,
+                'source' => $logo['source'] ?? null,
+            ],
+            'pdf' => [
+                'exists' => (bool) CompanyProfileController::absolutePath(),
+                'name' => CompanyProfileController::downloadName(),
+                'url' => CompanyProfileController::publicUrl(),
+                'download_name' => CompanyProfileController::downloadName(),
+                'extension' => 'pdf',
+                'mime' => 'application/pdf',
+                'public_url' => CompanyProfileController::publicUrl(),
+            ],
+            'manage_url' => url('/api/crm/settings/company-profile'),
+        ];
+    }
+
+    /** Multipart / JSON keys for POST /api/crm/profile/update. */
+    protected function profileUpdateRequestSchema(): array
+    {
+        return [
+            'method' => 'POST',
+            'url' => url('/api/crm/profile/update'),
+            'content_type' => 'multipart/form-data (or JSON if no file)',
+            'fields' => [
+                [
+                    'key' => 'name',
+                    'type' => 'text',
+                    'required' => false,
+                    'max' => 255,
+                ],
+                [
+                    'key' => 'avatar',
+                    'type' => 'file',
+                    'required' => false,
+                    'aliases' => ['profile_image'],
+                    'mimes' => ['jpeg', 'png', 'jpg', 'gif', 'webp', 'svg'],
+                    'max_mb' => 5,
+                ],
+            ],
+            'readonly' => ['email', 'mobile', 'number'],
+            'notes' => 'Email and number cannot be changed. Send name and/or avatar.',
+        ];
+    }
+
+    /**
+     * Follow-up badge counts for profile (same scope as CRM follow-ups list).
+     *
+     * @return array{overdue:int,today:int,total:int,all:int}
+     */
+    protected function followupsCountForUser(CrmUser $user): array
+    {
+        try {
+            $tz = (string) (config('app.timezone') ?: 'Asia/Kolkata');
+            $todayStart = Carbon::now($tz)->startOfDay();
+            $todayEnd = Carbon::now($tz)->endOfDay();
+
+            $query = Lead::query()->whereNotNull('follow_up_date');
+            if ($this->crmSeesAll($user)) {
+                // all records
+            } elseif ($this->crmSeesTeam($user)) {
+                $query->forTeam($user);
+            } else {
+                $query->forEmployee($user);
+            }
+
+            $overdue = (clone $query)->where('follow_up_date', '<', $todayStart)->count();
+            $today = (clone $query)->whereBetween('follow_up_date', [$todayStart, $todayEnd])->count();
+            $all = (clone $query)->count();
+
+            return [
+                'overdue' => $overdue,
+                'today' => $today,
+                'total' => $overdue + $today,
+                'all' => $all,
+            ];
+        } catch (\Throwable $e) {
+            Log::warning('CRM profile followups count failed', ['error' => $e->getMessage()]);
+
+            return [
+                'overdue' => 0,
+                'today' => 0,
+                'total' => 0,
+                'all' => 0,
+            ];
+        }
+    }
+
+    /** CRM company branding logo (settings upload or default). */
+    protected function companyLogoPayload(): array
+    {
+        try {
+            return CompanyProfileController::logoPayload();
+        } catch (\Throwable $e) {
+            return [
+                'exists' => false,
+                'is_custom' => false,
+                'url' => CompanyProfileController::logoPublicUrl(),
+                'name' => null,
+                'updated_at' => null,
+                'source' => null,
+            ];
+        }
     }
 
     protected function accountPayload(CrmUser $user): array

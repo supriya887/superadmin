@@ -2,9 +2,10 @@
 $pageQuotation = $pageQuotation ?? $quotation;
 $pageSheets = $pageSheets ?? $sheets;
 $isOpen = $isOpen ?? true;
-$showArrow = $showArrow ?? false;
+$showArrow = true; // always — single quote or many versions
+$multiVersion = $multiVersion ?? false;
 $pageLatest = $pageLatest ?? false;
-$logo = $logo ?? asset('superadmin/crm/images/logo.png');
+$logo = $logo ?? \App\Http\Controllers\SuperAdmin\Crm\CrmSetting\CompanyProfileController::logoPublicUrl();
 $validDate = optional($pageQuotation->valid_date)->format('d F Y') ?: optional($pageQuotation->created_at)->format('d F Y');
 $createdDate = optional($pageQuotation->created_at)->format('d F Y');
 $cityLine = collect([
@@ -94,31 +95,30 @@ $waLink = $waPhone !== '' ? ('https://wa.me/' . $waCode . $waPhone . '?text=' . 
         </div>
     </div>
 
-    <div class="quotation-header quotation-toggle">
+    <div class="quotation-header quotation-toggle has-arrow" data-toggle-quote="1">
 
         <div class="quotation-number">
             <span>Quotation No :</span>
             <strong>{{ $pageQuotation->quotation_no }}</strong>
             <small>{{ $createdDate }}</small>
-
-
         </div>
 
         <div class="quotation-company">
             Tizzy Cloud Computing Private Limited
-
         </div>
 
         <div class="quotation-logo">
             <img src="{{ $logo }}" alt="Tizzy Cloud Group">
-            @if($showArrow)
-            <div class="quotation-arrow">
-                <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
-                    <path d="M6 9l6 6 6-6" />
-                </svg>
-            </div>
-            @endif
         </div>
+
+        {{-- Always show: open / collapse this quotation --}}
+        <span class="quotation-arrow" role="button" tabindex="0"
+            aria-label="{{ $isOpen ? 'Collapse quotation' : 'Open quotation' }}"
+            title="{{ $isOpen ? 'Collapse quotation' : 'Open quotation' }}">
+            <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M9 18l6-6-6-6" />
+            </svg>
+        </span>
 
     </div>
 
@@ -259,7 +259,7 @@ $waLink = $waPhone !== '' ? ('https://wa.me/' . $waCode . $waPhone . '?text=' . 
         <div class="quotation-terms">
             <p>
                 This quotation is valid till {{ $validDate }}. All Orders and payments will be in favour
-                of ‘Tizzy Cloud Computing Private Limited’. Price quoted is exclusive of 18% GST.
+                of ‘Tizzy Cloud Computing Private Limited’. Price quoted is inclusive of 18% GST.
                 Payment term is 100% Advance. Activation/Transfer/Renewal within 3-5 working days.
                 License term is {{ $periodMeta['period'] }} commitment &amp; payment.
             </p>
@@ -288,10 +288,15 @@ $waLink = $waPhone !== '' ? ('https://wa.me/' . $waCode . $waPhone . '?text=' . 
         </div>
 
         <div class="quotation-actions">
-            @if(empty($isLocked))
-            <button type="button" data-modal-open="sendDiscountModal">
+            @php
+                $pageDiscountStatus = strtolower(trim((string) ($pageQuotation->discount_status ?? '')));
+                $canResendDiscount = empty($isLocked) && $pageDiscountStatus !== 'pending';
+            @endphp
+            @if($canResendDiscount)
+            <button type="button" data-modal-open="sendDiscountModal"
+                onclick="var f=document.getElementById('sendDiscountForm'); if(f){f.action='{{ url('/crm/quotations/'.$pageQuotation->id.'/discount-request') }}';} var qid=document.getElementById('sendDiscountQuotationId'); if(qid){qid.value='{{ $pageQuotation->id }}';}">
                 <i data-lucide="corner-up-right"></i>
-                Send For More Discount
+                {{ $pageDiscountStatus === 'rejected' ? 'Send Discount Approval Again' : 'Send For More Discount' }}
             </button>
             @endif
             <button type="button" onclick="window.location.href='{{ route('crm.quotations.download', $pageQuotation) }}'">
@@ -304,7 +309,7 @@ $waLink = $waPhone !== '' ? ('https://wa.me/' . $waCode . $waPhone . '?text=' . 
                 Edit
             </button>
             @endif
-            @if($pageLatest && empty($isLocked))
+            @if($pageLatest && empty($isLocked) && $quoteNow !== 'approved')
             @php
                 $sentList = $pageQuotation->sent_emails ?? [];
                 $sentList = is_array($sentList) ? $sentList : [];

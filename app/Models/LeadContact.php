@@ -16,6 +16,7 @@ class LeadContact extends Model
         'designation',
         'email',
         'mobile',
+        'mobile_code',
     ];
 
     public function lead()

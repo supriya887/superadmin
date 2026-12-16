@@ -1,4 +1,4 @@
-@extends('superadmin.layouts.app')
+@extends('superadmin.layouts.crm')
 
 @php
     $converted = !empty($converted);
@@ -11,16 +11,17 @@
         ? ($statusOk ? 'Active' : ucfirst($status ?: 'Pending'))
         : 'Pending';
     $lead = optional($quotation)->lead;
-    $mobile = $lead->mobile ?? null;
+    $contact = collect(optional($lead)->contacts)->firstWhere('email', optional($quotation)->email);
+    $mobile = optional($quotation)->mobile ?: (optional($contact)->mobile ?: optional($lead)->mobile);
     $gstin = optional($quotation)->gstin;
     $hasPoData = !empty($order->po_mode ?? null) || !empty($order->po_number ?? null) || !empty($order->po_document_url ?? null);
     $modeLabel = strtolower((string) ($order->po_mode ?? ''));
     $poDone = $hasPoData;
-    // Flow: 1) Generate/Upload PO → 2) Activate (Placed)
+    // Flow: 1) Generate/Upload PO → 2) Activate (Order Placed)
     $placedDone = $converted && $statusOk;
     $poSteps = [
         ['label' => 'PO', 'done' => $poDone],
-        ['label' => 'Placed', 'done' => $placedDone],
+        ['label' => 'Order Placed', 'done' => $placedDone],
     ];
     $address = collect([
         optional($quotation)->mailing_address,
@@ -31,24 +32,91 @@
     ])->filter()->implode(', ');
     $totals = is_array($totals ?? null) ? $totals : [];
     $grandTotal = (float) ($totals['grand_total'] ?? $order->total_amount ?? 0);
+    $crmUser = auth('crm')->user();
+    $canSendInvoice = \App\Support\CrmPermissions::canSendInvoice($crmUser);
+    $isAccountTeam = $crmUser && (
+        \App\Support\CrmPermissions::roleFamily($crmUser->role ?? null) === 'account_team'
+        || \App\Support\CrmPermissions::isAdminRole($crmUser->role ?? null)
+    );
+    // Account Manager/Admin → tax; others → proforma
+    $defaultInvoiceType = $isAccountTeam ? 'tax' : 'proforma';
+    $sendInvoiceEmail = strtolower(trim((string) (optional($quotation)->email ?: ($order->email ?? ''))));
 @endphp
 
 @push('styles')
+{{-- This page uses Bootstrap/Tabler classes; CRM layout alone does not load them. --}}
+<link href="{{ asset('superadmin/css/vendors.min.css') }}" rel="stylesheet" type="text/css" />
+<link href="{{ asset('superadmin/css/app.min.css') }}" rel="stylesheet" type="text/css" />
 <style>
-    .od-label { font-size: .75rem; color: #6c757d; margin-bottom: .15rem; }
-    .od-value { font-weight: 500; word-break: break-word; }
-    .od-step-dot {
+    /* Tabler/Bootstrap reboot fights CRM chrome — keep sidebar/header intact */
+    aside.sidebar ul {
+        padding-left: 0;
+        margin-bottom: 0;
+    }
+    aside.sidebar svg.lucide,
+    .header svg.lucide,
+    .sidebar-toggle svg.lucide {
+        width: 24px;
+        height: 24px;
+        max-width: none;
+        overflow: visible;
+    }
+    aside.sidebar .left svg.lucide {
+        width: 100%;
+        height: auto;
+    }
+    aside.sidebar .icon svg.lucide {
+        width: 18px;
+        height: 18px;
+    }
+    aside.sidebar a {
+        width: 100%;
+        max-width: none;
+        text-decoration: none;
+    }
+    aside.sidebar h5.menu-title {
+        font-size: 12px;
+    }
+
+    .deal-order-page .od-label { font-size: .75rem; color: #6c757d; margin-bottom: .15rem; }
+    .deal-order-page .od-value { font-weight: 500; word-break: break-word; }
+    .deal-order-page .od-step-dot {
         width: 26px; height: 26px; border-radius: 50%;
         display: inline-flex; align-items: center; justify-content: center;
         font-size: .75rem; font-weight: 700;
         background: #ced4da; color: #6c757d;
     }
-    .od-step-dot.done { background: #1e58b4; color: #fff; }
+    .deal-order-page .od-step-dot.done { background: #1e58b4; color: #fff; }
+    .deal-order-page .card {
+        background: #fff;
+        border-radius: 12px;
+    }
+    .deal-order-page .card-body { padding: 1.25rem; }
+    .deal-order-page .table > :not(caption) > * > * {
+        padding: .65rem .75rem;
+        vertical-align: middle;
+    }
+    .deal-order-page .deal-split {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 1rem;
+        align-items: stretch;
+    }
+    .deal-order-page .deal-split > .deal-customer,
+    .deal-order-page .deal-split > .deal-items {
+        flex: 1 1 320px;
+        min-width: 0;
+    }
+    @media (min-width: 992px) {
+        .deal-order-page .deal-split > .deal-customer { flex: 0 0 38%; max-width: 38%; }
+        .deal-order-page .deal-split > .deal-items { flex: 1 1 0; max-width: 62%; }
+    }
 </style>
 @endpush
 
 @section('content')
-<div class="row">
+<main class="content deal-order-page">
+    <div class="row">
     <div class="col-12 mt-2">
         <div class="page-title-box d-flex flex-wrap align-items-center justify-content-between gap-2">
             <div>
@@ -130,9 +198,24 @@
                             <a href="{{ route('crm.quotations.serve', $quotation) }}" target="_blank" rel="noopener" class="btn btn-sm btn-outline-primary">
                                 <i class="ti ti-file-text me-1"></i> View Quotation
                             </a>
-                            <a href="{{ route('crm.quotations.invoice', $quotation) }}" target="_blank" rel="noopener" class="btn btn-sm btn-primary">
-                                <i class="ti ti-file-invoice me-1"></i> View Invoice
-                            </a>
+                            @if($isAccountTeam)
+                                <a href="{{ route('crm.quotations.invoice', ['quotation' => $quotation, 'type' => 'tax']) }}" target="_blank" rel="noopener" class="btn btn-sm btn-primary">
+                                    <i class="ti ti-file-invoice me-1"></i> Tax Invoice
+                                </a>
+                                <a href="{{ route('crm.quotations.invoice', ['quotation' => $quotation, 'type' => 'proforma']) }}" target="_blank" rel="noopener" class="btn btn-sm btn-outline-primary">
+                                    <i class="ti ti-file-invoice me-1"></i> Proforma
+                                </a>
+                            @else
+                                {{-- Same "View Invoice" control as before; opens proforma for non–account managers --}}
+                                <a href="{{ route('crm.quotations.invoice', ['quotation' => $quotation, 'type' => 'proforma']) }}" target="_blank" rel="noopener" class="btn btn-sm btn-primary">
+                                    <i class="ti ti-file-invoice me-1"></i> View Invoice
+                                </a>
+                            @endif
+                            @if($canSendInvoice)
+                            <button type="button" class="btn btn-sm btn-success" data-bs-toggle="modal" data-bs-target="#dealSendInvoiceModal">
+                                <i class="ti ti-mail me-1"></i> Send Invoice
+                            </button>
+                            @endif
                         @endif
                     </div>
                 </div>
@@ -189,104 +272,110 @@
         </div>
     </div>
 
-    <div class="col-lg-5 mb-3">
-        <div class="card border-0 shadow-sm h-100">
-            <div class="card-body">
-                <h6 class="mb-3">Customer</h6>
-                <div class="fw-semibold fs-5 mb-1">{{ $order->customer_name ?: '—' }}</div>
-                <div class="small text-muted mb-3">{{ $order->company_name ?: '—' }}</div>
-                <div class="row g-3">
-                    <div class="col-sm-6">
-                        <div class="od-label">Email</div>
-                        <div class="od-value">{{ $order->email ?: '—' }}</div>
-                    </div>
-                    <div class="col-sm-6">
-                        <div class="od-label">Mobile</div>
-                        <div class="od-value">{{ $mobile ?: '—' }}</div>
-                    </div>
-                    <div class="col-sm-6">
-                        <div class="od-label">Company</div>
-                        <div class="od-value">{{ $order->company_name ?: '—' }}</div>
-                    </div>
-                    <div class="col-sm-6">
-                        <div class="od-label">GSTIN</div>
-                        <div class="od-value">{{ $gstin ?: '—' }}</div>
-                    </div>
-                    <div class="col-12">
-                        <div class="od-label">Billing address</div>
-                        <div class="od-value">{{ $address !== '' ? $address : '—' }}</div>
+    <div class="col-12 mb-3">
+        <div class="deal-split">
+            <div class="deal-customer">
+                <div class="card border-0 shadow-sm h-100">
+                    <div class="card-body">
+                        <h6 class="mb-3">Customer</h6>
+                        <div class="fw-semibold fs-5 mb-1">
+                            {{ $quotation ? ($quotation->contactNameWithSalutation() ?: ($order->customer_name ?: '—')) : ($order->customer_name ?: '—') }}
+                        </div>
+                        <div class="small text-muted mb-3">{{ $order->company_name ?: '—' }}</div>
+                        <div class="row g-3">
+                            <div class="col-sm-6">
+                                <div class="od-label">Email</div>
+                                <div class="od-value">{{ $order->email ?: '—' }}</div>
+                            </div>
+                            <div class="col-sm-6">
+                                <div class="od-label">Mobile</div>
+                                <div class="od-value">{{ $mobile ?: '—' }}</div>
+                            </div>
+                            <div class="col-sm-6">
+                                <div class="od-label">Company</div>
+                                <div class="od-value">{{ $order->company_name ?: '—' }}</div>
+                            </div>
+                            <div class="col-sm-6">
+                                <div class="od-label">GSTIN</div>
+                                <div class="od-value">{{ $gstin ?: '—' }}</div>
+                            </div>
+                            <div class="col-12">
+                                <div class="od-label">Billing address</div>
+                                <div class="od-value">{{ $address !== '' ? $address : '—' }}</div>
+                            </div>
+                        </div>
                     </div>
                 </div>
             </div>
-        </div>
-    </div>
 
-    <div class="col-lg-7 mb-3">
-        <div class="card border-0 shadow-sm h-100">
-            <div class="card-body">
-                <h6 class="mb-3">Order Items</h6>
-                <div class="table-responsive">
-                    <table class="table table-sm table-hover align-middle mb-0">
-                        <thead class="table-light">
-                            <tr>
-                                <th>Item</th>
-                                <th>Description</th>
-                                <th class="text-end">Qty</th>
-                                <th class="text-end">Unit Price</th>
-                                <th class="text-end">Total</th>
-                            </tr>
-                        </thead>
-                        <tbody>
-                            @forelse ($items as $item)
-                                <tr>
-                                    <td>{{ $item['name'] }}</td>
-                                    <td class="text-muted">{{ $item['description'] ?: '—' }}</td>
-                                    <td class="text-end">{{ (int) $item['quantity'] }}</td>
-                                    <td class="text-end">₹{{ number_format((float) $item['unit_price'], 2) }}</td>
-                                    <td class="text-end">₹{{ number_format((float) $item['total'], 2) }}</td>
-                                </tr>
-                            @empty
-                                <tr>
-                                    <td colspan="5" class="text-center text-muted py-3">No line items</td>
-                                </tr>
-                            @endforelse
-                        </tbody>
-                    </table>
-                </div>
-                <div class="d-flex justify-content-end mt-3">
-                    <div class="text-end" style="min-width:220px;">
-                        <div class="d-flex justify-content-between gap-3 small mb-1">
-                            <span class="text-muted">Subtotal</span>
-                            <span>₹{{ number_format((float) ($totals['sub_total'] ?? 0), 2) }}</span>
+            <div class="deal-items">
+                <div class="card border-0 shadow-sm h-100">
+                    <div class="card-body">
+                        <h6 class="mb-3">Order Items</h6>
+                        <div class="table-responsive">
+                            <table class="table table-sm table-hover align-middle mb-0">
+                                <thead class="table-light">
+                                    <tr>
+                                        <th>Item</th>
+                                        <th>Description</th>
+                                        <th class="text-end">Qty</th>
+                                        <th class="text-end">Unit Price</th>
+                                        <th class="text-end">Total</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    @forelse ($items as $item)
+                                        <tr>
+                                            <td>{{ $item['name'] }}</td>
+                                            <td class="text-muted">{{ $item['description'] ?: '—' }}</td>
+                                            <td class="text-end">{{ (int) $item['quantity'] }}</td>
+                                            <td class="text-end">₹{{ number_format((float) $item['unit_price'], 2) }}</td>
+                                            <td class="text-end">₹{{ number_format((float) $item['total'], 2) }}</td>
+                                        </tr>
+                                    @empty
+                                        <tr>
+                                            <td colspan="5" class="text-center text-muted py-3">No line items</td>
+                                        </tr>
+                                    @endforelse
+                                </tbody>
+                            </table>
                         </div>
-                        @if (($totals['discount_amount'] ?? 0) > 0)
-                            <div class="d-flex justify-content-between gap-3 small mb-1">
-                                <span class="text-muted">Discount {{ $totals['discount_percent'] ?? 0 }}%</span>
-                                <span>- ₹{{ number_format((float) $totals['discount_amount'], 2) }}</span>
+                        <div class="d-flex justify-content-end mt-3">
+                            <div class="text-end" style="min-width:220px;">
+                                <div class="d-flex justify-content-between gap-3 small mb-1">
+                                    <span class="text-muted">Subtotal</span>
+                                    <span>₹{{ number_format((float) ($totals['sub_total'] ?? 0), 2) }}</span>
+                                </div>
+                                @if (($totals['discount_amount'] ?? 0) > 0)
+                                    <div class="d-flex justify-content-between gap-3 small mb-1">
+                                        <span class="text-muted">Discount {{ $totals['discount_percent'] ?? 0 }}%</span>
+                                        <span>- ₹{{ number_format((float) $totals['discount_amount'], 2) }}</span>
+                                    </div>
+                                @endif
+                                <div class="d-flex justify-content-between gap-3 small mb-1">
+                                    <span class="text-muted">Taxable</span>
+                                    <span>₹{{ number_format((float) ($totals['taxable_amount'] ?? 0), 2) }}</span>
+                                </div>
+                                @if (($totals['tax_type'] ?? 'cgst') === 'igst')
+                                    <div class="d-flex justify-content-between gap-3 small mb-1">
+                                        <span class="text-muted">IGST 18%</span>
+                                        <span>₹{{ number_format((float) ($totals['igst_total'] ?? 0), 2) }}</span>
+                                    </div>
+                                @else
+                                    <div class="d-flex justify-content-between gap-3 small mb-1">
+                                        <span class="text-muted">CGST 9%</span>
+                                        <span>₹{{ number_format((float) ($totals['cgst_total'] ?? 0), 2) }}</span>
+                                    </div>
+                                    <div class="d-flex justify-content-between gap-3 small mb-1">
+                                        <span class="text-muted">SGST 9%</span>
+                                        <span>₹{{ number_format((float) ($totals['sgst_total'] ?? 0), 2) }}</span>
+                                    </div>
+                                @endif
+                                <div class="d-flex justify-content-between gap-3 mt-2 pt-2 border-top">
+                                    <span class="od-label mb-0">Grand total</span>
+                                    <span class="fs-5 fw-semibold">₹{{ number_format($grandTotal, 2) }}</span>
+                                </div>
                             </div>
-                        @endif
-                        <div class="d-flex justify-content-between gap-3 small mb-1">
-                            <span class="text-muted">Taxable</span>
-                            <span>₹{{ number_format((float) ($totals['taxable_amount'] ?? 0), 2) }}</span>
-                        </div>
-                        @if (($totals['tax_type'] ?? 'cgst') === 'igst')
-                            <div class="d-flex justify-content-between gap-3 small mb-1">
-                                <span class="text-muted">IGST 18%</span>
-                                <span>₹{{ number_format((float) ($totals['igst_total'] ?? 0), 2) }}</span>
-                            </div>
-                        @else
-                            <div class="d-flex justify-content-between gap-3 small mb-1">
-                                <span class="text-muted">CGST 9%</span>
-                                <span>₹{{ number_format((float) ($totals['cgst_total'] ?? 0), 2) }}</span>
-                            </div>
-                            <div class="d-flex justify-content-between gap-3 small mb-1">
-                                <span class="text-muted">SGST 9%</span>
-                                <span>₹{{ number_format((float) ($totals['sgst_total'] ?? 0), 2) }}</span>
-                            </div>
-                        @endif
-                        <div class="d-flex justify-content-between gap-3 mt-2 pt-2 border-top">
-                            <span class="od-label mb-0">Grand total</span>
-                            <span class="fs-5 fw-semibold">₹{{ number_format($grandTotal, 2) }}</span>
                         </div>
                     </div>
                 </div>
@@ -391,10 +480,58 @@
             </div>
         </div>
     </div>
+    </div>{{-- /.row --}}
+
+@if($quotation && $canSendInvoice)
+<div class="modal fade" id="dealSendInvoiceModal" tabindex="-1" aria-labelledby="dealSendInvoiceModalLabel" aria-hidden="true">
+    <div class="modal-dialog">
+        <div class="modal-content">
+            <form method="POST" action="{{ route('crm.quotations.invoice.send') }}">
+                @csrf
+                <input type="hidden" name="quotation_id" value="{{ $quotation->id }}">
+                @if(!$isAccountTeam)
+                    <input type="hidden" name="type" value="proforma">
+                @endif
+                <div class="modal-header">
+                    <h5 class="modal-title" id="dealSendInvoiceModalLabel">Send Invoice</h5>
+                    <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+                </div>
+                <div class="modal-body">
+                    @if($isAccountTeam)
+                    <div class="mb-3">
+                        <label class="form-label" for="deal_invoice_type">Invoice type</label>
+                        <select name="type" id="deal_invoice_type" class="form-select">
+                            <option value="tax" {{ $defaultInvoiceType === 'tax' ? 'selected' : '' }}>Tax Invoice</option>
+                            <option value="proforma" {{ $defaultInvoiceType === 'proforma' ? 'selected' : '' }}>Proforma Invoice</option>
+                        </select>
+                    </div>
+                    @endif
+                    <div class="mb-3">
+                        <label class="form-label" for="deal_invoice_emails">To</label>
+                        <input type="text" name="emails" id="deal_invoice_emails" class="form-control" value="{{ $sendInvoiceEmail }}" placeholder="customer@email.com" required>
+                        <div class="form-text">Separate multiple emails with commas.</div>
+                    </div>
+                    <div class="mb-0">
+                        <label class="form-label" for="deal_invoice_cc">Cc <span class="text-muted">(optional)</span></label>
+                        <input type="text" name="cc" id="deal_invoice_cc" class="form-control" placeholder="manager@email.com">
+                    </div>
+                </div>
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-light" data-bs-dismiss="modal">Cancel</button>
+                    <button type="submit" class="btn btn-success">
+                        <i class="ti ti-mail me-1"></i> Send Invoice
+                    </button>
+                </div>
+            </form>
+        </div>
+    </div>
 </div>
+@endif
+</main>
 @endsection
 
 @push('scripts')
+<script src="{{ asset('superadmin/js/vendors.min.js') }}"></script>
 <script>
     (function () {
         var generated = document.getElementById('po_mode_generated');
