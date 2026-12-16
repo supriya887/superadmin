@@ -69,91 +69,107 @@ class PurchaseRequest extends Controller
         $draw = (int) $request->input('draw', 1);
         $start = max((int) $request->input('start', 0), 0);
         $length = max((int) $request->input('length', 10), 1);
-        $tab = in_array($request->input('tab'), ['pending', 'approved', 'all'], true)
+        $tab = in_array($request->input('tab'), ['pending', 'approved', 'rejected', 'all'], true)
             ? $request->input('tab')
             : 'all';
 
         $columns = [
             0 => 'created_at',
-            1 => 'partner.name',
-            2 => 'partner.company_name',
-            3 => 'partner.email',
-            4 => 'partner.mobile',
+            1 => 'created_at',
+            2 => 'created_at',
+            3 => 'created_at',
+            4 => 'created_at',
             5 => 'status',
         ];
 
-        // Always default to DESC order for the table
         $orderColIdx = (int) data_get($request->input('order', []), '0.column', 0);
         $orderBy = $columns[$orderColIdx] ?? 'created_at';
-        $orderDir = 'desc';
+        $requestedDir = strtolower((string) data_get($request->input('order', []), '0.dir', 'desc'));
+        $orderDir = in_array($requestedDir, ['asc', 'desc'], true) ? $requestedDir : 'desc';
+
+        // Total without tab filter
+        $recordsTotal = PurchaseRequestModel::query()->count();
 
         $base = PurchaseRequestModel::query()
-            ->with('partner')
             ->when($tab === 'pending', function ($query) {
-                $query->where('status', 'pending');
+                $query->whereIn('status', ['pending', '2', 2]);
             })
             ->when($tab === 'approved', function ($query) {
-                $query->where('status', 'approved');
+                $query->whereIn('status', ['approved', '1', 1]);
+            })
+            ->when($tab === 'rejected', function ($query) {
+                $query->whereIn('status', ['rejected', '3', 3]);
             });
 
         $filtered = clone $base;
 
         $search = trim((string) data_get($request->input('search', []), 'value', ''));
         if ($search !== '') {
-            $filtered->where(function ($q) use ($search) {
-                $q->whereHas('partner', function ($sp) use ($search) {
-                    $sp->where('name', 'like', '%'.$search.'%')
-                        ->orWhere('company_name', 'like', '%'.$search.'%')
-                        ->orWhere('email', 'like', '%'.$search.'%')
-                        ->orWhere('mobile', 'like', '%'.$search.'%');
+            // partners live on pgsql_auth — resolve IDs first, avoid cross-DB join/whereHas
+            $partnerIds = \App\Models\Partner::query()
+                ->where(function ($sp) use ($search) {
+                    $sp->where('name', 'ilike', '%' . $search . '%')
+                        ->orWhere('company_name', 'ilike', '%' . $search . '%')
+                        ->orWhere('email', 'ilike', '%' . $search . '%')
+                        ->orWhere('mobile', 'ilike', '%' . $search . '%');
                 })
-                ->orWhere('status', 'like', '%'.$search.'%');
+                ->limit(500)
+                ->pluck('id')
+                ->map(static fn ($id) => (int) $id)
+                ->filter()
+                ->values()
+                ->all();
+
+            $filtered->where(function ($q) use ($search, $partnerIds) {
+                if ($partnerIds !== []) {
+                    $q->whereIn('partner_id', $partnerIds);
+                } else {
+                    $q->whereRaw('1 = 0');
+                }
+                $q->orWhere('status', 'ilike', '%' . $search . '%');
             });
         }
 
-        $recordsTotal = $base->count();
-        $recordsFiltered = $filtered->count();
-
-        if (in_array($orderBy, ['partner.name', 'partner.company_name', 'partner.email', 'partner.mobile'])) {
-            $partnerField = str_replace('partner.', '', $orderBy);
-            $filtered = $filtered->join('partners', 'purchase_requests.partner_id', '=', 'partners.id')
-                ->orderBy('partners.'.$partnerField, $orderDir)
-                ->select('purchase_requests.*');
-        } else {
-            $filtered = $filtered->orderBy($orderBy, $orderDir);
-        }
+        $recordsFiltered = (clone $filtered)->count();
 
         $rows = $filtered
+            ->orderBy($orderBy, $orderDir)
             ->offset($start)
             ->limit($length)
             ->get();
 
-        $data = $rows->map(function ($r) {
-            $partner = $r->partner;
+        // Load partners in one query (cross-connection safe)
+        $partnerMap = \App\Models\Partner::query()
+            ->whereIn('id', $rows->pluck('partner_id')->filter()->unique()->values()->all() ?: [-1])
+            ->get(['id', 'name', 'company_name', 'email', 'mobile'])
+            ->keyBy('id');
+
+        $data = $rows->map(function ($r) use ($partnerMap) {
+            $partner = $partnerMap->get((int) $r->partner_id);
             $statusVal = strtolower(trim((string) $r->status));
             $label = 'Unknown';
-            $cls = 'bg-secondary';
+            $badgeClass = 'pending';
+
             if (in_array($statusVal, ['pending', '2'], true)) {
                 $label = 'Pending';
-                $cls = 'bg-warning text-dark';
+                $badgeClass = 'pending';
             } elseif (in_array($statusVal, ['approved', '1'], true)) {
                 $label = 'Approved';
-                $cls = 'bg-success';
+                $badgeClass = 'approved';
             } elseif (in_array($statusVal, ['rejected', '3'], true)) {
                 $label = 'Rejected';
-                $cls = 'bg-danger';
+                $badgeClass = 'inactive';
             }
 
             return [
-                'created_at' => $r->created_at ? $r->created_at->format('d-m-Y H:i') : '-',
-                'partner' => [
-                    'name' => $partner->name ?? '-',
-                    'company_name' => $partner->company_name ?? '—',
-                    'email' => $partner->email ?? '—',
-                    'mobile' => $partner->mobile ?? '—',
-                ],
-                'status' => '<span class="badge ' . $cls . '">' . e($label) . '</span>',
-                'action' => '<a href="' . url('superadmin/purchase-requests-show', $r->id) . '" class="btn btn-primary btn-sm">View</a>',
+                'created_at' => $r->created_at ? $r->created_at->format('d M, Y H:i') : '—',
+                'partner_name' => (string) ($partner->name ?? '—'),
+                'company_name' => (string) ($partner->company_name ?? '—'),
+                'email' => (string) ($partner->email ?? '—'),
+                'mobile' => (string) ($partner->mobile ?? '—'),
+                'row_status' => $label,
+                'badge_class' => $badgeClass,
+                'view_url' => url('superadmin/purchase-requests-show', $r->id),
             ];
         })->values();
 

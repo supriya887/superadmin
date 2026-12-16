@@ -222,18 +222,98 @@ class SettingController extends Controller
         return $this->saved('Designation deleted.');
     }
 
-    /** Company profile PDF attached to quotation/invoice emails (file only, no DB). */
+    /** Company branding: logo + profile PDF (file only, no DB). */
     public function companyProfile()
     {
         return response()->json([
             'success' => true,
-            'message' => 'Company profile PDF fetched.',
-            'data' => [
-                'exists' => (bool) CompanyProfileController::absolutePath(),
-                'name' => CompanyProfileController::downloadName(),
-                'url' => CompanyProfileController::publicUrl(),
-                'download_name' => CompanyProfileController::downloadName(),
-            ],
+            'message' => 'Company profile fetched.',
+            'data' => $this->companyProfilePayload(),
+        ]);
+    }
+
+    public function updateCompanyLogo(Request $request)
+    {
+        if ($deny = $this->denyUnlessAdmin()) {
+            return $deny;
+        }
+
+        // Only these keys — never fall back to generic "file" (React often sends other files too)
+        $file = $request->file('company_logo')
+            ?? $request->file('companyLogo')
+            ?? $request->file('logo');
+
+        if ($file && !$request->hasFile('company_logo')) {
+            $request->files->set('company_logo', $file);
+        }
+
+        if (!$request->hasFile('company_logo')) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Please send image as multipart/form-data with field name company_logo (or logo / companyLogo).',
+                'errors' => [
+                    'company_logo' => ['Use form-data key: company_logo'],
+                ],
+                'request' => [
+                    'method' => 'POST',
+                    'url' => url('/api/crm/settings/company-profile/logo'),
+                    'content_type' => 'multipart/form-data',
+                    'fields' => [
+                        ['key' => 'company_logo', 'type' => 'file', 'required' => true, 'aliases' => ['logo', 'companyLogo']],
+                    ],
+                ],
+            ], 422);
+        }
+
+        $maxKb = CompanyProfileController::LOGO_MAX_KB;
+        $request->validate([
+            'company_logo' => 'required|image|mimes:png,jpg,jpeg,gif,webp|max:' . $maxKb,
+        ], [
+            'company_logo.required' => 'Please choose a logo image. Use form-data key: company_logo',
+            'company_logo.image' => 'Logo must be an image file.',
+            'company_logo.mimes' => 'Logo must be PNG, JPG, GIF, or WebP.',
+            'company_logo.max' => 'Logo must be ' . (int) ceil($maxKb / 1024) . 'MB or less.',
+        ]);
+
+        $upload = $request->file('company_logo');
+        $originalName = $upload->getClientOriginalName();
+
+        try {
+            CompanyProfileController::storeUploadedLogo($upload);
+        } catch (\Throwable $e) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Could not save logo: ' . $e->getMessage(),
+            ], 500);
+        }
+
+        clearstatcache();
+        $payload = $this->companyProfilePayload();
+        // Echo original filename so client can confirm the same file was saved
+        if (isset($payload['logo']) && is_array($payload['logo'])) {
+            $payload['logo']['uploaded_name'] = $originalName;
+            $payload['logo']['name'] = $originalName;
+        }
+
+        return response()->json([
+            'success' => true,
+            'message' => 'Company logo updated.',
+            'data' => $payload,
+        ]);
+    }
+
+    public function deleteCompanyLogo()
+    {
+        if ($deny = $this->denyUnlessAdmin()) {
+            return $deny;
+        }
+
+        CompanyProfileController::clearStoredLogo();
+
+        return response()->json([
+            'success' => true,
+            'message' => 'Company logo removed. Default logo will be used.',
+            'data' => $this->companyProfilePayload(),
         ]);
     }
 
@@ -299,13 +379,7 @@ class SettingController extends Controller
         return response()->json([
             'success' => true,
             'message' => 'Company profile PDF updated.',
-            'data' => [
-                'exists' => true,
-                'name' => $file->getClientOriginalName(),
-                'url' => CompanyProfileController::publicUrl(),
-                'download_name' => CompanyProfileController::downloadName(),
-                'size' => @filesize(storage_path('app/public/' . CompanyProfileController::STORAGE_FILE)) ?: null,
-            ],
+            'data' => $this->companyProfilePayload(),
         ]);
     }
 
@@ -342,7 +416,91 @@ class SettingController extends Controller
             @unlink($publicFile);
         }
 
-        return $this->saved('Company profile PDF removed.');
+        return response()->json([
+            'success' => true,
+            'message' => 'Company profile PDF removed.',
+            'data' => $this->companyProfilePayload(),
+        ]);
+    }
+
+    /** Shared company profile payload + multipart request keys. */
+    protected function companyProfilePayload(): array
+    {
+        $logo = CompanyProfileController::logoPayload();
+        $pdfExists = (bool) CompanyProfileController::absolutePath();
+        $pdfName = CompanyProfileController::downloadName();
+        $pdfUrl = CompanyProfileController::publicUrl();
+        $logoMaxMb = (int) ceil(CompanyProfileController::LOGO_MAX_KB / 1024);
+        $pdfMaxMb = (int) ceil(CompanyProfileController::MAX_KB / 1024);
+
+        return [
+            'logo' => [
+                'exists' => (bool) ($logo['exists'] ?? false),
+                'is_custom' => (bool) ($logo['is_custom'] ?? false),
+                'name' => $logo['name'] ?? null,
+                'url' => $logo['url'] ?? null,
+                'updated_at' => $logo['updated_at'] ?? null,
+                'source' => $logo['source'] ?? null,
+            ],
+            'pdf' => [
+                'exists' => $pdfExists,
+                'name' => $pdfName,
+                'url' => $pdfUrl,
+                'download_name' => $pdfName,
+                'extension' => 'pdf',
+                'mime' => 'application/pdf',
+                // Public application/pdf stream (no CRM login) — URL ends with .pdf
+                'public_url' => $pdfUrl,
+            ],
+            // Back-compat (PDF fields at root)
+            'exists' => $pdfExists,
+            'name' => $pdfName,
+            'url' => $pdfUrl,
+            'download_name' => $pdfName,
+            'extension' => 'pdf',
+            'mime' => 'application/pdf',
+            'request' => [
+                'content_type' => 'multipart/form-data',
+                'logo' => [
+                    'method' => 'POST',
+                    'url' => url('/api/crm/settings/company-profile/logo'),
+                    'fields' => [
+                        [
+                            'key' => 'company_logo',
+                            'type' => 'file',
+                            'required' => true,
+                            'aliases' => ['logo', 'file', 'image'],
+                            'mimes' => ['png', 'jpg', 'jpeg', 'gif', 'webp'],
+                            'max_mb' => $logoMaxMb,
+                        ],
+                    ],
+                ],
+                'pdf' => [
+                    'method' => 'POST',
+                    'url' => url('/api/crm/settings/company-profile'),
+                    'fields' => [
+                        [
+                            'key' => 'company_profile',
+                            'type' => 'file',
+                            'required' => true,
+                            'aliases' => ['file', 'pdf', 'attachment', 'document', 'company_profile_pdf'],
+                            'mimes' => ['pdf'],
+                            'max_mb' => $pdfMaxMb,
+                        ],
+                    ],
+                ],
+                'delete_logo' => [
+                    'method' => 'POST',
+                    'url' => url('/api/crm/settings/company-profile/logo/delete'),
+                    'fields' => [],
+                ],
+                'delete_pdf' => [
+                    'method' => 'POST',
+                    'url' => url('/api/crm/settings/company-profile/delete'),
+                    'fields' => [],
+                ],
+            ],
+        ];
     }
 
     protected function denyUnlessAdmin()

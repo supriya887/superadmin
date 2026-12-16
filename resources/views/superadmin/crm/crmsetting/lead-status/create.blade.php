@@ -1,6 +1,7 @@
 @extends('superadmin.layouts.crm')
 
 @section('content')
+<main class="content">
     <div class="page-header" style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 24px;">
         <div>
             <div class="breadcrumb welcome-text">
@@ -59,7 +60,7 @@
                     <label style="display: block; font-size: 13px; font-weight: 600; color: #334155; margin-bottom: 6px;">
                         Description <span style="color: #ef4444;">*</span>
                     </label>
-                    <textarea name="description" rows="3" placeholder="Enter description"
+                    <textarea name="description" required
                         style="width: 100%; border: 1px solid #e2e8f0; border-radius: 8px; padding: 9px 14px; font-size: 13px; outline: none; box-sizing: border-box; color: #1e293b;">{{ old('description') }}</textarea>
                 </div>
 
@@ -73,4 +74,5 @@
             </form>
         </div>
     </div>
+</main>
 @endsection

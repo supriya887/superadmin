@@ -1,6 +1,7 @@
 @extends('superadmin.layouts.crm')
 
 @section('content')
+<main class="content">
     @php
         $items = $priorities ?? ($leadPriorities ?? collect());
         $totalCount = $totalPriorities ?? (method_exists($items, 'total') ? $items->total() : count($items));
@@ -161,4 +162,5 @@
             });
         });
     </script>
+</main>
 @endsection

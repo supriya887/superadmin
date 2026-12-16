@@ -1,6 +1,7 @@
 @extends('superadmin.layouts.crm')
 
 @section('content')
+<main class="content">
 <div class="page-header">
     <div>
         <div class="breadcrumb welcome-text">
@@ -42,4 +43,5 @@
         @endforelse
     </div>
 </section>
+</main>
 @endsection

@@ -52,11 +52,8 @@ class Cart extends Model
         'partner_id',
         'provider_id',
         'customer_id',
-        'plan_id',
         'domain_name',
         'transfer_domain',
-        'licenses',
-        'unit_price',
         'type',
         'coupen',
         'coupon',
@@ -120,5 +117,21 @@ class Cart extends Model
         }
 
         return $query->where('type', $type);
+    }
+
+    public static function b2cSessionId(int $b2cUserId): string
+    {
+        return 'b2c:' . $b2cUserId;
+    }
+
+    public function scopeForB2cUser($query, int $b2cUserId)
+    {
+        return $query->where('session_id', self::b2cSessionId($b2cUserId))
+            ->whereNull('partner_id');
+    }
+
+    public function scopeOpenB2cCart($query)
+    {
+        return $query->whereIn('status', [self::STATUS_IN_CART, self::STATUS_ACTIVE]);
     }
 }

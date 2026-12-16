@@ -1,6 +1,7 @@
 @extends('superadmin.layouts.crm')
 
 @section('content')
+<main class="content">
 @php
 $emp = $employee ?? null;
 $empName = $emp ? $emp->name : 'Employee';
@@ -315,4 +316,5 @@ $conversionRate = $leadsCount > 0 ? round(($dealsCount / $leadsCount) * 100, 1) 
         }
     });
 </script>
+</main>
 @endsection

@@ -96,6 +96,7 @@ class CrmNotification extends Model
             'discount_approval' => 'discount_approval',
             'discount_decision' => 'discount_status',
             'quotation_decision', 'invoice_decision' => 'quotations',
+            'deal_activated', 'deal_invoice_sent', 'deal_payment_status' => 'crm_deals',
             default => null,
         };
 

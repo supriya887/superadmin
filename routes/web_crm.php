@@ -149,6 +149,9 @@ Route::prefix('crm')
             ->name('crm.notifications.delete');
         Route::post('/followups/add-followup/{lead}', [FollowUpController::class, 'store'])
             ->name('crm.followups.store');
+        Route::post('/followups/{lead}/share-meeting', [FollowUpController::class, 'shareMeeting'])
+            ->whereNumber('lead')
+            ->name('crm.followups.share-meeting');
         Route::get('/followups/{lead}', [FollowUpController::class, 'show'])
             ->name('crm.followups.show');
         Route::get('/renewals', [RenewalController::class, 'index'])
@@ -267,12 +270,26 @@ Route::prefix('crm')
         Route::post('/designation/{id}/update', [DesignationController::class, 'update'])->whereNumber('id')->name('crm.designation.update');
         Route::post('/designation/{id}/delete', [DesignationController::class, 'destroy'])->whereNumber('id')->name('crm.designation.destroy');
 
-        // CRM Settings - Company Profile email attachment (Admin / Super Admin)
+        // CRM Settings - Company logo + profile PDF (Admin / Super Admin)
         Route::get('/settings/company-profile', [CompanyProfileController::class, 'index'])->name('crm.company-profile.index');
         Route::get('/settings/company-profile/file', [CompanyProfileController::class, 'file'])->name('crm.company-profile.file');
+        Route::get('/settings/company-profile/logo', [CompanyProfileController::class, 'logoFile'])->name('crm.company-profile.logo');
         Route::post('/settings/company-profile', [CompanyProfileController::class, 'update'])->name('crm.company-profile.update');
         Route::post('/settings/company-profile/delete', [CompanyProfileController::class, 'destroy'])->name('crm.company-profile.destroy');
+        Route::post('/settings/company-profile/logo', [CompanyProfileController::class, 'updateLogo'])->name('crm.company-profile.logo.update');
+        Route::post('/settings/company-profile/logo/delete', [CompanyProfileController::class, 'destroyLogo'])->name('crm.company-profile.logo.destroy');
     });
+
+// Public company logo (no login) — mobile/RN Image + <img> cannot send CRM auth
+Route::get('/crm/company-logo', [CompanyProfileController::class, 'logoFile'])
+    ->name('crm.company-profile.logo.public');
+
+// Public company profile PDF (no login) — URL must end with .pdf (mobile openers check extension)
+Route::get('/crm/company-profile/{v}.pdf', [CompanyProfileController::class, 'file'])
+    ->where('v', '[0-9]+(?:-[0-9]+)?')
+    ->name('crm.company-profile.file.public');
+Route::get('/crm/company-profile.pdf', [CompanyProfileController::class, 'file'])
+    ->name('crm.company-profile.file.public.plain');
 
 Route::get('/crm/quotations/{quotation}/invoice', [QuotationController::class, 'invoice'])
     ->name('crm.quotations.invoice');

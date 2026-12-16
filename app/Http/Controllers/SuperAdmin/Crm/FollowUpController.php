@@ -11,6 +11,7 @@ use Carbon\Carbon;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Facades\Schema;
 
 class FollowUpController extends Controller
@@ -21,6 +22,7 @@ class FollowUpController extends Controller
     {
         $this->applyOwnDataFilter($request);
         $this->ensureFollowUpTypeColumns();
+        $this->ensureMeetingSharedColumns();
 
         [$todayStart, $todayEnd] = $this->followUpDayBounds();
         $query = Lead::whereNotNull('follow_up_date');
@@ -56,16 +58,29 @@ class FollowUpController extends Controller
         }
 
         if ($request->filled('status')) {
-            $query->whereRaw('LOWER(TRIM(COALESCE(lead_status, \'\'))) = ?', [
-                strtolower(trim((string) $request->status)),
-            ]);
+            $status = trim((string) $request->status);
+            $statusKey = strtolower($status);
+            if (in_array($statusKey, ['quote send', 'quote sent', 'quotation send', 'quotation sent'], true)
+                || $status === 'Quote Send') {
+                $query->whereIn('lead_status', ['Quote Send', 'Quote Sent', 'Quotation Sent', 'Quotation Send']);
+            } else {
+                $query->whereRaw('LOWER(TRIM(COALESCE(lead_status, \'\'))) = ?', [$statusKey]);
+            }
         }
 
         if (!$this->applyAssigneeListScope($query, $request) && $request->filled('assigned_to')) {
             $assigned = trim((string) $request->assigned_to);
+            $assignedKey = strtolower(preg_replace('/[^a-z0-9]+/', '_', $assigned) ?? '');
+            $assignedKey = trim($assignedKey, '_');
             $employee = CrmUser::query()
-                ->where(function ($q) use ($assigned) {
+                ->where(function ($q) use ($assigned, $assignedKey) {
                     $q->whereRaw('LOWER(TRIM(name)) = ?', [strtolower($assigned)]);
+                    if ($assignedKey !== '') {
+                        $q->orWhereRaw(
+                            "LOWER(TRIM(BOTH '_' FROM REGEXP_REPLACE(COALESCE(name, ''), '[^a-zA-Z0-9]+', '_', 'g'))) = ?",
+                            [$assignedKey]
+                        );
+                    }
                     if (ctype_digit($assigned)) {
                         $q->orWhere('id', (int) $assigned);
                     }
@@ -74,7 +89,15 @@ class FollowUpController extends Controller
             if ($employee) {
                 $query->forEmployee($employee);
             } else {
-                $query->whereRaw('LOWER(TRIM(COALESCE(assigned_to, \'\'))) = ?', [strtolower($assigned)]);
+                $query->where(function ($q) use ($assigned, $assignedKey) {
+                    $q->whereRaw('LOWER(TRIM(COALESCE(assigned_to, \'\'))) = ?', [strtolower($assigned)]);
+                    if ($assignedKey !== '' && $assignedKey !== strtolower($assigned)) {
+                        $q->orWhereRaw(
+                            "LOWER(TRIM(BOTH '_' FROM REGEXP_REPLACE(COALESCE(assigned_to, ''), '[^a-zA-Z0-9]+', '_', 'g'))) = ?",
+                            [$assignedKey]
+                        );
+                    }
+                });
             }
         }
 
@@ -136,7 +159,10 @@ class FollowUpController extends Controller
 
         [$todayStart, $todayEnd] = $this->followUpDayBounds();
         $now = Carbon::now($this->followUpTimezone());
+        // Popup window: remind 15 minutes before scheduled time (and anything already due)
+        $popupThreshold = $now->copy()->addMinutes(15);
 
+        
         $teamManager = $request->attributes->get('crm_team_scope_user');
         $scopeOwner = null;
         if ($teamManager instanceof CrmUser) {
@@ -168,17 +194,22 @@ class FollowUpController extends Controller
 
         $base = $scoped()->orderBy('follow_up_date')->limit(40);
 
-        $mapLead = function (Lead $lead) use ($todayStart, $todayEnd) {
+        $mapLead = function (Lead $lead) use ($todayStart, $todayEnd, $now, $popupThreshold) {
             $due = $lead->follow_up_date
                 ? Carbon::parse($lead->follow_up_date)->timezone($this->followUpTimezone())
                 : null;
             $bucket = 'upcoming';
+            $isDue = false;
+            $isUpcomingSoon = false;
             if ($due) {
                 if ($due->lt($todayStart)) {
                     $bucket = 'overdue';
                 } elseif ($due->lte($todayEnd)) {
                     $bucket = 'today';
                 }
+                // Popup: due within next 15 minutes (or already past)
+                $isDue = $due->lte($popupThreshold);
+                $isUpcomingSoon = $isDue && $due->gt($now);
             }
 
             $assignee = $this->resolveFollowUpAssigneeLabel($lead->assigned_to);
@@ -194,18 +225,22 @@ class FollowUpController extends Controller
                 'lead_status' => $lead->lead_status,
                 'follow_up_date' => $due ? $this->formatFollowUpDate($due) : null,
                 'follow_up_label' => $due ? $this->formatFollowUpDate($due) : null,
+                'follow_up_at' => $due ? $due->format('Y-m-d H:i:s') : null,
                 'follow_up_type' => $type,
                 'follow_up_type_label' => $type === 'meeting' ? 'Meeting' : ($type === 'call' ? 'Call' : null),
                 'meeting_link' => ($type === 'meeting' && $link !== '') ? $link : null,
                 'bucket' => $bucket,
                 'is_overdue' => $bucket === 'overdue',
                 'is_today' => $bucket === 'today',
+                'is_due' => $isDue,
+                'is_upcoming_soon' => $isUpcomingSoon,
                 'url' => route('crm.followups.show', $lead),
             ];
         };
 
-        $overdueCount = $scoped()->where('follow_up_date', '<', $todayStart)->count();
-        $todayCount = $scoped()->whereBetween('follow_up_date', [$todayStart, $todayEnd])->count();
+        $overdueCount = $scoped()->where('follow_up_date', '<', $todayStartSql)->count();
+        $todayCount = $scoped()->whereBetween('follow_up_date', [$todayStartSql, $todayEndSql])->count();
+        $dueNowCount = $scoped()->where('follow_up_date', '<=', $popupThresholdSql)->count();
 
         $this->ensureFollowUpTypeColumns();
         $pollCols = [
@@ -219,15 +254,24 @@ class FollowUpController extends Controller
         }
 
         $items = (clone $base)
-            ->where('follow_up_date', '<=', $todayEnd)
+            ->where('follow_up_date', '<=', $todayEndSql)
             ->get($pollCols)
             ->map($mapLead)
             ->values();
 
-        // Also surface follow-ups due in the next 2 hours (upcoming soon)
+        // Popup list: 15 minutes before scheduled time (and anything already due)
+        $dueNow = $scoped()
+            ->where('follow_up_date', '<=', $popupThresholdSql)
+            ->orderBy('follow_up_date')
+            ->limit(20)
+            ->get($pollCols)
+            ->map($mapLead)
+            ->values();
+
+        // Toast-only: after the 15-min popup window, up to 2 hours ahead
         $soon = $scoped()
-            ->where('follow_up_date', '>', $now)
-            ->where('follow_up_date', '<=', $now->copy()->addHours(2))
+            ->where('follow_up_date', '>', $popupThresholdSql)
+            ->where('follow_up_date', '<=', $soonEndSql)
             ->orderBy('follow_up_date')
             ->limit(10)
             ->get($pollCols)
@@ -235,6 +279,8 @@ class FollowUpController extends Controller
                 $row = $mapLead($lead);
                 $row['bucket'] = 'soon';
                 $row['is_soon'] = true;
+                $row['is_due'] = false;
+                $row['is_upcoming_soon'] = false;
 
                 return $row;
             })
@@ -248,10 +294,12 @@ class FollowUpController extends Controller
             'counts' => [
                 'overdue' => $overdueCount,
                 'today' => $todayCount,
+                'due_now' => $dueNowCount,
                 'total' => $overdueCount + $todayCount,
                 'soon' => $soon->count(),
             ],
             'items' => $items,
+            'due_now' => $dueNow,
             'soon' => $soon,
             'notifications' => $notificationFeed['items'],
             'notification_count' => $notificationCount,
@@ -343,6 +391,7 @@ class FollowUpController extends Controller
     public function show(Lead $lead)
     {
         $this->ensureTable();
+        $this->ensureMeetingSharedColumns();
         $followups = $this->entriesFor($lead);
 
         if ($followups->isEmpty() && $lead->follow_up_date) {
@@ -358,6 +407,244 @@ class FollowUpController extends Controller
         $assignees = $this->assignees();
 
         return view('superadmin.crm.followups.show', compact('lead', 'followups', 'assignees'));
+    }
+
+    /**
+     * Share meeting link: copy popup + email to lead (default) and optional extra addresses.
+     */
+    public function shareMeeting(Request $request, Lead $lead)
+    {
+        $this->ensureFollowUpTypeColumns();
+
+        $data = $request->validate([
+            'emails' => 'nullable|string',
+            'primary_email' => 'nullable|email',
+            'meeting_link' => 'nullable|string|max:500',
+        ]);
+
+        $link = trim((string) ($data['meeting_link'] ?? ''));
+        if ($link === '') {
+            $link = trim((string) ($lead->meeting_link ?? ''));
+        }
+        if ($link === '') {
+            $latest = $this->entriesFor($lead)->first();
+            $link = trim((string) optional($latest)->meeting_link);
+        }
+        if ($link === '' || !filter_var($link, FILTER_VALIDATE_URL)) {
+            return back()->withErrors(['emails' => 'No valid meeting link found for this follow-up.']);
+        }
+
+        // Lead email is required and cannot be cancelled from the share popup.
+        $primary = strtolower(trim((string) ($lead->email ?? '')));
+        if ($primary === '' || !filter_var($primary, FILTER_VALIDATE_EMAIL)) {
+            return back()->withErrors(['emails' => 'This lead has no valid email address.']);
+        }
+
+        $extra = collect(preg_split('/[\s,;]+/', (string) ($data['emails'] ?? '')) ?: [])
+            ->map(fn ($email) => strtolower(trim((string) $email)))
+            ->filter(fn ($email) => filter_var($email, FILTER_VALIDATE_EMAIL))
+            ->reject(fn ($email) => $email === $primary)
+            ->unique()
+            ->values();
+
+        $emails = collect([$primary])->merge($extra)->unique()->values();
+
+        $note = trim((string) ($lead->follow_up_note ?? ''));
+        $host = $this->crmUser();
+        $hostName = trim((string) optional($host)->name);
+        $hostEmail = strtolower(trim((string) optional($host)->email));
+
+        $this->configureCrmSmtp(false, false);
+        $batch = $this->dispatchMeetingMails($lead, $emails, $link, $note, $hostName, $hostEmail);
+        $sent = count($batch['sent_ok']);
+        $failed = $batch['failed'];
+        $lastError = $batch['last_error'];
+
+        // Same as quotation: retry once on timeout via 465/ssl.
+        if ($sent === 0 && $this->isSmtpTimeoutMessage($lastError)) {
+            Log::warning('Meeting SMTP timeout — retrying on 465/ssl', [
+                'lead_id' => $lead->id,
+                'host' => config('mail.mailers.smtp.host'),
+                'error' => $lastError,
+            ]);
+            $this->configureCrmSmtp(false, true);
+            $batch = $this->dispatchMeetingMails($lead, $emails, $link, $note, $hostName, $hostEmail);
+            $sent = count($batch['sent_ok']);
+            $failed = $batch['failed'];
+            $lastError = $batch['last_error'];
+        }
+
+        if ($sent === 0) {
+            $hint = $lastError ?: 'Check MAIL_HOST / MAIL_PORT / credentials and laravel.log.';
+            if ($this->isSmtpTimeoutMessage($hint)) {
+                $hint = 'SMTP timed out connecting to ' . (string) config('mail.mailers.smtp.host')
+                    . ':' . (string) config('mail.mailers.smtp.port')
+                    . '. Check MAIL_HOST, MAIL_PORT, firewall, and MAIL_TIMEOUT.';
+            }
+
+            return back()->withErrors(['emails' => 'Could not send meeting invite. ' . $hint]);
+        }
+
+        $this->markMeetingShared($lead, $emails->all(), $link);
+
+        $msg = 'Meeting invite shared with ' . $sent . ' recipient' . ($sent === 1 ? '' : 's') . '.';
+        if ($failed !== []) {
+            $msg .= ' Failed: ' . implode(', ', $failed) . '.';
+        }
+
+        return back()->with('success', $msg);
+    }
+
+    /**
+     * @param  \Illuminate\Support\Collection<int, string>  $emails
+     * @return array{sent_ok: list<string>, failed: list<string>, last_error: ?string}
+     */
+    protected function dispatchMeetingMails(
+        Lead $lead,
+        $emails,
+        string $link,
+        string $note,
+        string $hostName,
+        string $hostEmail
+    ): array {
+        $sentOk = [];
+        $failed = [];
+        $lastError = null;
+
+        foreach ($emails as $to) {
+            try {
+                Mail::mailer('smtp')->send('superadmin.crm.emails.meeting_invite', [
+                    'lead' => $lead,
+                    'meetingLink' => $link,
+                    'note' => $note,
+                    'hostName' => $hostName,
+                    'hostEmail' => $hostEmail,
+                ], function ($message) use ($to, $lead, $hostEmail) {
+                    $company = $lead->company_name ?: $lead->name ?: 'Lead';
+                    $contact = trim((string) ($lead->name ?? ''));
+                    $subject = 'Meeting Invitation - ' . $company;
+                    if ($contact !== '') {
+                        $subject .= ' (' . $contact . ')';
+                    }
+                    $message->to($to)->subject($subject);
+                    if ($hostEmail !== '' && filter_var($hostEmail, FILTER_VALIDATE_EMAIL) && $hostEmail !== $to) {
+                        $message->replyTo($hostEmail);
+                    }
+                });
+                $sentOk[] = $to;
+            } catch (\Throwable $e) {
+                $failed[] = $to;
+                $lastError = $e->getMessage();
+                Log::warning('Meeting invite email failed', [
+                    'lead_id' => $lead->id,
+                    'email' => $to,
+                    'error' => $lastError,
+                ]);
+            }
+        }
+
+        return [
+            'sent_ok' => $sentOk,
+            'failed' => $failed,
+            'last_error' => $lastError,
+        ];
+    }
+
+    protected function configureCrmSmtp(bool $largeAttachment = false, bool $forceSsl465 = false): void
+    {
+        $configured = (int) config('mail.mailers.smtp.timeout', 15);
+        $timeout = $largeAttachment ? max($configured, 45) : max($configured, 25);
+        if ($timeout > 50) {
+            $timeout = 50;
+        }
+
+        @ini_set('default_socket_timeout', (string) $timeout);
+        @set_time_limit(max(60, $timeout + 15));
+        @ini_set('max_execution_time', (string) max(60, $timeout + 15));
+
+        $mailConfig = [
+            'mail.mailers.smtp.timeout' => $timeout,
+            'mail.mailers.smtp.stream.ssl.verify_peer' => false,
+            'mail.mailers.smtp.stream.ssl.verify_peer_name' => false,
+        ];
+        if ($forceSsl465) {
+            $mailConfig['mail.mailers.smtp.port'] = 465;
+            $mailConfig['mail.mailers.smtp.encryption'] = 'ssl';
+        } else {
+            $mailConfig['mail.mailers.smtp.port'] = (int) env('MAIL_PORT', 587);
+            $mailConfig['mail.mailers.smtp.encryption'] = env('MAIL_ENCRYPTION', 'tls');
+        }
+
+        config($mailConfig);
+
+        try {
+            Mail::purge('smtp');
+        } catch (\Throwable $e) {
+            // ignore
+        }
+    }
+
+    protected function isSmtpTimeoutMessage(?string $message): bool
+    {
+        $message = (string) $message;
+
+        return $message !== ''
+            && (stripos($message, 'timed out') !== false || stripos($message, 'timeout') !== false);
+    }
+
+    /** Persist shared state on the lead so the detail page can show Shared. */
+    protected function markMeetingShared(Lead $lead, array $emails, string $link): void
+    {
+        $this->ensureMeetingSharedColumns();
+
+        $payload = [];
+        if (Schema::connection('pgsql_crm')->hasColumn('leads', 'meeting_shared_at')) {
+            $payload['meeting_shared_at'] = now();
+        }
+        if (Schema::connection('pgsql_crm')->hasColumn('leads', 'meeting_shared_emails')) {
+            $previous = $lead->meeting_shared_emails ?? [];
+            if (!is_array($previous)) {
+                $previous = [];
+            }
+            $payload['meeting_shared_emails'] = collect($previous)
+                ->merge($emails)
+                ->map(fn ($email) => strtolower(trim((string) $email)))
+                ->filter()
+                ->unique()
+                ->values()
+                ->all();
+        }
+        if ($link !== '' && Schema::connection('pgsql_crm')->hasColumn('leads', 'meeting_link')) {
+            $payload['meeting_link'] = $link;
+        }
+        if ($payload !== []) {
+            $lead->forceFill($payload)->save();
+        }
+    }
+
+    protected function ensureMeetingSharedColumns(): void
+    {
+        try {
+            if (Schema::connection('pgsql_crm')->hasTable('leads')
+                && !Schema::connection('pgsql_crm')->hasColumn('leads', 'meeting_shared_at')) {
+                DB::connection('pgsql_crm')->statement(
+                    'ALTER TABLE leads ADD COLUMN IF NOT EXISTS meeting_shared_at timestamp NULL'
+                );
+            }
+        } catch (\Throwable $e) {
+            // ignore
+        }
+
+        try {
+            if (Schema::connection('pgsql_crm')->hasTable('leads')
+                && !Schema::connection('pgsql_crm')->hasColumn('leads', 'meeting_shared_emails')) {
+                DB::connection('pgsql_crm')->statement(
+                    'ALTER TABLE leads ADD COLUMN IF NOT EXISTS meeting_shared_emails jsonb NULL'
+                );
+            }
+        } catch (\Throwable $e) {
+            // ignore
+        }
     }
 
     public function store(Request $request, Lead $lead)

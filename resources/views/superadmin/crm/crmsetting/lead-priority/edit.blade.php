@@ -1,6 +1,7 @@
 @extends('superadmin.layouts.crm')
 
 @section('content')
+<main class="content">
     <div class="page-header" style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 24px;">
         <div>
             <div class="breadcrumb welcome-text">
@@ -62,4 +63,5 @@
             </button>
         </form>
     </div>
+</main>
 @endsection

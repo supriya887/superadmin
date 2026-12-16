@@ -1,6 +1,7 @@
 @extends('superadmin.layouts.crm')
 
 @section('content')
+<main class="content">
 @php
     $quotation = $quotation ?? null;
     $isEdit = !empty($quotation);
@@ -8,15 +9,66 @@
     if (!$planRows) {
         if (($services ?? collect())->count() && !$isEdit) {
             $planRows = $services->map(function ($s) {
+                $plan = $s->relationLoaded('plan') ? $s->plan : null;
+                $provider = $s->relationLoaded('provider') ? $s->provider : null;
+                $planId = (int) ($s->plan_id ?: optional($plan)->id ?: 0);
+                $providerId = (int) ($s->provider_id ?: optional($plan)->provider_id ?: optional($provider)->id ?: 0);
+                $providerName = trim((string) (
+                    optional($provider)->name
+                    ?: ($s->provider_name ?? '')
+                    ?: ($s->getAttributes()['provider'] ?? '')
+                ));
+                $planName = trim((string) (
+                    optional($plan)->name
+                    ?: optional($plan)->title
+                    ?: ($s->plan_name ?? '')
+                    ?: ($s->getAttributes()['plan'] ?? '')
+                ));
+                try {
+                    // Resolve Microsoft 365 (etc.) provider by name when id missing
+                    if ($providerId < 1 && $providerName !== '') {
+                        $matchedProvider = \App\Models\Provider::query()
+                            ->whereRaw('LOWER(TRIM(name)) = ?', [strtolower($providerName)])
+                            ->first(['id', 'name']);
+                        if ($matchedProvider) {
+                            $providerId = (int) $matchedProvider->id;
+                        }
+                    }
+                    // Resolve plan by name under this provider when id is missing
+                    if ($planId < 1 && $providerId > 0 && $planName !== '') {
+                        $matched = \App\Models\Plan::query()
+                            ->where('provider_id', $providerId)
+                            ->where(function ($q) use ($planName) {
+                                $q->whereRaw('LOWER(TRIM(name)) = ?', [strtolower($planName)])
+                                    ->orWhereRaw('LOWER(TRIM(title)) = ?', [strtolower($planName)]);
+                            })
+                            ->first(['id', 'name', 'title', 'slug', 'actual_price', 'price', 'provider_id']);
+                        if ($matched) {
+                            $plan = $matched;
+                            $planId = (int) $matched->id;
+                        }
+                    }
+                } catch (\Throwable $e) {
+                    // ignore product DB issues
+                }
+
                 return [
-                    'provider_id' => $s->provider_id,
-                    'plan_id' => $s->plan_id,
+                    'provider_id' => $providerId > 0 ? $providerId : ($s->provider_id ?: ''),
+                    'plan_id' => $planId > 0 ? $planId : '',
+                    'plan_name' => $planName,
                     'quote_period' => $s->quote_period ?: 'Yearly',
-                    'sku' => $s->sku,
+                    'sku' => $s->sku ?: optional($plan)->slug,
                     'quantity' => $s->quantity ?: 1,
-                    'rate' => $s->rate,
+                    'rate' => $s->rate !== null && $s->rate !== ''
+                        ? $s->rate
+                        : (optional($plan)->actual_price ?: optional($plan)->price),
                 ];
+            })->filter(function ($row) {
+                return !empty($row['provider_id']) || !empty($row['plan_id']);
             })->values()->all();
+            if ($planRows === []) {
+                $planRows = [['provider_id' => '', 'plan_id' => '', 'plan_name' => '', 'quote_period' => 'Yearly', 'sku' => '', 'quantity' => 1, 'rate' => '']];
+            }
         } elseif ($isEdit && is_array($quotation->plans) && count($quotation->plans)) {
             $planRows = $quotation->plans;
         } else {
@@ -290,15 +342,44 @@
 
                             <label><span class="plan-label">Plan</span> <span>*</span></label>
 
+                            @php
+                                $rowProviderKey = (string) ($row['provider_id'] ?? '');
+                                $rowPlanId = (string) ($row['plan_id'] ?? '');
+                                $rowPlanOptions = [];
+                                if ($rowProviderKey !== '' && is_array($providerPlans ?? null)) {
+                                    $rowPlanOptions = $providerPlans[$rowProviderKey]
+                                        ?? $providerPlans[(int) $rowProviderKey]
+                                        ?? [];
+                                    if ($rowPlanOptions instanceof \Illuminate\Support\Collection) {
+                                        $rowPlanOptions = $rowPlanOptions->all();
+                                    }
+                                }
+                            @endphp
                             <select
                                 class="form-control plan-select"
                                 name="plans[{{ $i }}][plan_id]"
                                 data-selected="{{ $row['plan_id'] ?? '' }}"
+                                data-selected-name="{{ $row['plan_name'] ?? '' }}"
                                 required>
 
                                 <option value="">
                                     Select Plan
                                 </option>
+                                @foreach ($rowPlanOptions as $planOpt)
+                                    @php
+                                        $optId = (string) ($planOpt['id'] ?? $planOpt['plan_id'] ?? '');
+                                        $optName = $planOpt['name'] ?? '';
+                                        $optSku = $planOpt['sku'] ?? $planOpt['slug'] ?? '';
+                                        $optPrice = $planOpt['actual_price'] ?? $planOpt['rate'] ?? 0;
+                                    @endphp
+                                    <option
+                                        value="{{ $optId }}"
+                                        data-sku="{{ $optSku }}"
+                                        data-actual-price="{{ $optPrice }}"
+                                        {{ $optId !== '' && $optId === $rowPlanId ? 'selected' : '' }}>
+                                        {{ $optName }}
+                                    </option>
+                                @endforeach
 
                             </select>
 
@@ -706,10 +787,17 @@ document.addEventListener('DOMContentLoaded', function () {
     const domainCheckStatus = document.getElementById('domainCheckStatus');
     let domainTimer;
 
+    var needNewLocked = false;
+
     function lockNeedNew(locked) {
         if (!domainType) return;
+        needNewLocked = !!locked;
         const opt = domainType.querySelector('option[value="new"]');
-        if (opt) opt.disabled = !!locked;
+        if (opt) opt.disabled = needNewLocked;
+        if (needNewLocked && domainType.value === 'new') {
+            domainType.value = 'existing';
+            toggleDomainFields();
+        }
     }
 
     function toggleDomainFields() {
@@ -723,11 +811,22 @@ document.addEventListener('DOMContentLoaded', function () {
     }
 
     if (domainType) {
-        domainType.addEventListener('change', toggleDomainFields);
+        domainType.addEventListener('change', function () {
+            // Externally registered domains cannot use Need new domain
+            if (needNewLocked && domainType.value === 'new') {
+                domainType.value = 'existing';
+                lockNeedNew(true);
+                if (domainCheckStatus) {
+                    domainCheckStatus.style.color = '#b45309';
+                    domainCheckStatus.textContent = 'This domain is already registered externally, so Need new domain cannot be selected. Use Already have domain.';
+                }
+            }
+            toggleDomainFields();
+        });
         toggleDomainFields();
     }
 
-    function checkTypedDomain() {
+    function checkTypedDomain(immediate) {
         refreshDomainPlans();
         clearTimeout(domainTimer);
         if (!domainType || !domainCheckStatus) {
@@ -749,7 +848,7 @@ document.addEventListener('DOMContentLoaded', function () {
         if (domainType.value !== 'new' && domainType.value !== 'existing') {
             return;
         }
-        domainTimer = setTimeout(function () {
+        var runCheck = function () {
             domainCheckStatus.style.color = '#6c757d';
             domainCheckStatus.textContent = 'Checking...';
             var leadIdEl = document.querySelector('input[name="lead_id"]');
@@ -761,7 +860,7 @@ document.addEventListener('DOMContentLoaded', function () {
             fetch(checkUrl)
                 .then(function (res) { return res.json(); })
                 .then(function (data) {
-                    if (domain !== ((domainNameInput || {}).value || '').trim()) {
+                    if (domain !== plainDomain((domainNameInput || {}).value || '')) {
                         return;
                     }
                     if (data.on_other_lead) {
@@ -782,45 +881,67 @@ document.addEventListener('DOMContentLoaded', function () {
                         domainCheckStatus.textContent = data.message || 'Could not check domain.';
                         return;
                     }
+                    // Externally registered → force Already have domain (create + edit)
                     lockNeedNew(true);
                     domainType.value = 'existing';
                     toggleDomainFields();
                     domainCheckStatus.style.color = '#b45309';
-                    domainCheckStatus.textContent = 'This domain is already registered, so Already have domain was selected. You can save the quotation.';
+                    domainCheckStatus.textContent = 'This domain is already registered externally, so Already have domain was selected. Need new domain cannot be used.';
                 })
                 .catch(function () {
                     domainCheckStatus.style.color = '#b91c1c';
                     domainCheckStatus.textContent = 'Could not check domain.';
                 });
-        }, 400);
+        };
+        if (immediate) {
+            runCheck();
+        } else {
+            domainTimer = setTimeout(runCheck, 400);
+        }
     }
 
-    if (domainNameInput) {
-        domainNameInput.addEventListener('keyup', checkTypedDomain);
-    }
-
+    // Must be defined BEFORE checkTypedDomain() — that calls refreshDomainPlans → loadPlans
+    // which reads providerPlans / domainPlans (const is not hoisted; early call caused empty Plan *)
     const addPlanBtn = document.getElementById('addPlanBtn');
     const plansWrapper = document.getElementById('plansWrapper');
-    const providerPlans = @json($providerPlans ?? []);
-    let planCount = plansWrapper.querySelectorAll('.plan-box').length;
-    plansWrapper.querySelectorAll('.plan-box').forEach(function (row) {
-        const rateInput = row.querySelector('.unit-rate-input');
-        if (rateInput) {
-            rateInput.dataset.initialRate = rateInput.value;
-        }
+    const providerPlansRaw = @json($providerPlans ?? []);
+    const providerPlans = {};
+    Object.keys(providerPlansRaw || {}).forEach(function (key) {
+        providerPlans[String(key)] = providerPlansRaw[key];
     });
+    window.__providerPlans = providerPlans;
+    let planCount = plansWrapper ? plansWrapper.querySelectorAll('.plan-box').length : 0;
+    if (plansWrapper) {
+        plansWrapper.querySelectorAll('.plan-box').forEach(function (row) {
+            const rateInput = row.querySelector('.unit-rate-input');
+            if (rateInput) {
+                rateInput.dataset.initialRate = rateInput.value;
+            }
+        });
+    }
 
     const leadServices = @json(($currentServices ?? collect())->values());
     const orderServices = @json(($orderServices ?? collect())->values());
     const domainPlans = @json($domainPlans ?? []);
     const activeOrderDomains = @json($activeOrderDomains ?? []);
     const leadDomain = @json(optional($lead)->domain);
-    function sourceServices() {
-        return dealRule() ? orderServices : leadServices;
-    }
     const dealTypeSelect = document.getElementById('dealType');
     const domainSection = document.getElementById('domainSection');
     const cycleMonths = { 'Monthly': 1, 'Quarterly': 3, 'Half Yearly': 6, 'Yearly': 12, '3 Yearly': 36 };
+
+    function sourceServices() {
+        return dealRule() ? orderServices : leadServices;
+    }
+
+    if (domainNameInput) {
+        domainNameInput.addEventListener('keyup', function () { checkTypedDomain(false); });
+        domainNameInput.addEventListener('input', function () { checkTypedDomain(false); });
+        domainNameInput.addEventListener('change', function () { checkTypedDomain(true); });
+        // Edit/create with prefilled domain: same external-registry check as create-on-type
+        if (plainDomain(domainNameInput.value) && domainType && (domainType.value === 'new' || domainType.value === 'existing')) {
+            checkTypedDomain(true);
+        }
+    }
 
     const dealRules = {
         license_addon: { plans: 'same', qty: 'extra', period: false, planLabel: 'Plan', qtyLabel: 'Licences to Add', rateLabel: 'Price per Licence / Year' },
@@ -870,6 +991,24 @@ document.addEventListener('DOMContentLoaded', function () {
     }
 
     function planAllowed(row, plan) {
+        const planSelect = row && row.querySelector('.plan-select');
+        const preselected = planSelect
+            ? String(planSelect.getAttribute('data-selected') || planSelect.value || '')
+            : '';
+        const preselectedName = planSelect
+            ? String(planSelect.getAttribute('data-selected-name') || '').trim().toLowerCase()
+            : '';
+        // Always allow the lead-prefilled / currently selected plan (id or name)
+        if (preselected !== '' && String(plan.id) === preselected) {
+            return true;
+        }
+        if (preselectedName !== '' && String(plan.name || '').trim().toLowerCase() === preselectedName) {
+            return true;
+        }
+        // New quotation: show all provider plans so lead plan can be selected
+        if (!dealRule()) {
+            return true;
+        }
         if (planTakenOnDomain(plan.id, plan.name)) return false;
         const rule = dealRule();
         const service = rule ? currentService(row) : null;
@@ -1085,8 +1224,17 @@ document.addEventListener('DOMContentLoaded', function () {
             providerSelect.value = service.provider_id || '';
         }
         if (providerSelect.value) {
-            const keepPlan = service && rule.plans === 'same' ? service.plan_id : planSelect.value;
+            // New deal: keep lead-prefilled plan from data-selected (planSelect.value is empty before options load)
+            const keepPlan = (service && rule && rule.plans === 'same')
+                ? service.plan_id
+                : (planSelect.value || planSelect.getAttribute('data-selected') || '');
+            if (service && service.plan_name && !planSelect.getAttribute('data-selected-name')) {
+                planSelect.setAttribute('data-selected-name', service.plan_name);
+            }
             loadPlans(providerSelect.value, planSelect, row.querySelector('.sku-input'), row.querySelector('.unit-rate-input'), keepPlan);
+            if (keepPlan) {
+                planSelect.setAttribute('data-selected', keepPlan);
+            }
         }
         applyRowRule(row, reset);
     }
@@ -1183,17 +1331,72 @@ document.addEventListener('DOMContentLoaded', function () {
         });
     }
 
+    function plansForProvider(providerId) {
+        return providerPlans[String(providerId)] || providerPlans[providerId] || [];
+    }
+
+    function selectLeadPlan(planSelect, providerId, selectedPlanId, selectedPlanName) {
+        const list = plansForProvider(providerId);
+        const wantId = selectedPlanId ? String(selectedPlanId) : '';
+        const wantName = String(selectedPlanName || planSelect.getAttribute('data-selected-name') || '')
+            .trim()
+            .toLowerCase();
+
+        if (wantId) {
+            planSelect.value = wantId;
+        }
+        if (!planSelect.value && wantName) {
+            const byName = Array.prototype.find.call(planSelect.options, function (opt) {
+                return opt.value && String(opt.textContent || '').trim().toLowerCase() === wantName;
+            });
+            if (byName) {
+                planSelect.value = byName.value;
+            }
+        }
+        if (!planSelect.value && (wantId || wantName)) {
+            const forced = list.find(function (p) {
+                if (wantId && String(p.id) === wantId) return true;
+                return wantName !== '' && String(p.name || '').trim().toLowerCase() === wantName;
+            });
+            if (forced) {
+                const option = document.createElement('option');
+                option.value = forced.id;
+                option.textContent = forced.name;
+                option.dataset.sku = forced.sku || forced.slug || '';
+                option.dataset.actualPrice = forced.actual_price || forced.rate || 0;
+                planSelect.appendChild(option);
+                planSelect.value = String(forced.id);
+            }
+        }
+        // Still nothing (e.g. lead only has Microsoft 365 provider) → first real plan
+        if (!planSelect.value && planSelect.options.length > 1) {
+            planSelect.selectedIndex = 1;
+        }
+        if (planSelect.value) {
+            planSelect.setAttribute('data-selected', planSelect.value);
+            const label = planSelect.options[planSelect.selectedIndex]
+                ? String(planSelect.options[planSelect.selectedIndex].textContent || '').trim()
+                : '';
+            if (label) {
+                planSelect.setAttribute('data-selected-name', label);
+            }
+        }
+        return !!planSelect.value;
+    }
+
     function loadPlans(providerId, planSelect, skuInput, rateInput, selectedPlanId) {
         planSelect.innerHTML = '<option value="">Select Plan</option>';
-        skuInput.value = '';
-        rateInput.value = '';
+        if (skuInput) skuInput.value = '';
+        if (rateInput) rateInput.value = '';
 
-        if (!providerId || !providerPlans[providerId]) {
+        const list = plansForProvider(providerId);
+        if (!providerId || !list.length) {
             return;
         }
 
         const row = planSelect.closest('.plan-box');
-        providerPlans[providerId].forEach(function (plan) {
+        const selectedName = planSelect.getAttribute('data-selected-name') || '';
+        list.forEach(function (plan) {
             if (row && !planAllowed(row, plan)) {
                 return;
             }
@@ -1210,18 +1413,43 @@ document.addEventListener('DOMContentLoaded', function () {
             planSelect.options[0].textContent = { same: 'Current plan not available', higher: 'No higher plan available', lower: 'No lower plan available' }[rule.plans];
         }
 
-        if (selectedPlanId) {
-            planSelect.value = selectedPlanId;
-            if (!planSelect.value && rule && planSelect.options.length > 1) {
-                planSelect.selectedIndex = 1;
-            }
-        } else if (planSelect.options.length > 1) {
-            planSelect.selectedIndex = 1;
-        }
+        selectLeadPlan(
+            planSelect,
+            providerId,
+            selectedPlanId || planSelect.getAttribute('data-selected') || '',
+            selectedName
+        );
 
         if (planSelect.value) {
             planSelect.dispatchEvent(new Event('change', { bubbles: true }));
         }
+    }
+
+    /** Final pass: force Microsoft 365 / lead plan into Plan * after deal-type init */
+    function prefillLeadPlanRows() {
+        if (!plansWrapper) return;
+        plansWrapper.querySelectorAll('.plan-box').forEach(function (row) {
+            const providerSelect = row.querySelector('.provider-select');
+            const planSelect = row.querySelector('.plan-select');
+            if (!providerSelect || !planSelect || !providerSelect.value) {
+                return;
+            }
+            const wantId = planSelect.getAttribute('data-selected') || '';
+            const wantName = planSelect.getAttribute('data-selected-name') || '';
+            loadPlans(
+                providerSelect.value,
+                planSelect,
+                row.querySelector('.sku-input'),
+                row.querySelector('.unit-rate-input'),
+                wantId
+            );
+            if (!planSelect.value) {
+                selectLeadPlan(planSelect, providerSelect.value, wantId, wantName);
+                if (planSelect.value) {
+                    planSelect.dispatchEvent(new Event('change', { bubbles: true }));
+                }
+            }
+        });
     }
 
     function refreshDomainPlans() {
@@ -1304,7 +1532,14 @@ document.addEventListener('DOMContentLoaded', function () {
                 loadPlans('', row.querySelector('.plan-select'), row.querySelector('.sku-input'), row.querySelector('.unit-rate-input'));
                 return;
             }
-            loadPlans(e.target.value, row.querySelector('.plan-select'), row.querySelector('.sku-input'), row.querySelector('.unit-rate-input'));
+            var planSel = row.querySelector('.plan-select');
+            loadPlans(
+                e.target.value,
+                planSel,
+                row.querySelector('.sku-input'),
+                row.querySelector('.unit-rate-input'),
+                planSel ? (planSel.value || planSel.getAttribute('data-selected') || '') : ''
+            );
             return;
         }
         if (e.target.classList.contains('plan-select')) {
@@ -1500,9 +1735,12 @@ document.addEventListener('DOMContentLoaded', function () {
     if (dealTypeSelect) {
         dealTypeSelect.addEventListener('change', function () {
             applyDealType(true);
+            prefillLeadPlanRows();
         });
     }
     applyDealType();
+    // After deal-type setup, force lead Plan * (e.g. under Microsoft 365)
+    prefillLeadPlanRows();
     plansWrapper.querySelectorAll('.plan-box').forEach(function (row) {
         const rateInput = row.querySelector('.unit-rate-input');
         if (rateInput && rateInput.dataset.initialRate !== '') {
@@ -1630,4 +1868,5 @@ document.addEventListener('DOMContentLoaded', function () {
     }
 });
 </script>
+</main>
 @endsection

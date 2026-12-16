@@ -5241,10 +5241,11 @@ class PartnerAuthController extends Controller
 
             /*
             |--------------------------------------------------------------------------
-            | Fetch Plans
+            | Fetch Plans (+ category like orders table plan meta)
             |--------------------------------------------------------------------------
             */
             $plans = $query
+                ->with(['category:id,name,status'])
                 ->orderBy('sr_no', 'ASC')
                 ->get();
 
@@ -5265,7 +5266,6 @@ class PartnerAuthController extends Controller
                 }
             }
 
-            // Pass $hasgoogleplans into the closure so each plan entry is aware
             $plans = $plans->map(function ($plan) use ($cartPlanIds, $cartProviderIds, $hasgoogleplans, $partnerDiscountType, $partnerDiscountTypeLabel) {
                 $featuresArray = [];
                 if (!empty($plan->features)) {
@@ -5280,19 +5280,8 @@ class PartnerAuthController extends Controller
                     }
                 }
 
-                /*
-                |--------------------------------------------------------------------------
-                | Cart Logic
-                |--------------------------------------------------------------------------
-                */
                 $plan_is_in_cart = in_array((int) $plan->id, $cartPlanIds, true);
 
-                /*
-                |--------------------------------------------------------------------------
-                | Prices â€” Market (actual_price) and Distributor (price).
-                | Always return both when available; `price` = partner-type applicable amount.
-                |--------------------------------------------------------------------------
-                */
                 $priceMeta = \App\Support\PartnerDiscountType::fromPlan($plan, $partnerDiscountType);
                 $applicablePrice = (float) $priceMeta['price'];
                 $marketPrice = $priceMeta['market_price'];
@@ -5300,26 +5289,29 @@ class PartnerAuthController extends Controller
                 $actualPrice = $priceMeta['actual_price'];
                 $priceType = $priceMeta['price_type'];
 
-                /*
-                |--------------------------------------------------------------------------
-                | Enquiry logic
-                |--------------------------------------------------------------------------
-                */
-                $enquiry = true;
-                if ($applicablePrice > 0) {
-                    $enquiry = false;
+                $enquiry = !($applicablePrice > 0);
+
+                $categoryId = (int) ($plan->category_id ?? 0);
+                $categoryName = trim((string) (optional($plan->category)->name ?? ''));
+                if ($categoryName === '') {
+                    $categoryName = '—';
                 }
 
                 return [
                     'sr_no'            => $plan->sr_no,
                     'id'               => $plan->id,
                     'provider_id'      => $plan->provider_id,
-                    'category_id'      => $plan->category_id,
+                    'category_id'      => $categoryId > 0 ? $categoryId : null,
+                    'category_name'    => $categoryName,
+                    'category'         => $categoryId > 0 ? [
+                        'id'     => $categoryId,
+                        'name'   => $categoryName,
+                        'status' => optional($plan->category)->status,
+                    ] : null,
                     'variant_id'       => $plan->variant_id,
                     'name'             => $plan->name,
                     'slug'             => $plan->slug,
                     'storage'          => $plan->storage,
-                    // Partner-assigned price type + applicable unit price.
                     'price_type'       => $priceType,
                     'price_type_label' => $partnerDiscountTypeLabel,
                     'price'            => $this->formatPlanPriceValue($applicablePrice),
@@ -5333,11 +5325,8 @@ class PartnerAuthController extends Controller
                     'billing_cycle'    => $plan->billing_cycle,
                     'customer_limit'   => $plan->customer_limit,
                     'status'           => $plan->status,
-
-                    // $cartProviderIds ==  False if cart is empty or provider is in cart; true otherwise
                     'provider_in_cart' => $cartProviderIds,
                     'plan_is_in_cart'  => $plan_is_in_cart,
-
                     'features'         => $featuresArray,
                     'created_at'       => $plan->created_at,
                     'updated_at'       => $plan->updated_at,
@@ -5346,18 +5335,21 @@ class PartnerAuthController extends Controller
                 ];
             });
 
-            /*
-            |--------------------------------------------------------------------------
-            | Response
-            |--------------------------------------------------------------------------
-            */
+            // Unique categories for filter chips (same idea as orders status/category chips)
+            $categories = $plans
+                ->filter(static fn ($p) => !empty($p['category_id']))
+                ->map(static fn ($p) => $p['category'])
+                ->unique('id')
+                ->values();
+
             return response()->json([
                 'success' => true,
                 'error'   => false,
                 'message' => 'Provider plans fetched successfully.',
                 'data' => [
                     'provider' => $provider,
-                    'plans'    => $plans,
+                    'plans'    => $plans->values(),
+                    'categories' => $categories,
                     'hasgoogleplans' => $hasgoogleplans,
                     'partner_discount_type' => $partnerDiscountType,
                     'partner_discount_type_label' => $partnerDiscountTypeLabel,

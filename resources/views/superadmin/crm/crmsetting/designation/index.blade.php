@@ -1,6 +1,7 @@
 @extends('superadmin.layouts.crm')
 
 @section('content')
+<main class="content">
     @php
         $items = $designations ?? collect();
         $totalCount = $totalDesignations ?? count($items);
@@ -181,4 +182,5 @@
             });
         });
     </script>
+</main>
 @endsection

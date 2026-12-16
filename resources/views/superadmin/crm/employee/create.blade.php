@@ -1,6 +1,7 @@
 @extends('superadmin.layouts.crm')
 
 @section('content')
+<main class="content">
 @php
 $roles = $roles ?? [];
 $managers = $managers ?? [];
@@ -126,7 +127,7 @@ $managers = $managers ?? [];
                         @enderror
                     </div>
 
-                    <!-- Row 2: Email & UserID -->
+                    <!-- Row 2: Email -->
                     <div class="form-group" style="margin: 0;">
                         <label
                             style="display: block; font-size: 13px; font-weight: 500; color: #475569; margin-bottom: 6px;">Email
@@ -135,18 +136,6 @@ $managers = $managers ?? [];
                             required
                             style="width: 100%; border: 1px solid #e2e8f0; border-radius: 6px; padding: 9px 14px; font-size: 13px; color: #1e293b; outline: none; box-sizing: border-box;">
                         @error('email')
-                        <small style="color: #ef4444; font-size: 12px;">{{ $message }}</small>
-                        @enderror
-                    </div>
-
-                    <div class="form-group" style="margin: 0;">
-                        <label
-                            style="display: block; font-size: 13px; font-weight: 500; color: #475569; margin-bottom: 6px;">UserID
-                            <span style="color: #ef4444;">*</span></label>
-                        <input type="text" name="user_id"
-                            value="{{ old('user_id', isset($employee) ? 'EMP' . str_pad($employee->id, 4, '0', STR_PAD_LEFT) : '') }}"
-                            style="width: 100%; border: 1px solid #e2e8f0; border-radius: 6px; padding: 9px 14px; font-size: 13px; color: #1e293b; outline: none; box-sizing: border-box;">
-                        @error('user_id')
                         <small style="color: #ef4444; font-size: 12px;">{{ $message }}</small>
                         @enderror
                     </div>
@@ -233,8 +222,8 @@ $managers = $managers ?? [];
                     <div class="form-group" style="margin: 0;">
                         <label
                             style="display: block; font-size: 13px; font-weight: 500; color: #475569; margin-bottom: 6px;">Max
-                            Quot Discount <span style="color: #ef4444;">*</span></label>
-                        <input type="text" name="max_quot_discount" required
+                            Quot Discount <span style="color: #94a3b8; font-weight: 400;">(optional)</span></label>
+                        <input type="text" name="max_quot_discount"
                             value="{{ old('max_quot_discount', $employee->max_quot_discount ?? ($employee->max_discount ?? ($employee->discount ?? ''))) }}"
                             placeholder="e.g. 10%"
                             style="width: 100%; border: 1px solid #e2e8f0; border-radius: 6px; padding: 9px 14px; font-size: 13px; color: #1e293b; outline: none; box-sizing: border-box;">
@@ -454,4 +443,5 @@ $managers = $managers ?? [];
     }
 }
 </script>
+</main>
 @endsection

@@ -1,6 +1,7 @@
 @extends('superadmin.layouts.crm')
 
 @section('content')
+<main class="content">
 
 <div class="crm-emp-shell">
     @include('superadmin.crm.partials.employee-navigation', ['active' => 'attendance'])
@@ -407,4 +408,5 @@
     });
 </script>
 
+</main>
 @endsection

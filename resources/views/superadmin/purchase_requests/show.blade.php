@@ -1,414 +1,478 @@
 @extends('superadmin.layouts.app')
 
-@push('styles')
-<style>
-    /* Ensure Bootstrap modal is always above the backdrop in this layout. */
-    #approveRequestModal,
-    #rejectRequestModal {
-        z-index: 1060;
-    }
-
-    .modal-backdrop {
-        z-index: 1050;
-    }
-</style>
-@endpush
-
 @section('content')
-<div class="container-fluid mt-2">
+@php
+    $pr = $purchaseRequest;
+    $partner = $pr->partner;
+    $customer = $pr->customer;
+    $statusVal = strtolower(trim((string) ($pr->status ?? 'pending')));
+    $statusLabel = match ($statusVal) {
+        'approved' => 'Approved',
+        'rejected' => 'Rejected',
+        default => 'Pending',
+    };
+    $statusBadge = match ($statusVal) {
+        'approved' => 'approved',
+        'rejected' => 'inactive',
+        default => 'pending',
+    };
+    $partnerName = trim((string) ($partner->name ?? '')) ?: '—';
+    $companyName = trim((string) ($partner->company_name ?? '')) ?: $partnerName;
+    $partnerInitial = strtoupper(substr($companyName !== '—' ? $companyName : $partnerName, 0, 1)) ?: 'P';
+    $partnerCode = 'P' . str_pad((string) ($partner->id ?? $pr->partner_id ?? 0), 6, '0', STR_PAD_LEFT);
+    $backUrl = route('superadmin.purchase_requests.index');
+    $isPending = $statusVal === 'pending';
+    $requestType = ucfirst((string) ($pr->request_type ?? 'purchase'));
+@endphp
 
-    {{-- Flash messages --}}
-    @if(session('success'))
-        <div class="alert alert-success alert-dismissible fade show" role="alert">
-            {{ session('success') }}
-            <button type="button" class="btn-close" data-bs-dismiss="alert"></button>
+<div class="page-header">
+    <div>
+        <div class="breadcrumb welcome-text">
+            <p>
+                <a href="{{ route('superadmin.dashboard') }}">Dashboard</a>
+                <span>/</span>
+                <a href="{{ $backUrl }}">Purchase Requests</a>
+                <span>/</span>
+                <span>Details</span>
+            </p>
         </div>
-    @endif
-    @if(session('error'))
-        <div class="alert alert-danger alert-dismissible fade show" role="alert">
-            {{ session('error') }}
-            <button type="button" class="btn-close" data-bs-dismiss="alert"></button>
-        </div>
-    @endif
-    @if(session('warning'))
-        <div class="alert alert-warning alert-dismissible fade show" role="alert">
-            {{ session('warning') }}
-            <button type="button" class="btn-close" data-bs-dismiss="alert"></button>
-        </div>
-    @endif
-
-    <div class="d-flex flex-wrap justify-content-between align-items-center mb-3 gap-2">
-        <div>
-            <h3 class="mb-0">Purchase Request Details</h3>
-            <div class="text-muted small">ID #{{ $purchaseRequest->id }} · Created {{ $purchaseRequest->created_at?->format('d-m-Y H:i') }}</div>
-        </div>
-        <a href="{{ route('superadmin.purchase_requests.index') }}" class="btn btn-outline-secondary btn-sm">Back to list</a>
+        <h2>Purchase Request Details</h2>
+        <p class="request-meta">
+            <span>
+                <i data-lucide="layers-3"></i>
+                Request ID: <strong>#{{ $pr->id }}</strong>
+            </span>
+            <span>
+                <i data-lucide="calendar-days"></i>
+                Created on: <strong>{{ $pr->created_at?->format('d M, Y H:i') ?? '—' }}</strong>
+            </span>
+            <span class="badge {{ $statusBadge }}">{{ $statusLabel }}</span>
+        </p>
     </div>
 
-    <div class="row">
-        <!-- Main Details Column -->
-        <div class="col-lg-12">
-            <!-- Request details -->
-            <div class="card shadow-sm border-0 mb-3">
-                <div class="card-header bg-light"><strong>Request Information</strong></div>
-                <div class="card-body">
-                    <div class="row g-3">
-                        <div class="col-md-6">
-                            <div class="text-muted small">Request Type</div>
-                            <div class="fw-semibold text-capitalize">{{ $purchaseRequest->request_type ?? 'Purchase' }}</div>
-                        </div>
-                        <div class="col-md-6">
-                            <div class="text-muted small">Licenses / Quantity</div>
-                            <div class="fw-semibold">{{ $purchaseRequest->licenses ?? '—' }}</div>
-                        </div>
-                        @if(!empty($previousPlan))
-                            <div class="col-md-6">
-                                <div class="text-muted small">Previous Plan</div>
-                                <div class="fw-semibold text-secondary">{{ $previousPlan->name ?? '—' }}</div>
-                            </div>
-                        @endif
-                        <div class="col-md-6">
-                            <div class="text-muted small">Current Plan</div>
-                            <div class="fw-semibold text-secondary">{{ $currentPlan->name ?? '—' }}</div>
-                        </div>
-                        <div class="col-md-6">
-                            <div class="text-muted small">Requested Plan</div>
-                            <div class="fw-semibold text-primary">{{ $purchaseRequest->plan->name ?? '—' }}</div>
-                        </div>
-                        @if(isset($orderPlans) && $orderPlans->count() > 1)
-                            <div class="col-md-12">
-                                <div class="text-muted small">All Current Plans on Order</div>
-                                <div class="fw-medium">
-                                    {{ $orderPlans->pluck('name')->filter()->implode(', ') }}
-                                </div>
-                            </div>
-                        @endif
-                        <div class="col-md-6">
-                            <div class="text-muted small">Status</div>
-                            <div>
-                                @php
-                                    $statusVal = strtolower(trim((string) $purchaseRequest->status));
-                                    $label = 'Unknown';
-                                    $cls = 'bg-secondary';
-                                    if ($statusVal === 'pending') {
-                                        $label = 'Pending';
-                                        $cls = 'bg-warning text-dark';
-                                    } elseif ($statusVal === 'approved') {
-                                        $label = 'Approved';
-                                        $cls = 'bg-success text-white';
-                                    } elseif ($statusVal === 'rejected') {
-                                        $label = 'Rejected';
-                                        $cls = 'bg-danger text-white';
-                                    }
-                                @endphp
-                                <span class="badge {{ $cls }}">{{ $label }}</span>
-                            </div>
-                        </div>
-                        {{-- <div class="col-md-12">
-                            <div class="text-muted small">Remarks (from Partner)</div>
-                            <div class="fw-medium text-dark bg-light p-2 rounded" style="white-space: pre-wrap;">{{ $purchaseRequest->remarks ?? '—' }}</div>
-                        </div> --}}
-                        @if($purchaseRequest->admin_notes)
-                            <div class="col-md-12">
-                                <div class="text-muted small">Admin Notes</div>
-                                <div class="fw-medium text-dark bg-light p-2 rounded" style="white-space: pre-wrap;">{{ $purchaseRequest->admin_notes }}</div>
-                            </div>
-                        @endif
-                    </div>
-                </div>
+    <div class="back">
+        @if($isPending)
+            <div class="approval-btn">
+                <a href="javascript:void(0)" class="approved" data-open-modal="#approvePurchaseModal">Approve</a>
+                <a href="javascript:void(0)" class="inactive" data-open-modal="#rejectPurchaseModal">Reject</a>
             </div>
-            <br>
-            <!-- Partner details -->
-            <div class="card shadow-sm border-0 mb-3 mt-2">
-                <div class="card-header bg-light"><strong>Partner Profile</strong></div>
-                <div class="card-body">
-                    <div class="row g-3">
-                        <div class="col-md-6">
-                            <div class="text-muted small">Partner Name</div>
-                            <div class="fw-medium">{{ $purchaseRequest->partner->name ?? '—' }}</div>
-                        </div>
-                        <div class="col-md-6">
-                            <div class="text-muted small">Company Name</div>
-                            <div class="fw-medium">{{ $purchaseRequest->partner->company_name ?? '—' }}</div>
-                        </div>
-                        <div class="col-md-6">
-                            <div class="text-muted small">Email Address</div>
-                            <div class="fw-medium">{{ $purchaseRequest->partner->email ?? '—' }}</div>
-                        </div>
-                        <div class="col-md-6">
-                            <div class="text-muted small">Mobile Number</div>
-                            <div class="fw-medium">{{ $purchaseRequest->partner->mobile ?? '—' }}</div>
-                        </div>
-                    </div>
-                </div>
-            </div>
-            <br>
-            <!-- Customer details -->
-            @if($purchaseRequest->customer)
-                <div class="card shadow-sm border-0 mb-3">
-                    <div class="card-header bg-light"><strong>Customer Profile</strong></div>
-                    <div class="card-body">
-                        <div class="row g-3">
-                            <div class="col-md-6">
-                                <div class="text-muted small">Customer Name</div>
-                                <div class="fw-medium">{{ $purchaseRequest->customer->name ?? '—' }}</div>
-                            </div>
-                            <div class="col-md-6">
-                                <div class="text-muted small">Email Address</div>
-                                <div class="fw-medium">{{ $purchaseRequest->customer->email ?? '—' }}</div>
-                            </div>
-                        </div>
-                    </div>
-                </div>
-            @endif
-            <br>
-
-            {{-- Old / source order details --}}
-            <div class="card shadow-sm border-0 mb-3">
-                <div class="card-header bg-light d-flex justify-content-between align-items-center">
-                    <strong>Old Order Details</strong>
-                    @if(!empty($oldOrder?->id))
-                        <a href="{{ url('superadmin/orders-details/' . $oldOrder->id) }}" class="btn btn-sm btn-outline-primary" target="_blank" rel="noopener">
-                            Open Order #{{ $oldOrder->order_no ?? $oldOrder->id }}
-                        </a>
-                    @endif
-                </div>
-                <div class="card-body">
-                    @if(empty($oldOrder))
-                        <p class="text-muted mb-0">No linked old order found on this request.</p>
-                    @else
-                        <div class="row g-3 mb-3">
-                            <div class="col-md-3">
-                                <div class="text-muted small">Order No</div>
-                                <div class="fw-semibold">{{ $oldOrder->order_no ?? $oldOrder->id }}</div>
-                            </div>
-                            <div class="col-md-3">
-                                <div class="text-muted small">Status</div>
-                                <div class="fw-semibold text-capitalize">{{ $oldOrder->status ?? '—' }}</div>
-                            </div>
-                            <div class="col-md-3">
-                                <div class="text-muted small">Category</div>
-                                <div class="fw-semibold text-capitalize">{{ $oldOrder->order_category ?? '—' }}</div>
-                            </div>
-                            <div class="col-md-3">
-                                <div class="text-muted small">Domain</div>
-                                <div class="fw-semibold">{{ $oldOrder->domain_name ?? '—' }}</div>
-                            </div>
-                            <div class="col-md-3">
-                                <div class="text-muted small">Plan</div>
-                                <div class="fw-semibold">{{ $currentPlan->name ?? ($oldOrder->plan_name ?? '—') }}</div>
-                            </div>
-                            <div class="col-md-3">
-                                <div class="text-muted small">Amount</div>
-                                <div class="fw-semibold">₹ {{ number_format((float) ($oldOrder->total_amount ?? $oldOrder->subtotal ?? 0), 2) }}</div>
-                            </div>
-                            <div class="col-md-3">
-                                <div class="text-muted small">Subscription Start</div>
-                                <div class="fw-semibold">{{ optional($oldOrder->subscription_start_date)->format('d M, Y') ?? ($oldOrder->subscription_start_date ?? '—') }}</div>
-                            </div>
-                            <div class="col-md-3">
-                                <div class="text-muted small">Subscription End</div>
-                                <div class="fw-semibold">{{ optional($oldOrder->subscription_end_date)->format('d M, Y') ?? ($oldOrder->subscription_end_date ?? '—') }}</div>
-                            </div>
-                        </div>
-
-                        <div class="table-responsive">
-                            <table class="table table-sm table-bordered align-middle mb-0">
-                                <thead class="table-light">
-                                    <tr>
-                                        <th>#</th>
-                                        <th>Plan</th>
-                                        <th>Licenses</th>
-                                        <th>Unit Price</th>
-                                        <th>Line Total</th>
-                                        <th>Subscription ID</th>
-                                    </tr>
-                                </thead>
-                                <tbody>
-                                    @forelse($orderItems as $idx => $item)
-                                        <tr @if((int) ($purchaseRequest->order_sub_id ?? 0) === (int) $item->id) class="table-warning" @endif>
-                                            <td>{{ $idx + 1 }}</td>
-                                            <td>{{ $item->plan->name ?? ($item->plan_name ?? '—') }}</td>
-                                            <td>{{ $item->licenses ?? $item->quantity ?? 1 }}</td>
-                                            <td>₹ {{ number_format((float) ($item->unit_price ?? $item->price ?? 0), 2) }}</td>
-                                            <td>₹ {{ number_format((float) ($item->total_amount ?? $item->grand_total ?? $item->amount ?? 0), 2) }}</td>
-                                            <td>{{ $item->subscription_id ?? '—' }}</td>
-                                        </tr>
-                                    @empty
-                                        <tr>
-                                            <td colspan="6" class="text-muted text-center">No order line items found.</td>
-                                        </tr>
-                                    @endforelse
-                                </tbody>
-                            </table>
-                        </div>
-                        @if((int) ($purchaseRequest->order_sub_id ?? 0) > 0)
-                            <div class="form-text mt-2">Highlighted row is the source line (`order_sub_id` = {{ $purchaseRequest->order_sub_id }}).</div>
-                        @endif
-                    @endif
-                </div>
-            </div>
-            <br>
-
-            {{-- Request cart details --}}
-            <div class="card shadow-sm border-0 mb-3">
-                <div class="card-header bg-light"><strong>Request Cart Details</strong></div>
-                <div class="card-body">
-                    @if(empty($cart))
-                        <p class="text-muted mb-0">No cart linked to this request.</p>
-                    @else
-                        <div class="row g-3 mb-3">
-                            <div class="col-md-3">
-                                <div class="text-muted small">Cart ID</div>
-                                <div class="fw-semibold">#{{ $cart->id }}</div>
-                            </div>
-                            <div class="col-md-3">
-                                <div class="text-muted small">Cart Type</div>
-                                <div class="fw-semibold text-capitalize">{{ $cart->type ?? ($purchaseRequest->request_type ?? '—') }}</div>
-                            </div>
-                            <div class="col-md-3">
-                                <div class="text-muted small">Cart Status</div>
-                                <div class="fw-semibold text-capitalize">{{ $cart->status ?? '—' }}</div>
-                            </div>
-                            <div class="col-md-3">
-                                <div class="text-muted small">Domain</div>
-                                <div class="fw-semibold">{{ $cart->domain_name ?? ($oldOrder->domain_name ?? '—') }}</div>
-                            </div>
-                            <div class="col-md-3">
-                                <div class="text-muted small">Discount</div>
-                                <div class="fw-semibold">₹ {{ number_format((float) ($cart->discount_amount ?? 0), 2) }}</div>
-                            </div>
-                            <div class="col-md-3">
-                                <div class="text-muted small">GST</div>
-                                <div class="fw-semibold">₹ {{ number_format((float) ($cart->gst_amount ?? 0), 2) }}</div>
-                            </div>
-                            <div class="col-md-3">
-                                <div class="text-muted small">Grand Total</div>
-                                <div class="fw-semibold">₹ {{ number_format((float) ($cart->grand_total ?? 0), 2) }}</div>
-                            </div>
-                            <div class="col-md-3">
-                                <div class="text-muted small">Coupon</div>
-                                <div class="fw-semibold">{{ $cart->coupen ?? $cart->coupon ?? '—' }}</div>
-                            </div>
-                        </div>
-
-                        <div class="table-responsive">
-                            <table class="table table-sm table-bordered align-middle mb-0">
-                                <thead class="table-light">
-                                    <tr>
-                                        <th>#</th>
-                                        <th>Requested Plan</th>
-                                        <th>Licenses</th>
-                                        <th>Unit Price</th>
-                                        <th>Line Total</th>
-                                    </tr>
-                                </thead>
-                                <tbody>
-                                    @forelse($cartItems as $idx => $item)
-                                        <tr>
-                                            <td>{{ $idx + 1 }}</td>
-                                            <td>{{ $item->plan->name ?? '—' }}</td>
-                                            <td>{{ $item->licenses ?? 1 }}</td>
-                                            <td>₹ {{ number_format((float) ($item->unit_price ?? 0), 2) }}</td>
-                                            <td>₹ {{ number_format((float) ($item->grand_total ?? 0), 2) }}</td>
-                                        </tr>
-                                    @empty
-                                        <tr>
-                                            <td colspan="5" class="text-muted text-center">No cart items found.</td>
-                                        </tr>
-                                    @endforelse
-                                </tbody>
-                            </table>
-                        </div>
-                    @endif
-                </div>
-            </div>
-            <br>
-
-            <div class="card mt-2">
-                <div class="card-body">
-                    @if($purchaseRequest->status === 'pending')
-                        <div class="d-flex gap-2">
-                            <div>
-                                <button type="button" class="btn btn-success" data-bs-toggle="modal" data-bs-target="#approveRequestModal">
-                                    <i class="bi bi-check-circle me-1"></i> Accept &amp; Approve
-                                </button>
-                            </div>
-                            <div>
-                                <button type="button" class="btn btn-danger" data-bs-toggle="modal" data-bs-target="#rejectRequestModal">
-                                    <i class="bi bi-x-circle me-1"></i> Reject Request
-                                </button>
-                            </div>
-                        </div>
-                    @else
-                        <div class="text-center py-3">
-                            <p class="text-muted mb-0">This request has already been processed.</p>
-                            <div class="mt-2 fw-semibold text-capitalize text-{{ $purchaseRequest->status === 'approved' ? 'success' : 'danger' }}">
-                                Status: {{ $purchaseRequest->status }}
-                            </div>
-                        </div>
-                    @endif
-                </div>
-            </div>     
-        </div>
-            <br>
-        <!-- Sidebar Actions Column -->
-        
+        @endif
+        <a href="{{ $backUrl }}" class="back-btn">
+            <i data-lucide="arrow-left"></i>
+            <span>Back</span>
+        </a>
     </div>
 </div>
 
-@if($purchaseRequest->status === 'pending')
-    <!-- Approve Modal -->
-    <div class="modal fade" id="approveRequestModal" tabindex="-1" aria-labelledby="approveRequestModalLabel" aria-hidden="true">
-        <div class="modal-dialog modal-dialog-centered">
-            <div class="modal-content">
-                <form method="post" action="{{ route('superadmin.purchase_requests.approve', $purchaseRequest->id) }}">
-                    @csrf
-                    <div class="modal-header">
-                        <h5 class="modal-title" id="approveRequestModalLabel">Approve Purchase Request</h5>
-                        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
-                    </div>
-                    <div class="modal-body">
-                        <p class="text-muted small">Approving this request will proceed with ordering/upgrading process. You can optionally add notes for the partner.</p>
-                        <div class="mb-3">
-                            <label for="approve_admin_notes" class="form-label font-semibold text-sm">Admin Notes (Optional)</label>
-                            <textarea id="approve_admin_notes" name="admin_notes" class="form-control" rows="4" placeholder="Enter notes to share with the partner..."></textarea>
-                        </div>
-                    </div>
-                    <div class="modal-footer">
-                        <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
-                        <button type="submit" class="btn btn-success">Approve Request</button>
-                    </div>
-                </form>
+{{-- Flash messages handled globally via SweetAlert2 / alertify in layout --}}
+
+{{-- Partner summary strip --}}
+<div class="customer-partner">
+    <div class="customer">
+        <div class="avatar purple">{{ $partnerInitial }}</div>
+        <div class="partner-info">
+            <div class="partner-head">
+                <h5>{{ $companyName }}</h5>
+            </div>
+            <div class="partner-meta">
+                <span class="partner-user">
+                    <i data-lucide="user"></i>
+                    {{ $partnerName }}
+                </span>
+                <span class="partner-id">{{ $partnerCode }}</span>
             </div>
         </div>
     </div>
+    <div class="partner-contact">
+        <div class="contact-item">
+            <label>Email</label>
+            <p>{{ $partner->email ?? '—' }}</p>
+        </div>
+        <div class="contact-item">
+            <label>Contact No.</label>
+            <p>{{ $partner->mobile ?? '—' }}</p>
+        </div>
+    </div>
+</div>
 
-    <!-- Reject Modal -->
-    <div class="modal fade" id="rejectRequestModal" tabindex="-1" aria-labelledby="rejectRequestModalLabel" aria-hidden="true">
-        <div class="modal-dialog modal-dialog-centered">
-            <div class="modal-content">
-                <form method="post" action="{{ route('superadmin.purchase_requests.reject', $purchaseRequest->id) }}">
-                    @csrf
-                    <div class="modal-header">
-                        <h5 class="modal-title" id="rejectRequestModalLabel">Reject Purchase Request</h5>
-                        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
-                    </div>
-                    <div class="modal-body">
-                        <p class="text-muted small">Please explain why this purchase request is being rejected. This note will be recorded.</p>
-                        <div class="mb-3">
-                            <label for="reject_admin_notes" class="form-label font-semibold text-sm">Rejection Reason / Admin Notes (Optional)</label>
-                            <textarea id="reject_admin_notes" name="admin_notes" class="form-control" rows="4" placeholder="Explain the reason for rejection..."></textarea>
-                        </div>
-                    </div>
-                    <div class="modal-footer">
-                        <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
-                        <button type="submit" class="btn btn-danger">Reject Request</button>
-                    </div>
-                </form>
+{{-- Request Information --}}
+<section class="common-table-section">
+    <div class="common-table-card partner-request">
+        <div class="company-info-header">
+            <div class="company-info-title">
+                <span class="company-info-icon">
+                    <i data-lucide="file-text"></i>
+                </span>
+                <h3>Request Information</h3>
             </div>
+            <span class="badge {{ $statusBadge }}">{{ $statusLabel }}</span>
+        </div>
+
+        <div class="company-info-section">
+            <h4>Plan &amp; Licenses</h4>
+            <div class="company-info-grid">
+                <div class="info-item">
+                    <span>Request Type</span>
+                    <strong>{{ $requestType }}</strong>
+                </div>
+                <div class="info-item">
+                    <span>Licenses / Quantity</span>
+                    <strong>{{ $pr->licenses ?? '—' }}</strong>
+                </div>
+                @if(!empty($previousPlan))
+                    <div class="info-item">
+                        <span>Previous Plan</span>
+                        <strong>{{ $previousPlan->name ?? '—' }}</strong>
+                    </div>
+                @endif
+                <div class="info-item">
+                    <span>Current Plan</span>
+                    <strong>{{ $currentPlan->name ?? '—' }}</strong>
+                </div>
+                <div class="info-item">
+                    <span>Requested Plan</span>
+                    <strong>{{ $pr->plan->name ?? '—' }}</strong>
+                </div>
+                @if(isset($orderPlans) && $orderPlans->count() > 1)
+                    <div class="info-item">
+                        <span>All Plans on Order</span>
+                        <strong>{{ $orderPlans->pluck('name')->filter()->implode(', ') }}</strong>
+                    </div>
+                @endif
+            </div>
+        </div>
+
+        @if($pr->admin_notes)
+            <div class="company-info-section">
+                <h4>Admin Notes</h4>
+                <div class="company-info-grid">
+                    <div class="info-item" style="grid-column:1/-1;">
+                        <span>Notes</span>
+                        <strong style="white-space:pre-wrap;">{{ $pr->admin_notes }}</strong>
+                    </div>
+                </div>
+            </div>
+        @endif
+    </div>
+</section>
+
+{{-- Customer --}}
+@if($customer)
+<section class="common-table-section">
+    <div class="common-table-card partner-request">
+        <div class="company-info-header">
+            <div class="company-info-title">
+                <span class="company-info-icon">
+                    <i data-lucide="circle-user"></i>
+                </span>
+                <h3>Customer Profile</h3>
+            </div>
+        </div>
+        <div class="company-info-section">
+            <div class="company-info-grid">
+                <div class="info-item">
+                    <span>Customer Name</span>
+                    <strong>{{ $customer->name ?? ($customer->company_name ?? '—') }}</strong>
+                </div>
+                <div class="info-item">
+                    <span>Email</span>
+                    <strong>{{ $customer->email ?? '—' }}</strong>
+                </div>
+                <div class="info-item">
+                    <span>Mobile</span>
+                    <strong>{{ $customer->mobile ?? '—' }}</strong>
+                </div>
+                <div class="info-item">
+                    <span>Company</span>
+                    <strong>{{ $customer->company_name ?? '—' }}</strong>
+                </div>
+            </div>
+        </div>
+    </div>
+</section>
+@endif
+
+{{-- Old Order --}}
+<section class="common-table-section">
+    <div class="common-table-card partner-request">
+        <div class="company-info-header">
+            <div class="company-info-title">
+                <span class="company-info-icon">
+                    <i data-lucide="shopping-cart"></i>
+                </span>
+                <h3 style="padding-right: 10px;">Old Order Details </h3>
+            </div>
+            @if(!empty($oldOrder?->id))
+                <a href="{{ url('superadmin/orders-details/' . $oldOrder->id) }}" class="view-all" target="_blank" rel="noopener">
+                     {{ $oldOrder->order_no ?? $oldOrder->id }}
+                </a>
+            @endif
+        </div>
+
+        @if(empty($oldOrder))
+            <div class="company-info-section">
+                <p class="credit-info">No linked old order found on this request.</p>
+            </div>
+        @else
+            <div class="company-info-section">
+                <h4>Order Summary</h4>
+                <div class="company-info-grid">
+                    <div class="info-item">
+                        <span>Order No</span>
+                        <strong>{{ $oldOrder->order_no ?? $oldOrder->id }}</strong>
+                    </div>
+                    <div class="info-item">
+                        <span>Status</span>
+                        <strong class="text-capitalize">{{ $oldOrder->status ?? '—' }}</strong>
+                    </div>
+                    <div class="info-item">
+                        <span>Category</span>
+                        <strong class="text-capitalize">{{ $oldOrder->order_category ?? '—' }}</strong>
+                    </div>
+                    <div class="info-item">
+                        <span>Domain</span>
+                        <strong>{{ $oldOrder->domain_name ?? '—' }}</strong>
+                    </div>
+                    <div class="info-item">
+                        <span>Plan</span>
+                        <strong>{{ $currentPlan->name ?? ($oldOrder->plan_name ?? '—') }}</strong>
+                    </div>
+                    <div class="info-item">
+                        <span>Amount</span>
+                        <strong>₹{{ number_format((float) ($oldOrder->total_amount ?? $oldOrder->subtotal ?? 0), 2) }}</strong>
+                    </div>
+                    <div class="info-item">
+                        <span>Subscription Start</span>
+                        <strong>{{ optional($oldOrder->subscription_start_date)->format('d M, Y') ?? ($oldOrder->subscription_start_date ?? '—') }}</strong>
+                    </div>
+                    <div class="info-item">
+                        <span>Subscription End</span>
+                        <strong>{{ optional($oldOrder->subscription_end_date)->format('d M, Y') ?? ($oldOrder->subscription_end_date ?? '—') }}</strong>
+                    </div>
+                </div>
+            </div>
+
+            <div class="company-info-section">
+                <h4>Order Line Items</h4>
+                <div class="order-history-table">
+                    <div class="subscription-list">
+                        @forelse($orderItems as $idx => $item)
+                            @php
+                                $isSource = (int) ($pr->order_sub_id ?? 0) === (int) $item->id;
+                            @endphp
+                            <div class="subscription-card table-row" @if($isSource) style="border-color:#F5C451;" @endif>
+                                <div class="sub-left">
+                                    <div class="sub-content">
+                                        <h4>{{ $item->plan->name ?? ($item->plan_name ?? '—') }}</h4>
+                                        <p class="price">
+                                            ₹{{ number_format((float) ($item->unit_price ?? $item->price ?? 0), 2) }}
+                                            <span>Unit</span>
+                                        </p>
+                                    </div>
+                                </div>
+                                <div class="sub-right">
+                                    <span class="status {{ $isSource ? 'pending' : 'active' }}">
+                                        {{ $isSource ? 'Source line' : ('#' . ($idx + 1)) }}
+                                    </span>
+                                </div>
+                                <div class="sub-meta">
+                                    <span><i data-lucide="users"></i> {{ $item->licenses ?? $item->quantity ?? 1 }} Licenses</span>
+                                    <span><i data-lucide="wallet"></i> ₹{{ number_format((float) ($item->total_amount ?? $item->grand_total ?? $item->amount ?? 0), 2) }}</span>
+                                    <span><i data-lucide="layers-3"></i> {{ $item->subscription_id ?? '—' }}</span>
+                                </div>
+                            </div>
+                        @empty
+                            <p class="credit-info p-3">No order line items found.</p>
+                        @endforelse
+                    </div>
+                </div>
+                @if((int) ($pr->order_sub_id ?? 0) > 0)
+                    <p class="credit-info" style="margin-top:10px;">Highlighted row is the source line (`order_sub_id` = {{ $pr->order_sub_id }}).</p>
+                @endif
+            </div>
+        @endif
+    </div>
+</section>
+
+{{-- Cart --}}
+<section class="common-table-section">
+    <div class="common-table-card partner-request">
+        <div class="company-info-header">
+            <div class="company-info-title">
+                <span class="company-info-icon">
+                    <i data-lucide="package"></i>
+                </span>
+                <h3>Request Cart Details</h3>
+            </div>
+        </div>
+
+        @if(empty($cart))
+            <div class="company-info-section">
+                <p class="credit-info">No cart linked to this request.</p>
+            </div>
+        @else
+            <div class="company-info-section">
+                <h4>Cart Summary</h4>
+                <div class="company-info-grid">
+                    <div class="info-item">
+                        <span>Cart ID</span>
+                        <strong>#{{ $cart->id }}</strong>
+                    </div>
+                    <div class="info-item">
+                        <span>Cart Type</span>
+                        <strong class="text-capitalize">{{ $cart->type ?? ($pr->request_type ?? '—') }}</strong>
+                    </div>
+                    <div class="info-item">
+                        <span>Cart Status</span>
+                        <strong class="text-capitalize">{{ $cart->status ?? '—' }}</strong>
+                    </div>
+                    <div class="info-item">
+                        <span>Domain</span>
+                        <strong>{{ $cart->domain_name ?? ($oldOrder->domain_name ?? '—') }}</strong>
+                    </div>
+                    <div class="info-item">
+                        <span>Discount</span>
+                        <strong>₹{{ number_format((float) ($cart->discount_amount ?? 0), 2) }}</strong>
+                    </div>
+                    <div class="info-item">
+                        <span>GST</span>
+                        <strong>₹{{ number_format((float) ($cart->gst_amount ?? 0), 2) }}</strong>
+                    </div>
+                    <div class="info-item">
+                        <span>Grand Total</span>
+                        <strong>₹{{ number_format((float) ($cart->grand_total ?? 0), 2) }}</strong>
+                    </div>
+                    <div class="info-item">
+                        <span>Coupon</span>
+                        <strong>{{ $cart->coupen ?? $cart->coupon ?? '—' }}</strong>
+                    </div>
+                </div>
+            </div>
+
+            <div class="company-info-section">
+                <h4>Requested Cart Items</h4>
+                <div class="order-history-table">
+                    <div class="subscription-list">
+                        @forelse($cartItems as $idx => $item)
+                            <div class="subscription-card table-row">
+                                <div class="sub-left">
+                                    <div class="sub-content">
+                                        <h4>{{ $item->plan->name ?? '—' }}</h4>
+                                        <p class="price">
+                                            ₹{{ number_format((float) ($item->unit_price ?? 0), 2) }}
+                                            <span>Unit</span>
+                                        </p>
+                                    </div>
+                                </div>
+                                <div class="sub-right">
+                                    <span class="status active">#{{ $idx + 1 }}</span>
+                                </div>
+                                <div class="sub-meta">
+                                    <span><i data-lucide="users"></i> {{ $item->licenses ?? 1 }} Licenses</span>
+                                    <span><i data-lucide="wallet"></i> ₹{{ number_format((float) ($item->grand_total ?? 0), 2) }}</span>
+                                </div>
+                            </div>
+                        @empty
+                            <p class="credit-info p-3">No cart items found.</p>
+                        @endforelse
+                    </div>
+                </div>
+            </div>
+        @endif
+    </div>
+</section>
+
+@if(!$isPending)
+    <section class="common-table-section">
+        <div class="common-table-card p-16" style="text-align:center;">
+            <p class="credit-info mb-0">This request has already been processed.</p>
+            <p style="margin-top:8px;">
+                Status: <span class="badge {{ $statusBadge }}">{{ $statusLabel }}</span>
+            </p>
+        </div>
+    </section>
+@endif
+
+@if($isPending)
+    <div class="credit-modal" id="approvePurchaseModal" aria-hidden="true">
+        <div class="credit-modal-box approve-credit-box">
+            <button class="credit-close" type="button" data-modal-close>&times;</button>
+            <h2>Approve Purchase Request</h2>
+            <p class="credit-info">Approving will proceed with the order / upgrade. Optional notes can be shared with the partner.</p>
+            <form method="post" action="{{ route('superadmin.purchase_requests.approve', $pr->id) }}">
+                @csrf
+                <div class="form-group">
+                    <label for="approve_admin_notes">Admin Notes <span style="font-weight:400;color:#9BA6B7;">(optional)</span></label>
+                    <textarea id="approve_admin_notes" name="admin_notes" rows="4"
+                              placeholder="Enter notes to share with the partner..."></textarea>
+                </div>
+                <div class="text-center">
+                    <button type="submit" class="submit-btn">Approve Request</button>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <div class="credit-modal" id="rejectPurchaseModal" aria-hidden="true">
+        <div class="credit-modal-box reject-credit-box">
+            <button class="credit-close" type="button" data-modal-close>&times;</button>
+            <h2>Reject Purchase Request</h2>
+            <p class="credit-info">Explain why this request is being rejected. The note will be recorded.</p>
+            <form method="post" action="{{ route('superadmin.purchase_requests.reject', $pr->id) }}">
+                @csrf
+                <div class="form-group">
+                    <label for="reject_admin_notes">Rejection Reason / Admin Notes</label>
+                    <textarea id="reject_admin_notes" name="admin_notes" rows="4"
+                              placeholder="Explain the reason for rejection..."></textarea>
+                </div>
+                <div class="text-center">
+                    <button type="submit" class="submit-btn">Reject Request</button>
+                </div>
+            </form>
         </div>
     </div>
 @endif
-
 @endsection
+
+@push('scripts')
+<script>
+(function () {
+    if (window.lucide) {
+        lucide.createIcons();
+    }
+
+    function openModal(sel) {
+        var el = document.querySelector(sel);
+        if (el) {
+            el.classList.add('active');
+            el.setAttribute('aria-hidden', 'false');
+        }
+    }
+    function closeModal(el) {
+        if (!el) return;
+        var modal = el.classList.contains('credit-modal') ? el : el.closest('.credit-modal');
+        if (modal) {
+            modal.classList.remove('active');
+            modal.setAttribute('aria-hidden', 'true');
+        }
+    }
+
+    document.querySelectorAll('[data-open-modal]').forEach(function (btn) {
+        btn.addEventListener('click', function (e) {
+            e.preventDefault();
+            openModal(this.getAttribute('data-open-modal'));
+        });
+    });
+    document.querySelectorAll('[data-modal-close]').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+            closeModal(this);
+        });
+    });
+    document.querySelectorAll('.credit-modal').forEach(function (modal) {
+        modal.addEventListener('click', function (e) {
+            if (e.target === modal) closeModal(modal);
+        });
+    });
+})();
+</script>
+@endpush

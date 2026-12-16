@@ -234,6 +234,68 @@ class Quotation extends Model
         return trim(($salutation !== '' ? $salutation . ' ' : '') . $name);
     }
 
+    /** True when the primary plan/provider is Tizzy. */
+    public function isTizzyPlan(): bool
+    {
+        return $this->planBrand() === 'tizzy';
+    }
+
+    /**
+     * Brand for list icons: tizzy | google | microsoft.
+     */
+    public function planBrand(): string
+    {
+        $haystacks = [
+            (string) ($this->service_name ?? ''),
+            (string) ($this->plan_name ?? ''),
+        ];
+        $plans = is_array($this->plans) ? $this->plans : [];
+        $first = is_array($plans[0] ?? null) ? $plans[0] : [];
+        if ($first !== []) {
+            $haystacks[] = (string) ($first['provider_name'] ?? '');
+            $haystacks[] = (string) ($first['name'] ?? '');
+            $haystacks[] = (string) ($first['plan_name'] ?? '');
+        }
+
+        $providerId = (int) ($this->provider_id ?? 0);
+        if ($providerId < 1) {
+            $providerId = (int) ($first['provider_id'] ?? 0);
+        }
+        if ($providerId > 0) {
+            try {
+                $haystacks[] = (string) (Provider::query()->find($providerId)?->name ?? '');
+            } catch (\Throwable $e) {
+                // ignore missing product DB
+            }
+        }
+
+        $blob = strtolower(trim(implode(' ', $haystacks)));
+        if ($blob !== '' && str_contains($blob, 'tizzy')) {
+            return 'tizzy';
+        }
+        if ($blob !== '' && (str_contains($blob, 'google') || str_contains($blob, 'workspace') || str_contains($blob, 'gcp'))) {
+            return 'google';
+        }
+        if ($blob !== '' && (str_contains($blob, 'microsoft') || str_contains($blob, 'office 365') || str_contains($blob, 'microsoft 365') || str_contains($blob, 'm365') || str_contains($blob, 'o365'))) {
+            return 'microsoft';
+        }
+
+        // Default CSP / 365-style deals to Microsoft logo
+        return 'microsoft';
+    }
+
+    /**
+     * Plan list icon: Tizzy / Google / Microsoft brand PNGs under public/home/images.
+     */
+    public function planIconUrl(): string
+    {
+        return match ($this->planBrand()) {
+            'tizzy' => asset('home/images/tizzy.png'),
+            'google' => asset('home/images/google.png'),
+            default => asset('home/images/microsoft.png'),
+        };
+    }
+
     /**
      * Match this employee's quotations/deals only (quotation.assigned_to or discount requester).
      * Does NOT include other employees' quotes on a shared/reassigned lead.

@@ -7,6 +7,7 @@ use App\Http\Controllers\SuperAdmin\Crm\QuotationController as WebQuotationContr
 use App\Models\CrmUser;
 use App\Models\Lead;
 use App\Models\Quotation;
+use Carbon\Carbon;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
@@ -30,6 +31,7 @@ class QuotationController extends WebQuotationController
         }
 
         $payload = $this->dealsList($request);
+        $progress = $this->dealsPaymentProgress($request, $payload['monthFilter'] ?? null);
         $deals = $payload['deals'];
         $accountDealsActiveOnly = (bool) ($payload['accountDealsActiveOnly'] ?? false);
         $employees = collect($payload['employees'] ?? [])
@@ -57,7 +59,14 @@ class QuotationController extends WebQuotationController
                 ['value' => '', 'label' => 'All'],
                 ['value' => 'pending', 'label' => 'Pending'],
                 ['value' => 'active', 'label' => 'Active'],
+                ['value' => 'refunded', 'label' => 'Refunded'],
             ];
+        $paymentStatuses = [
+            ['value' => '', 'label' => 'All'],
+            ['value' => 'pending', 'label' => 'Pending'],
+            ['value' => 'paid', 'label' => 'Paid'],
+            ['value' => 'refunded', 'label' => 'Refunded'],
+        ];
         $poStatuses = [
             ['value' => '', 'label' => 'All'],
             ['value' => 'pending', 'label' => 'Pending PO'],
@@ -78,6 +87,7 @@ class QuotationController extends WebQuotationController
             ['value' => 'deal_type', 'label' => 'Deal Type'],
             ['value' => 'plan_name', 'label' => 'Plan'],
         ];
+        $monthOptions = $payload['monthOptions'] ?? [];
 
         $applied = [
             'search' => $request->input('search') ?: null,
@@ -88,6 +98,8 @@ class QuotationController extends WebQuotationController
             'assigned_to' => $request->input('assigned_to') ?: null,
             'employee' => $request->input('assigned_to') ?: null,
             'po_status' => $request->input('po_status') ?: null,
+            'payment_status' => $request->input('payment_status') ?: null,
+            'month' => $payload['monthFilter'] ?? ($request->input('month') ?: null),
             'date_type' => $payload['dateType'] ?? ($request->input('date_type') ?: 'created'),
             'from' => $request->input('from') ?: null,
             'to' => $request->input('to') ?: null,
@@ -116,6 +128,8 @@ class QuotationController extends WebQuotationController
                     'from' => $deals->firstItem(),
                     'to' => $deals->lastItem(),
                 ],
+                // Employee progress: paid / pending / refunded for selected|current month + overall
+                'progress' => $progress,
                 'employees' => $employees,
                 'filters' => [
                     'applied' => $applied,
@@ -135,6 +149,18 @@ class QuotationController extends WebQuotationController
                             'aliases' => [],
                             'options' => $dateTypes,
                             'value' => $applied['date_type'],
+                        ],
+                        [
+                            'key' => 'month',
+                            'label' => 'Month',
+                            'type' => 'select',
+                            'format' => 'YYYY-MM',
+                            'aliases' => [],
+                            'options' => array_merge(
+                                [['value' => '', 'label' => 'All months']],
+                                $monthOptions
+                            ),
+                            'value' => $applied['month'] ?? '',
                         ],
                         [
                             'key' => 'from',
@@ -157,6 +183,14 @@ class QuotationController extends WebQuotationController
                             'aliases' => ['deal_status'],
                             'options' => $statuses,
                             'value' => $applied['status'] ?? '',
+                        ],
+                        [
+                            'key' => 'payment_status',
+                            'label' => 'Payment Status',
+                            'type' => 'select',
+                            'aliases' => [],
+                            'options' => $paymentStatuses,
+                            'value' => $applied['payment_status'] ?? '',
                         ],
                         [
                             'key' => 'deal_type',
@@ -224,24 +258,29 @@ class QuotationController extends WebQuotationController
                         ],
                     ],
                     'statuses' => $statuses,
+                    'payment_statuses' => $paymentStatuses,
                     'deal_types' => $dealTypes,
                     'po_statuses' => $poStatuses,
                     'date_types' => $dateTypes,
+                    'months' => $monthOptions,
                     'sort_options' => $sortOptions,
                     'employees' => $employees,
                     'params' => [
                         'search' => 'company / quote / email / employee / plan / domain (alias: name)',
+                        'month' => 'YYYY-MM (month-wise deals by created/updated date_type)',
                         'date_type' => 'created | updated',
                         'from' => 'YYYY-MM-DD',
                         'to' => 'YYYY-MM-DD',
-                        'status' => 'pending | converted (alias: deal_status)',
-                        'deal_type' => 'new | license_addon | renewal | upgrade | downgrade | partial_upgrade',
+                        'status' => 'pending | active | refunded (alias: deal_status)',
+                        'payment_status' => 'pending | paid | refunded',
+                        'deal_type' => 'new',
                         'assigned_to' => 'employee name (alias: employee)',
                         'po_status' => 'pending | po_done | placed',
                         'sort' => 'created_at | updated_at | company_name | quotation_no | total_amount | assigned_to | deal_type | plan_name',
                         'sort_dir' => 'asc | desc (alias: direction)',
                         'page_no' => 'page number (omit with item_per_page to return all)',
                         'item_per_page' => '1-100',
+                        'progress' => 'data.progress.this_month + data.progress.overall (paid/pending/refunded counts + amounts; scoped to employee)',
                     ],
                 ],
                 'invoice_send' => [
@@ -254,6 +293,7 @@ class QuotationController extends WebQuotationController
                     'payment_statuses' => [
                         ['value' => 'pending', 'label' => 'Pending'],
                         ['value' => 'paid', 'label' => 'Paid'],
+                        ['value' => 'refunded', 'label' => 'Refunded'],
                     ],
                     'defaults' => [
                         'type' => 'tax',
@@ -264,7 +304,7 @@ class QuotationController extends WebQuotationController
                         'emails' => 'optional (defaults to deal email)',
                         'cc' => 'optional',
                         'type' => 'tax | proforma',
-                        'payment_status' => 'pending | paid',
+                        'payment_status' => 'pending | paid | refunded',
                     ],
                 ],
             ],
@@ -466,21 +506,14 @@ class QuotationController extends WebQuotationController
                 ['value' => 'approved', 'label' => 'Approved Requests'],
                 ['value' => 'rejected', 'label' => 'Rejected Requests'],
             ];
-        } elseif ($tab === 'email') {
-            $statuses = [
-                ['value' => '', 'label' => 'All'],
-                ['value' => 'pending', 'label' => 'Pending'],
-                ['value' => 'approved', 'label' => 'Approved'],
-                ['value' => 'rejected', 'label' => 'Rejected'],
-            ];
         } else {
+            // All + Customer Status: quotation customer status labels
             $statuses = [
                 ['value' => '', 'label' => 'Select'],
-                ['value' => 'pending', 'label' => 'Pending'],
+                ['value' => 'not_shared', 'label' => 'Not shared'],
+                ['value' => 'shared', 'label' => 'Shared'],
                 ['value' => 'approved', 'label' => 'Approved'],
                 ['value' => 'rejected', 'label' => 'Rejected'],
-                ['value' => 'expired', 'label' => 'Expired'],
-                ['value' => 'accepted', 'label' => 'Accepted'],
             ];
         }
 
@@ -570,7 +603,7 @@ class QuotationController extends WebQuotationController
                         'date_type' => 'created | sent | follow_up',
                         'from' => 'YYYY-MM-DD',
                         'to' => 'YYYY-MM-DD',
-                        'status' => 'depends on tab — all: pending|approved|rejected|expired|accepted; discount: omit/all = all requests, or pending|approved|rejected; email: pending|approved|rejected',
+                        'status' => 'depends on tab — all/email: not_shared|shared|approved|rejected; discount: omit/all = all requests, or pending|approved|rejected',
                     ],
                 ],
             ],
@@ -1009,22 +1042,89 @@ class QuotationController extends WebQuotationController
         ]);
     }
 
-   
 public function activity(Quotation $quotation)
 {
-    $respondentName = function ($email) use ($quotation) {
-        $email = strtolower(trim((string) $email));
-        $customerEmail = strtolower(trim((string) $quotation->email));
+    $quotation->loadMissing('lead.contacts');
+    Quotation::attachVersions(collect([$quotation]));
 
-        return $email !== '' && $email === $customerEmail
-            ? $quotation->name
-            : null;
+    $nameByEmail = [];
+    $customerEmail = strtolower(trim((string) $quotation->email));
+    if ($customerEmail !== '') {
+        $nameByEmail[$customerEmail] = trim((string) ($quotation->contactNameWithSalutation() ?: $quotation->name)) ?: null;
+    }
+    $lead = $quotation->lead;
+    if ($lead) {
+        $leadEmail = strtolower(trim((string) $lead->email));
+        if ($leadEmail !== '' && empty($nameByEmail[$leadEmail])) {
+            $nameByEmail[$leadEmail] = trim((string) ($lead->name ?? '')) ?: null;
+        }
+        foreach ($lead->contacts ?? [] as $contact) {
+            $email = strtolower(trim((string) ($contact->email ?? '')));
+            if ($email === '') {
+                continue;
+            }
+            $label = trim((string) ($contact->name ?? ''));
+            $salutation = trim((string) ($contact->salutation ?? ''));
+            if ($salutation !== '' && $label !== '') {
+                if (!str_ends_with($salutation, '.')) {
+                    $salutation .= '.';
+                }
+                $label = trim($salutation . ' ' . $label);
+            }
+            if ($label !== '') {
+                $nameByEmail[$email] = $label;
+            }
+        }
+    }
+
+    $resolveName = function ($email) use ($nameByEmail) {
+        $email = strtolower(trim((string) $email));
+        if ($email === '') {
+            return null;
+        }
+
+        return $nameByEmail[$email] ?? null;
+    };
+
+    $mapRecipients = function ($emails) use ($resolveName) {
+        return collect($emails ?? [])
+            ->map(function ($email) use ($resolveName) {
+                $email = strtolower(trim((string) $email));
+                if ($email === '' || !filter_var($email, FILTER_VALIDATE_EMAIL)) {
+                    return null;
+                }
+
+                return [
+                    'email' => $email,
+                    'name' => $resolveName($email),
+                ];
+            })
+            ->filter()
+            ->unique('email')
+            ->values()
+            ->all();
     };
 
     [$quoteStatus, $invoiceStatus] =
         $this->normalizedQuoteStatuses($quotation);
     $invoiceRespondentEmail = $quotation->invoice_responded_email
         ?: $quotation->responded_email;
+
+    $quoteEmails = $this->mailAddressList($quotation->sent_emails);
+    if ($quoteEmails->isEmpty() && ($quotation->sent_at || $quoteStatus === 'shared')) {
+        $quoteEmails = collect([$quotation->email])->filter()->values();
+    }
+    $quoteCc = $this->mailAddressList($quotation->sent_cc_emails);
+    $invoiceEmails = $this->mailAddressList($quotation->invoice_sent_emails);
+    if ($invoiceEmails->isEmpty() && $quotation->invoice_sent_at) {
+        $invoiceEmails = collect([$quotation->responded_email ?: $quotation->email])->filter()->values();
+    }
+    $invoiceCc = $this->mailAddressList($quotation->invoice_sent_cc_emails);
+
+    $sharedTo = $mapRecipients($quoteEmails);
+    $sharedCc = $mapRecipients($quoteCc);
+    $invoiceSharedTo = $mapRecipients($invoiceEmails);
+    $invoiceSharedCc = $mapRecipients($invoiceCc);
 
     $timelineEvents = collect($this->quotationTimelineEvents($quotation));
     $quotationSendCount = $timelineEvents->contains(function ($event) {
@@ -1039,11 +1139,13 @@ public function activity(Quotation $quotation)
     }) ? 1 : 0;
 
     $events = $timelineEvents
-        ->map(function ($event) use ($quotation, $respondentName) {
+        ->map(function ($event) use ($quotation, $resolveName, $mapRecipients) {
             $event['quotation_id'] = (int) $quotation->id;
             $event['quotation_number'] = $quotation->quotation_no;
             $event['quotation_version'] =
                 (int) ($quotation->version_no ?? 1);
+            $event['recipients'] = $mapRecipients($event['emails'] ?? []);
+            $event['cc_recipients'] = $mapRecipients($event['cc'] ?? []);
 
             if (in_array($event['type'], [
                 'approved',
@@ -1053,7 +1155,7 @@ public function activity(Quotation $quotation)
             ], true)) {
                 $event['response'] = str_replace('invoice_', '', $event['type']);
                 $event['responded_by_name'] =
-                    $respondentName($event['emails'][0] ?? null);
+                    $resolveName($event['emails'][0] ?? null);
             }
 
             return $event;
@@ -1067,31 +1169,41 @@ public function activity(Quotation $quotation)
             'quotation' => [
                 'id' => (int) $quotation->id,
                 'number' => $quotation->quotation_no,
+                'version_no' => (int) ($quotation->version_no ?? 1),
                 'customer' => $quotation->name,
+                'customer_name' => $quotation->contactNameWithSalutation() ?: $quotation->name,
                 'status' => $quoteStatus,
                 'status_label' => $this->quotationStatusLabel($quoteStatus),
-                'send_count' => $quotationSendCount,
+                'send_count' => max(count($sharedTo), $quotationSendCount),
+                'shared_to' => $sharedTo,
+                'shared_cc' => $sharedCc,
+                'shared_emails' => array_column($sharedTo, 'email'),
+                'shared_names' => array_values(array_filter(array_column($sharedTo, 'name'))),
                 'response' => in_array($quoteStatus, ['approved', 'rejected'], true)
                     ? $quoteStatus
                     : null,
                 'responded_by' => in_array($quoteStatus, ['approved', 'rejected'], true) ? [
-                    'name' => $respondentName($quotation->responded_email),
+                    'name' => $resolveName($quotation->responded_email),
                     'email' => $quotation->responded_email,
                 ] : null,
-                'responded_at' => $quotation->responded_at,
+                'responded_at' => $this->formatApiDateTime($quotation->responded_at),
             ],
             'invoice' => [
                 'status' => $invoiceStatus,
                 'status_label' => $this->invoiceStatusLabel($invoiceStatus),
-                'send_count' => $invoiceSendCount,
+                'send_count' => max(count($invoiceSharedTo), $invoiceSendCount),
+                'shared_to' => $invoiceSharedTo,
+                'shared_cc' => $invoiceSharedCc,
+                'shared_emails' => array_column($invoiceSharedTo, 'email'),
+                'shared_names' => array_values(array_filter(array_column($invoiceSharedTo, 'name'))),
                 'response' => in_array($invoiceStatus, ['approved', 'rejected'], true)
                     ? $invoiceStatus
                     : null,
                 'responded_by' => in_array($invoiceStatus, ['approved', 'rejected'], true) ? [
-                    'name' => $respondentName($invoiceRespondentEmail),
+                    'name' => $resolveName($invoiceRespondentEmail),
                     'email' => $invoiceRespondentEmail,
                 ] : null,
-                'responded_at' => $quotation->invoice_responded_at,
+                'responded_at' => $this->formatApiDateTime($quotation->invoice_responded_at),
             ],
             'status_options' => $this->quotationStatusOptions(),
             'activity_timeline' => $events->all(),
@@ -1823,7 +1935,7 @@ public function serveQuotation(Quotation $quotation)
         $validated = $request->validate([
             'deal_id' => 'nullable|integer',
             'quotation_id' => 'nullable|integer',
-            'payment_status' => 'required|string|in:pending,paid,success,completed',
+            'payment_status' => 'required|string|in:pending,paid,success,completed,refunded,refund',
         ]);
 
         if (!$quotation) {
@@ -1853,6 +1965,7 @@ public function serveQuotation(Quotation $quotation)
 
         $paymentStatus = $this->normalizeInvoicePaymentStatus($validated['payment_status']);
         $this->ensureQuotationColumn('payment_status', 'varchar(20) NULL');
+        $previousStatus = $this->normalizeInvoicePaymentStatus($quotation->payment_status ?? 'pending');
 
         try {
             $quotation->update(['payment_status' => $paymentStatus]);
@@ -1869,17 +1982,28 @@ public function serveQuotation(Quotation $quotation)
         }
 
         $quotation->refresh();
+        $statusLabel = $this->paymentStatusLabel($paymentStatus);
+
+        if ($previousStatus !== $paymentStatus) {
+            $this->notifyDealAssignee(
+                $quotation,
+                'deal_payment_status',
+                'Payment status updated',
+                'Payment status for deal ' . ($quotation->quotation_no ?: ('#' . $quotation->id))
+                    . ' (' . ($quotation->company_name ?: 'company') . ') is now ' . $statusLabel . '.'
+            );
+        }
 
         return response()->json([
             'success' => true,
-            'message' => 'Payment status updated to ' . ($paymentStatus === 'paid' ? 'Paid' : 'Pending') . '.',
+            'message' => 'Payment status updated to ' . $statusLabel . '.',
             'data' => [
                 'deal_id' => (int) $quotation->id,
                 'quotation_id' => (int) $quotation->id,
                 'quotation_no' => $quotation->quotation_no,
                 'crm_order_no' => $quotation->crm_order_no,
                 'payment_status' => $paymentStatus,
-                'payment_status_label' => $paymentStatus === 'paid' ? 'Paid' : 'Pending',
+                'payment_status_label' => $statusLabel,
                 'deal' => $this->dealForApi($quotation),
             ],
         ]);
@@ -1906,7 +2030,7 @@ public function serveQuotation(Quotation $quotation)
             'cc' => 'nullable',
             'type' => 'nullable|string|in:tax,proforma,tax_invoice,proforma_invoice,pi',
             'invoice_type' => 'nullable|string|in:tax,proforma,tax_invoice,proforma_invoice,pi',
-            'payment_status' => 'nullable|string|in:pending,paid',
+            'payment_status' => 'nullable|string|in:pending,paid,refunded,refund',
         ]);
 
         $dealId = (int) $validated['deal_id'];
@@ -2061,15 +2185,44 @@ public function serveQuotation(Quotation $quotation)
     protected function quotationDetailPayload(Quotation $quotation): array
     {
         $data = $this->quotationDetail($quotation);
-        $siblings = collect($data['siblingQuotes'])
+
+        // Same versions as web detail pages (quotePages), not every sibling on the lead
+        $displayQuotes = collect($data['quotePages'] ?? [])
+            ->map(fn ($page) => $page['quotation'] ?? null)
+            ->filter()
             ->unique('id')
             ->sortByDesc('id')
             ->values();
-        if ($siblings->isEmpty()) {
-            $siblings = collect([$quotation]);
+        if ($displayQuotes->isEmpty()) {
+            $displayQuotes = collect([$quotation]);
         }
 
-        $rows = $siblings->map(function ($row) {
+        // Version numbers are relative to the full sibling set (same as web attachVersions)
+        $siblings = collect($data['siblingQuotes'] ?? []);
+        if ($siblings->isNotEmpty()) {
+            Quotation::attachVersions($siblings);
+            $byId = $siblings->keyBy(fn ($row) => (int) $row->id);
+            $displayQuotes = $displayQuotes->map(function ($row) use ($byId) {
+                $meta = $byId->get((int) $row->id);
+                if ($meta) {
+                    $row->setAttribute('version_no', $meta->version_no);
+                    $row->setAttribute('version_total', $meta->version_total);
+                    $row->setAttribute('is_latest_version', $meta->is_latest_version);
+                    $row->setAttribute('is_locked', $meta->is_locked);
+                }
+
+                return $row;
+            });
+        } else {
+            Quotation::attachVersions($displayQuotes);
+        }
+
+        // Arrow always — one version or many (same as web detail)
+        $showArrow = true;
+        $openedId = (int) $quotation->id;
+        $versionCount = $displayQuotes->count();
+
+        $rows = $displayQuotes->map(function ($row) use ($showArrow, $openedId, $versionCount) {
             $payload = $this->quotationForApi($row) ?? [];
             $totals = $this->dealInvoiceTotals($row);
             $discountPercent = round((float) ($row->discount ?? 0), 2);
@@ -2078,16 +2231,23 @@ public function serveQuotation(Quotation $quotation)
             $payload['discount_amount'] = round((float) $totals['discount_amount'], 2);
             $payload['gst_amount'] = $totals['gst_total'];
             $payload['version_no'] = (int) ($row->version_no ?? 1);
-            $payload['version_total'] = (int) ($row->version_total ?? 1);
+            $payload['version_total'] = (int) ($row->version_total ?? max(1, $versionCount));
             $payload['is_latest_version'] = (bool) ($row->is_latest_version ?? true);
             $payload['is_latest'] = $payload['is_latest_version'];
             $payload['is_locked'] = (bool) $row->isLocked();
+            $payload['show_arrow'] = true;
+            $payload['is_open'] = (int) $row->id === $openedId;
             $payload['events'] = $this->quotationTimelineEvents($row);
 
             return $payload;
         })->values();
 
-        return ['quotation' => $rows];
+        return [
+            'quotation' => $rows,
+            'show_arrow' => true,
+            'version_count' => $versionCount,
+            'opened_quotation_id' => $openedId,
+        ];
     }
     /** @param  \Illuminate\Support\Collection|iterable  $leads */
     protected function quotationEmailOptions($leads): array
@@ -2258,6 +2418,20 @@ public function serveQuotation(Quotation $quotation)
         $row['invoice_status_label'] = $this->invoiceStatusLabel($invoiceStatus);
         $row['status_options'] = $this->quotationStatusOptions();
 
+        if ($quotation instanceof Quotation) {
+            $row['salutation'] = trim((string) ($quotation->salutation ?: optional($quotation->lead)->salutation ?: '')) ?: null;
+            $row['contact_name'] = $quotation->contactNameWithSalutation() ?: ($quotation->name ?: null);
+            $row['name_with_salutation'] = $row['contact_name'];
+            $row['is_tizzy_plan'] = $quotation->isTizzyPlan();
+            $row['plan_brand'] = $quotation->planBrand();
+            $row['plan_icon_url'] = $quotation->planIconUrl();
+            $row['version_no'] = (int) ($quotation->version_no ?? $row['version_no'] ?? 1);
+            $row['version_total'] = (int) ($quotation->version_total ?? $row['version_total'] ?? 1);
+            $row['is_latest_version'] = (bool) ($quotation->is_latest_version ?? $row['is_latest_version'] ?? true);
+            $row['is_latest'] = $row['is_latest_version'];
+            $row['is_locked'] = (bool) $quotation->isLocked();
+        }
+
         // true = already sent for more discount
         $row['discount_sent'] = $this->isDiscountSent(
             $quotation instanceof Quotation ? $quotation : null,
@@ -2383,12 +2557,16 @@ public function serveQuotation(Quotation $quotation)
         $lead = $quotation->lead;
         $contact = $lead?->contacts->firstWhere('email', $quotation->email);
         $activated = (int) $quotation->order_id > 0;
+        $paymentStatus = $this->normalizeInvoicePaymentStatus($quotation->payment_status ?: 'pending');
+        $isRefunded = $paymentStatus === 'refunded';
         // List/detail: total_amount = GST-inclusive grand total (same as invoice / active order)
         $totalAmount = $this->dealGrandTotalAmount($quotation);
         $mobile = $quotation->mobile ?: ($contact?->mobile ?: $lead?->mobile);
         $mobileCode = $quotation->mobile_code ?: ($contact?->mobile_code ?: $lead?->mobile_code);
         $gstin = $quotation->gstin ?: $lead?->gstin;
         $billingAddress = $quotation->mailing_address ?: $lead?->mailing_address;
+        $dealStatus = $isRefunded ? 'refunded' : ($activated ? 'active' : 'pending');
+        $dealStatusLabel = $isRefunded ? 'Refunded' : ($activated ? 'Active' : 'Pending');
 
         return [
             'id' => (int) $quotation->id,
@@ -2408,8 +2586,8 @@ public function serveQuotation(Quotation $quotation)
             'contact_name' => $quotation->contactNameWithSalutation() ?: $quotation->name,
             'email' => $quotation->email,
             'invoice_type' => $quotation->invoice_type ?: null,
-            'payment_status' => $quotation->payment_status ?: 'pending',
-            'payment_status_label' => ($quotation->payment_status ?? 'pending') === 'paid' ? 'Paid' : 'Pending',
+            'payment_status' => $paymentStatus,
+            'payment_status_label' => $this->paymentStatusLabel($paymentStatus),
             'can_send_invoice' => $this->crmCanSendInvoice(),
             'invoice_send_options' => [
                 'types' => [
@@ -2419,6 +2597,7 @@ public function serveQuotation(Quotation $quotation)
                 'payment_statuses' => [
                     ['value' => 'pending', 'label' => 'Pending'],
                     ['value' => 'paid', 'label' => 'Paid'],
+                    ['value' => 'refunded', 'label' => 'Refunded'],
                 ],
                 'defaults' => [
                     'type' => 'tax',
@@ -2441,12 +2620,14 @@ public function serveQuotation(Quotation $quotation)
             'invoice_status' => $statuses[1],
             'invoice_status_label' => $this->invoiceStatusLabel($statuses[1]),
             'discount_sent' => $this->isDiscountSent($quotation),
-            'status' => $activated ? 'active' : 'pending',
-            'status_label' => $activated ? 'Active' : 'Pending',
+            'status' => $dealStatus,
+            'status_label' => $dealStatusLabel,
+            'order_status' => $dealStatus,
+            'order_status_label' => $dealStatusLabel,
             'activated' => $activated,
             'converted' => $activated, // legacy alias
-            'can_activate' => !$activated,
-            'action_label' => $activated ? null : 'Activate',
+            'can_activate' => !$activated && !$isRefunded,
+            'action_label' => (!$activated && !$isRefunded) ? 'Activate' : null,
             'order_id' => $activated ? (int) $quotation->order_id : null,
             'crm_order_no' => $quotation->crm_order_no,
             'po_number' => $quotation->po_number,
@@ -2752,7 +2933,7 @@ public function serveQuotation(Quotation $quotation)
                 'invoice_no' => $data['invoiceNo'] ?? null,
                 'invoice_date' => $data['invoiceDate'] ?? null,
                 'payment_status' => $paymentStatus,
-                'payment_status_label' => $paymentStatus === 'paid' ? 'Paid' : 'Pending',
+                'payment_status_label' => $this->paymentStatusLabel($paymentStatus),
                 'grand_total' => (float) ($data['grandTotal'] ?? 0),
                 'last_sent' => $lastType === $type && !empty($quotation->invoice_sent_at),
                 'invoice_sent_at' => $lastType === $type

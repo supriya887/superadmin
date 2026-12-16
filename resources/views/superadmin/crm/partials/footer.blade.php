@@ -174,6 +174,15 @@
     </div>
 </div>
 
+@php
+    $discountApprovers = [];
+    try {
+        $quoCtrl = app(\App\Http\Controllers\SuperAdmin\Crm\QuotationController::class);
+        $discountApprovers = $quoCtrl->discountApproverOptions();
+    } catch (\Throwable $e) {
+        $discountApprovers = [];
+    }
+@endphp
 <div class="credit-modal" id="sendDiscountModal">
     <div class="credit-modal-box send-quote-box">
 
@@ -183,22 +192,24 @@
 
         <h2>SEND FOR MORE DISCOUNT</h2>
 
-        <form onsubmit="this.closest('.credit-modal').classList.remove('active'); return false;">
+        <form method="POST" action="#" id="sendDiscountForm">
+            @csrf
+            <input type="hidden" name="quotation_id" id="sendDiscountQuotationId" value="">
             <div class="form-grid">
                 <div class="form-group">
-                    <label>Employee</label>
-                    <select name="employee">
-                        <option selected>Admin</option>
-                        <option>Pranali Jadhav</option>
-                        <option>Meera Patil</option>
-                        <option>Sonia Gupta</option>
-                        <option>Aditya Bansal</option>
-                        <option>Karan Verma</option>
+                    <label>Approver (Admin)</label>
+                    <select name="employee" required>
+                        <option value="">Select Admin</option>
+                        @foreach ($discountApprovers as $approver)
+                        <option value="{{ $approver['id'] ?? $approver['value'] ?? '' }}">
+                            {{ $approver['label'] ?? ($approver['name'] ?? 'Admin') }}
+                        </option>
+                        @endforeach
                     </select>
                 </div>
                 <div class="form-group">
                     <label>Requested Discount (%)</label>
-                    <input type="number" name="requested_discount" min="0" max="100" step="0.01">
+                    <input type="number" name="discount" min="0" max="100" step="0.01" required>
                 </div>
             </div>
             <div class="form-group">
@@ -484,7 +495,256 @@
     <p id="toastMessage"></p>
 </div>
 
-<script src="https://unpkg.com/lucide@latest"></script>
+{{-- Follow-up due reminder (any CRM page; opened by poll JS) --}}
+<div class="fu-due-modal" id="followupDueModal" aria-hidden="true" role="dialog" aria-modal="true" aria-labelledby="followupDueTitle">
+    <div class="fu-due-backdrop" data-fu-ignore></div>
+    <div class="fu-due-card">
+        <div class="fu-due-head">
+            <div>
+                <p class="fu-due-eyebrow">Reminders</p>
+                <h3 id="followupDueTitle">Follow-up reminder</h3>
+                <p class="fu-due-count" id="followupDueCount">Checking…</p>
+            </div>
+            <button type="button" class="fu-due-x" data-fu-ignore aria-label="Ignore">&times;</button>
+        </div>
+        <div class="fu-due-list" id="followupDueList"></div>
+        <div class="fu-due-actions">
+            <button type="button" class="submit-btn back-btn" id="followupDueIgnoreBtn" data-fu-ignore>Ignore</button>
+            <a href="{{ route('crm.followups') }}" class="submit-btn" id="followupDueViewBtn">View</a>
+        </div>
+    </div>
+</div>
+
+<style>
+    .submit-btn.back-btn {
+        background: #fff;
+        border: 1px solid #d9d9d9 !important;
+        color: #4a4a4a;
+    }
+    .fu-due-modal {
+        position: fixed;
+        inset: 0;
+        z-index: 12000;
+        display: none;
+        align-items: center;
+        justify-content: center;
+        padding: 20px;
+    }
+    .fu-due-modal.show { display: flex; }
+    .fu-due-backdrop {
+        position: absolute;
+        inset: 0;
+        background: rgba(15, 23, 42, .48);
+        backdrop-filter: blur(2px);
+    }
+    .fu-due-card {
+        position: relative;
+        width: min(440px, 100%);
+        background: #fff;
+        border-radius: 18px;
+        box-shadow: 0 24px 60px rgba(15, 23, 42, .28);
+        overflow: hidden;
+        animation: fuDueIn .25s ease;
+    }
+    @keyframes fuDueIn {
+        from { opacity: 0; transform: translateY(12px) scale(.98); }
+        to { opacity: 1; transform: none; }
+    }
+    .fu-due-head {
+        display: flex;
+        justify-content: space-between;
+        align-items: flex-start;
+        gap: 12px;
+        padding: 18px 18px 14px;
+        background: linear-gradient(180deg, #f8fbff 0%, #fff 100%);
+        border-bottom: 1px solid #eef2f7;
+    }
+    .fu-due-eyebrow {
+        margin: 0;
+        font-size: 11px;
+        letter-spacing: .06em;
+        text-transform: uppercase;
+        color: #64748b;
+        font-weight: 700;
+    }
+    .fu-due-head h3 {
+        margin: 4px 0 0;
+        font-size: 18px;
+        line-height: 1.25;
+        color: #0f172a;
+    }
+    .fu-due-count {
+        margin: 6px 0 0;
+        font-size: 13px;
+        color: #075db5;
+        font-weight: 600;
+    }
+    .fu-due-x {
+        border: 0;
+        background: #f1f5f9;
+        width: 32px;
+        height: 32px;
+        border-radius: 8px;
+        font-size: 20px;
+        line-height: 1;
+        cursor: pointer;
+        color: #64748b;
+        flex: 0 0 auto;
+    }
+    .fu-due-x:hover { background: #e2e8f0; color: #334155; }
+    .fu-due-list {
+        max-height: 360px;
+        overflow: auto;
+        padding: 12px;
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+        background: #f8fafc;
+    }
+    .fu-due-item {
+        display: block;
+        padding: 14px;
+        border-radius: 14px;
+        border: 1px solid #e2e8f0;
+        background: #fff;
+        text-decoration: none;
+        color: inherit;
+        box-shadow: 0 1px 2px rgba(15, 23, 42, .04);
+        transition: border-color .15s ease, box-shadow .15s ease;
+    }
+    .fu-due-item:hover {
+        border-color: #bfd7f5;
+        box-shadow: 0 6px 16px rgba(8, 101, 181, .08);
+    }
+    .fu-due-item.is-meeting-row {
+        border-color: #e9d5ff;
+        background: linear-gradient(180deg, #faf5ff 0%, #fff 48%);
+    }
+    .fu-due-item.is-overdue-row {
+        border-color: #fecaca;
+    }
+    .fu-due-item-top {
+        display: flex;
+        align-items: flex-start;
+        justify-content: space-between;
+        gap: 10px;
+    }
+    .fu-due-item-copy {
+        flex: 1 1 auto;
+        min-width: 0;
+    }
+    .fu-due-item-copy strong {
+        display: block;
+        font-size: 14px;
+        line-height: 1.35;
+        color: #0f172a;
+        overflow-wrap: anywhere;
+    }
+    .fu-due-item-copy small {
+        display: block;
+        margin-top: 4px;
+        font-size: 12px;
+        line-height: 1.4;
+        color: #64748b;
+    }
+    .fu-due-tags {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+        justify-content: flex-end;
+        flex: 0 0 auto;
+        max-width: 46%;
+    }
+    .fu-due-tag {
+        display: inline-flex;
+        align-items: center;
+        font-size: 11px;
+        font-weight: 700;
+        padding: 4px 8px;
+        border-radius: 999px;
+        white-space: nowrap;
+        line-height: 1.2;
+    }
+    .fu-due-tag.is-overdue { background: #fee2e2; color: #b91c1c; }
+    .fu-due-tag.is-today { background: #dbeafe; color: #1d4ed8; }
+    .fu-due-tag.is-call { background: #ecfdf5; color: #047857; }
+    .fu-due-tag.is-meeting { background: #f3e8ff; color: #7e22ce; }
+    .fu-due-item-actions {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+        margin-top: 12px;
+    }
+    .fu-due-open-link,
+    .fu-due-meet-link {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 6px;
+        min-height: 34px;
+        padding: 0 12px;
+        border-radius: 8px;
+        font-size: 12.5px;
+        font-weight: 600;
+        text-decoration: none;
+        line-height: 1;
+        white-space: nowrap;
+    }
+    .fu-due-open-link {
+        border: 1px solid #dbe3ee;
+        background: #fff;
+        color: #334155;
+    }
+    .fu-due-open-link:hover {
+        border-color: #0865b5;
+        color: #0865b5;
+    }
+    .fu-due-meet-link {
+        border: 1px solid #0865b5;
+        background: #0865b5;
+        color: #fff;
+        box-shadow: 0 4px 10px rgba(8, 101, 181, .18);
+    }
+    .fu-due-meet-link:hover {
+        background: #075aa3;
+        border-color: #075aa3;
+        color: #fff;
+        text-decoration: none;
+    }
+    .fu-due-meet-link i,
+    .fu-due-meet-link svg,
+    .fu-due-open-link i,
+    .fu-due-open-link svg {
+        width: 14px;
+        height: 14px;
+        flex: 0 0 auto;
+    }
+    .fu-due-actions {
+        display: flex;
+        justify-content: flex-end;
+        gap: 8px;
+        padding: 14px 16px 16px;
+        border-top: 1px solid #eef2f7;
+        background: #fff;
+        flex-wrap: wrap;
+    }
+    .fu-due-actions .submit-btn {
+        min-width: 96px;
+        height: 40px;
+        border-radius: 8px;
+    }
+    .fu-due-empty {
+        padding: 20px 16px;
+        color: #64748b;
+        margin: 0;
+        text-align: center;
+        background: #fff;
+        border: 1px dashed #dbe3ee;
+        border-radius: 12px;
+    }
+</style>
+
+<script src="{{ asset('superadmin/crm/js/lucide.min.js') }}"></script>
 <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/sweetalert2@11.10.6/dist/sweetalert2.all.min.js"></script>
 <script src="{{ asset('superadmin/crm/js/script.js') }}"></script>
@@ -601,15 +861,12 @@
         pollJdLeads();
         setInterval(pollJdLeads, 20000);
 
-        // Follow-up due / overdue notifications + header bell
+        // Follow-up due / overdue notifications + header bell + global popup
         var fuPollUrl = @json(route('crm.followups.poll'));
-        var fuOnFollowupsPage = @json(request()->routeIs('crm.followups'));
         var fuSeenKey = 'crm_fu_notified_ids';
-        var fuPopupKey = 'crm_fu_popup_until'; // snooze until timestamp (after Later / close)
-        var fuPopupSnoozeMs = 15 * 60 * 1000; // 15 min after Later / close (same page poll only)
         var fuDismissKey = 'crm_fu_dismissed_until';
-        // Fresh visit to Follow-ups page → always try to open due popup once
-        var fuForcePopupOnLoad = !!fuOnFollowupsPage;
+        var fuIgnoredKey = 'crm_fu_ignored_ids'; // Ignore hides these due reminders this session
+        var fuActivePopupIds = [];
 
         function fuSeenIds() {
             try { return JSON.parse(sessionStorage.getItem(fuSeenKey) || '[]'); } catch (e) { return []; }
@@ -751,105 +1008,146 @@
             }
         }
 
-        function fuPopupSnoozed() {
-            try {
-                var raw = sessionStorage.getItem(fuPopupKey);
-                if (!raw) return false;
-                // Legacy once-per-session flag
-                if (raw === '1') {
-                    sessionStorage.removeItem(fuPopupKey);
-                    return false;
-                }
-                var until = parseInt(raw, 10);
-                return until && Date.now() < until;
-            } catch (e) { return false; }
+        function fuIgnoredIds() {
+            try { return JSON.parse(sessionStorage.getItem(fuIgnoredKey) || '[]'); } catch (e) { return []; }
         }
-
-        function fuSnoozePopup() {
+        // Ignore per lead + scheduled time so a rescheduled follow-up can pop again
+        function fuIgnoreKey(item) {
+            var id = parseInt(item && item.id, 10);
+            if (!id) return '';
+            return id + '|' + String((item && (item.follow_up_at || item.follow_up_date)) || '');
+        }
+        function fuIsIgnored(item, ignored) {
+            var key = fuIgnoreKey(item);
+            var id = parseInt(item && item.id, 10);
+            if (!key) return true;
+            // New keys: "123|2026-12-16 11:10:00". Old sessions stored bare ids — still honor those.
+            return ignored.indexOf(key) !== -1 || ignored.indexOf(id) !== -1 || ignored.indexOf(String(id)) !== -1;
+        }
+        function fuMarkIgnored(keys) {
             try {
-                sessionStorage.setItem(fuPopupKey, String(Date.now() + fuPopupSnoozeMs));
+                var merged = fuIgnoredIds().concat(keys || []);
+                var uniq = [];
+                merged.forEach(function (key) {
+                    if (key === null || key === undefined || key === '') return;
+                    if (uniq.indexOf(key) === -1) uniq.push(key);
+                });
+                sessionStorage.setItem(fuIgnoredKey, JSON.stringify(uniq.slice(-300)));
             } catch (e) {}
         }
 
-        function closeFollowupDueModal() {
+        function closeFollowupDueModal(ignoreShown) {
             var modal = document.getElementById('followupDueModal');
             if (!modal) return;
+            if (ignoreShown && fuActivePopupIds.length) {
+                fuMarkIgnored(fuActivePopupIds);
+            }
             modal.classList.remove('show');
             modal.setAttribute('aria-hidden', 'true');
             document.body.style.overflow = '';
-            fuForcePopupOnLoad = false;
-            fuSnoozePopup();
+            fuActivePopupIds = [];
         }
 
         function showFollowupPopupOnce(data) {
-            // Follow-ups list page only
-            if (!fuOnFollowupsPage) return;
             var modal = document.getElementById('followupDueModal');
             if (!modal) return;
-
-            var overdue = (data.counts && data.counts.overdue) || 0;
-            var today = (data.counts && data.counts.today) || 0;
-            if (overdue + today <= 0) return;
-            // Fresh page load always opens; after Later, snooze blocks poll re-open
-            if (!fuForcePopupOnLoad && fuPopupSnoozed()) return;
             if (modal.classList.contains('show')) return;
 
-            var items = (data.items || []).slice(0, 8);
+            var ignored = fuIgnoredIds();
+            var dueItems = (data.due_now || []).filter(function (i) {
+                return !fuIsIgnored(i, ignored);
+            });
+            if (!dueItems.length) return;
+
+            var items = dueItems.slice(0, 8);
+            fuActivePopupIds = items.map(fuIgnoreKey).filter(Boolean);
+
             var lines = items.map(function (i) {
                 var title = i.company_name || i.name || ('#' + i.id);
-                var tag = i.is_overdue ? 'Overdue' : 'Today';
+                var tag = i.is_overdue ? 'Overdue' : (i.is_upcoming_soon ? 'In 15 min' : 'Due now');
                 var type = (i.follow_up_type || '').toLowerCase();
                 var typeLabel = i.follow_up_type_label || (type === 'meeting' ? 'Meeting' : (type === 'call' ? 'Call' : ''));
-                var typeHtml = typeLabel
-                    ? ('<span class="fu-due-tag ' + (type === 'meeting' ? 'is-meeting' : 'is-call') + '">' + escapeHtml(typeLabel) + '</span>')
-                    : '';
-                var meetHtml = (type === 'meeting' && i.meeting_link)
-                    ? ('<a class="fu-due-meet-link" href="' + escapeHtml(i.meeting_link) + '" target="_blank" rel="noopener" onclick="event.stopPropagation();">'
-                        + 'Join meeting</a>')
-                    : '';
-                var typeRow = (typeHtml || meetHtml)
-                    ? ('<span class="fu-due-type-row">' + typeHtml + meetHtml + '</span>')
-                    : '';
-                return '<a class="fu-due-item" href="' + escapeHtml(i.url) + '">'
-                    + '<span class="fu-due-tag ' + (i.is_overdue ? 'is-overdue' : 'is-today') + '">' + tag + '</span>'
-                    + '<span class="fu-due-main"><strong>' + escapeHtml(title) + '</strong>'
-                    + '<small>' + escapeHtml(i.follow_up_label || '') + (i.assigned_to ? (' · ' + escapeHtml(i.assigned_to)) : '') + '</small>'
-                    + typeRow + '</span>'
-                    + '<i data-lucide="chevron-right"></i></a>';
+                var meta = escapeHtml(i.follow_up_label || '');
+                if (i.assigned_to) {
+                    meta += (meta ? ' · ' : '') + escapeHtml(i.assigned_to);
+                }
+                var tagsHtml = '<span class="fu-due-tag ' + (i.is_overdue ? 'is-overdue' : 'is-today') + '">' + tag + '</span>';
+                if (typeLabel) {
+                    tagsHtml += '<span class="fu-due-tag ' + (type === 'meeting' ? 'is-meeting' : 'is-call') + '">'
+                        + escapeHtml(typeLabel) + '</span>';
+                }
+                var actionsHtml = '<div class="fu-due-item-actions">'
+                    + '<a class="fu-due-open-link" href="' + escapeHtml(i.url) + '">'
+                    + '<i data-lucide="eye"></i><span>Open</span></a>';
+                if (type === 'meeting' && i.meeting_link) {
+                    actionsHtml += '<a class="fu-due-meet-link" href="' + escapeHtml(i.meeting_link)
+                        + '" target="_blank" rel="noopener">'
+                        + '<i data-lucide="video"></i><span>Join meeting</span></a>';
+                }
+                actionsHtml += '</div>';
+                var rowClass = 'fu-due-item'
+                    + (type === 'meeting' ? ' is-meeting-row' : '')
+                    + (i.is_overdue ? ' is-overdue-row' : '');
+                return '<div class="' + rowClass + '">'
+                    + '<div class="fu-due-item-top">'
+                    + '<div class="fu-due-item-copy">'
+                    + '<strong>' + escapeHtml(title) + '</strong>'
+                    + (meta ? ('<small>' + meta + '</small>') : '')
+                    + '</div>'
+                    + '<div class="fu-due-tags">' + tagsHtml + '</div>'
+                    + '</div>'
+                    + actionsHtml
+                    + '</div>';
             }).join('');
 
+            var overdueCount = items.filter(function (i) { return i.is_overdue; }).length;
+            var dueCount = items.length - overdueCount;
             var countEl = document.getElementById('followupDueCount');
             var listEl = document.getElementById('followupDueList');
-            var overdueBtn = document.getElementById('followupDueOverdueBtn');
-            var todayBtn = document.getElementById('followupDueTodayBtn');
-            if (countEl) countEl.textContent = overdue + ' overdue · ' + today + ' due today';
+            var viewBtn = document.getElementById('followupDueViewBtn');
+            if (countEl) {
+                var parts = [];
+                if (overdueCount) parts.push(overdueCount + ' overdue');
+                if (dueCount) parts.push(dueCount + ' due now');
+                countEl.textContent = parts.join(' · ') || (items.length + ' reminder' + (items.length === 1 ? '' : 's'));
+            }
             if (listEl) listEl.innerHTML = lines || '<p class="fu-due-empty">No items</p>';
-            if (overdueBtn) overdueBtn.href = data.overdue_url || @json(route('crm.followups', ['filter' => 'overdue']));
-            if (todayBtn) todayBtn.href = data.today_url || @json(route('crm.followups', ['filter' => 'today']));
+            if (viewBtn) {
+                if (items.length === 1 && items[0].url) {
+                    viewBtn.href = items[0].url;
+                } else if (overdueCount && !dueCount) {
+                    viewBtn.href = data.overdue_url || @json(route('crm.followups', ['filter' => 'overdue']));
+                } else {
+                    viewBtn.href = data.today_url || data.list_url || @json(route('crm.followups'));
+                }
+            }
 
-            // Keep above layout stacking contexts
             if (modal.parentElement !== document.body) {
                 document.body.appendChild(modal);
             }
             modal.classList.add('show');
             modal.setAttribute('aria-hidden', 'false');
             document.body.style.overflow = 'hidden';
-            fuForcePopupOnLoad = false;
-            try { sessionStorage.removeItem(fuPopupKey); } catch (e) {}
             if (window.lucide) lucide.createIcons();
         }
 
-        // Close / Later on Follow-ups page modal
         document.addEventListener('click', function (e) {
-            var btn = e.target && e.target.closest ? e.target.closest('#followupDueModal [data-fu-close]') : null;
-            if (!btn) return;
-            e.preventDefault();
-            closeFollowupDueModal();
+            var ignoreBtn = e.target && e.target.closest ? e.target.closest('#followupDueModal [data-fu-ignore]') : null;
+            if (ignoreBtn) {
+                e.preventDefault();
+                closeFollowupDueModal(true);
+                return;
+            }
+            var viewBtn = e.target && e.target.closest ? e.target.closest('#followupDueViewBtn') : null;
+            if (viewBtn) {
+                // Leaving to view — treat as acknowledged so it doesn't instantly re-pop
+                fuMarkIgnored(fuActivePopupIds);
+            }
         });
         document.addEventListener('keydown', function (e) {
             if (e.key !== 'Escape') return;
             var modal = document.getElementById('followupDueModal');
-            if (modal && modal.classList.contains('show')) closeFollowupDueModal();
+            if (modal && modal.classList.contains('show')) closeFollowupDueModal(true);
         });
 
         function pollFollowups() {
@@ -956,7 +1254,7 @@
         });
 
         pollFollowups();
-        setInterval(pollFollowups, 45000);
+        setInterval(pollFollowups, 15000);
 
         var bulkBar = document.getElementById('bulkActionBar');
         var downloadBtn = document.getElementById('downloadListBtn');

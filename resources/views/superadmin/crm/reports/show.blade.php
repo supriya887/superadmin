@@ -1,6 +1,7 @@
 @extends('superadmin.layouts.crm')
 
 @section('content')
+<main class="content">
 @php
 $filters = $filters ?? [];
 $filterOptions = $filter_options ?? [];
@@ -191,6 +192,7 @@ $recordCount = $rows->count();
         }
     })();
 </script>
+</main>
 @endsection
 
 @push('scripts')
@@ -204,10 +206,10 @@ $recordCount = $rows->count();
             var n = Number(v) || 0;
             if (!asMoney) return String(Math.round(n));
             var abs = Math.abs(n);
-            if (abs >= 10000000) return '₹' + (n / 10000000).toFixed(1).replace(/\.0$/, '') + ' Cr';
-            if (abs >= 100000) return '₹' + (n / 100000).toFixed(1).replace(/\.0$/, '') + ' L';
-            if (abs >= 1000) return '₹' + Math.round(n).toLocaleString('en-IN');
-            return '₹' + Math.round(n);
+            if (abs >= 10000000) return '?' + (n / 10000000).toFixed(1).replace(/\.0$/, '') + ' Cr';
+            if (abs >= 100000) return '?' + (n / 100000).toFixed(1).replace(/\.0$/, '') + ' L';
+            if (abs >= 1000) return '?' + Math.round(n).toLocaleString('en-IN');
+            return '?' + Math.round(n);
         }
 
         function renderChart() {

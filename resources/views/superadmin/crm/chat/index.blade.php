@@ -5,8 +5,8 @@
 <div class="crm-chat-error">{{ $errors->first() }}</div>
 @endif
 
-<div class="crm-emp-shell crm-chat-app {{ $active ? 'has-chat' : '' }}">
-    <aside class="common-table-card employee-panel-card crm-chat-list">
+<div class=" crm-chat-app {{ $active ? 'has-chat' : '' }}">
+    <aside class=" crm-chat-list">
         <div class="crm-chat-list-head">
             <h2>CRM Chat</h2>
         </div>
@@ -203,16 +203,28 @@ $lastMessageId = (int) ($active['messages'][count($active['messages']) - 1]['id'
     const search = document.getElementById('crmChatSearch');
     let chatTab = 'recent';
     const realtime = @json($realtime);
-    const activeChatId = {{ (int) $activeChatId }};
+    const activeChatId = {
+        {
+            (int) $activeChatId
+        }
+    };
     const chatListUrl = @json(route('crm.chat.list'));
     const chatBaseUrl = @json(url('/crm/chat'));
     const presenceUrl = @json(route('crm.chat.presence'));
     const pinUrl = activeChatId ? (chatBaseUrl + '/' + activeChatId + '/pin') : '';
     const meActor = (realtime && realtime.me) ? realtime.me : {
         type: 'admin',
-        id: {{ (int) session('userId') }}
+        id: {
+            {
+                (int) session('userId')
+            }
+        }
     };
-    let latestMessageId = {{ (int) $lastMessageId }};
+    let latestMessageId = {
+        {
+            (int) $lastMessageId
+        }
+    };
     let seenMessageIds = {};
     let hiddenMessageIds = {};
     let listPollTimer = null;

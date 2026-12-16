@@ -1,6 +1,7 @@
 @extends('superadmin.layouts.crm')
 
 @section('content')
+<main class="content">
 
 @php
     $employeeName = $employee->name ?: 'Employee';
@@ -10,7 +11,7 @@
     $avatarClass = $avatarColors[abs(crc32($employeeName)) % count($avatarColors)];
 @endphp
 
-<div class="crm-emp-shell employee-login-shell">
+<div class="crm-emp-shell">
     @include('superadmin.crm.partials.employee-navigation', ['active' => 'attendance'])
 
     <div class="employee-login-main">
@@ -283,4 +284,5 @@
     });
 </script>
 
+</main>
 @endsection

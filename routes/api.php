@@ -313,15 +313,22 @@ Route::prefix('v1')->group(function () {
         Route::post('/send-otp', [B2cAuthController::class, 'login']);
         Route::post('/verify-otp', [B2cAuthController::class, 'verifyOtp']);
         Route::post('/resend-otp', [B2cAuthController::class, 'resendOtp']);
-        Route::get('/plans/{slug}', [B2cAuthController::class, 'getPlanDetails']);
-        Route::get('/cart/plan/{slug}', [B2cAuthController::class, 'getPlanDetails']);
-        Route::post('/checkout/calculate', [B2cAuthController::class, 'calculateSummary']);
-        Route::post('/cart/calculate', [B2cAuthController::class, 'calculateSummary']);
-        Route::post('/checkout/b2c-order', [B2cAuthController::class, 'processB2cCheckout']);
-        Route::post('/checkout/initiate', [B2cAuthController::class, 'processB2cCheckout']);
-        Route::post('/checkout/verify-payment', [B2cAuthController::class, 'verifyPayment']);
-        Route::post('/checkout/payment-failed', [B2cAuthController::class, 'paymentFailed']);
-        Route::get('/cart', [B2cAuthController::class, 'getCart']);
+        Route::post('/connect', [B2cAuthController::class, 'connectWithUs']);
+        Route::middleware('auth:sanctum')->group(function () {
+            Route::post('/logout', [B2cAuthController::class, 'logout']);
+            Route::post('/buy-now', [B2cAuthController::class, 'buyNow']);
+            Route::get('/cart', [B2cAuthController::class, 'getCart']);
+            Route::post('/cart-update', [B2cAuthController::class, 'calculateSummary']);
+            Route::get('/checkout', [B2cAuthController::class, 'getCheckout']);
+            Route::post('/checkout/update', [B2cAuthController::class, 'updateCheckout']);
+            Route::post('/checkout/calculate', [B2cAuthController::class, 'calculateSummary']);
+            Route::post('/apply-coupon', [B2cAuthController::class, 'applyCoupon']);
+            Route::post('/remove-coupon', [B2cAuthController::class, 'removeCoupon']);
+            Route::post('/checkout/b2c-order', [B2cAuthController::class, 'processB2cCheckout']);
+            Route::post('/checkout/initiate', [B2cAuthController::class, 'processB2cCheckout']);
+            Route::post('/checkout/verify-payment', [B2cAuthController::class, 'verifyPayment']);
+            Route::post('/checkout/payment-failed', [B2cAuthController::class, 'paymentFailed']);
+        });
     });
 });
 

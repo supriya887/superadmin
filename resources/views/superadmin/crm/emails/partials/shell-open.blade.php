@@ -18,6 +18,8 @@
                 <tr>
                     <td align="center" style="padding:25px 30px;">
                         @include('emails.partials.logo', [
+                            'logoUrl' => \App\Http\Controllers\SuperAdmin\Crm\CrmSetting\CompanyProfileController::logoPublicUrl(),
+                            'providerAlt' => 'Tizzy Group',
                             'logoWidth' => '200',
                             'logoStyle' => 'display:block; max-width:200px; width:200px; height:auto; border:0;',
                         ])

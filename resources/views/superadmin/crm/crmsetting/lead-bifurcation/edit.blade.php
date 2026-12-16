@@ -1,6 +1,7 @@
 @extends('superadmin.layouts.crm')
 
 @section('content')
+<main class="content">
     <div class="page-header" style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 24px;">
         <div>
             <div class="breadcrumb welcome-text">
@@ -42,7 +43,7 @@
 
             <div style="margin-bottom: 20px;">
                 <label style="display: block; font-size: 13px; font-weight: 600; color: #334155; margin-bottom: 8px;">
-                    Status Name <span style="color: #ef4444;">*</span>
+                    Bifurcation Name <span style="color: #ef4444;">*</span>
                 </label>
                 <input type="text" name="name" value="{{ old('name', $bifurcation->name) }}" required
                     style="width: 100%; border: 1px solid #cbd5e1; border-radius: 8px; padding: 10px 14px; font-size: 13.5px; box-sizing: border-box; outline: none;">
@@ -62,4 +63,5 @@
             </button>
         </form>
     </div>
+</main>
 @endsection

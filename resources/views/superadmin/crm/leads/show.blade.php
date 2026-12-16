@@ -40,6 +40,7 @@
     $dialCodes = \App\Models\Lead::orderedDialCodes();
 @endphp
 @section('content')
+<main class="content">
 <div class="crm-leads-page crm-leads-show">
 
 <div class="page-header">
@@ -224,10 +225,10 @@
                                     @elseif($lead->domain_type === 'new')
                                         (new)
                                         @if($lead->domain_period)
-                                            — {{ $lead->domain_period }}
+                                            � {{ $lead->domain_period }}
                                         @endif
                                         @if($lead->domain_rate)
-                                            — ₹ {{ number_format((float) $lead->domain_rate, 2) }}
+                                            � ? {{ number_format((float) $lead->domain_rate, 2) }}
                                         @endif
                                     @endif
                                 @else
@@ -381,7 +382,7 @@
                             </div>
                             <div class="service-item">
                                 <label>Current Price</label>
-                                <p>{{ $displayRate !== null && $displayRate !== '' ? '₹ ' . number_format((float) $displayRate, 2) : '-' }}</p>
+                                <p>{{ $displayRate !== null && $displayRate !== '' ? '? ' . number_format((float) $displayRate, 2) : '-' }}</p>
                             </div>
                             <div class="service-item">
                                 <label>Renewal Date</label>
@@ -393,7 +394,7 @@
                             </div>
                             <div class="service-item">
                                 <label>Line Total</label>
-                                <p>₹ {{ number_format($lineTotal, 2) }}</p>
+                                <p>? {{ number_format($lineTotal, 2) }}</p>
                             </div>
                             <div class="service-actions action-absolute">
                                 <button type="button" onclick="if(confirm('Remove this info?')){ document.getElementById('delete-service-{{ $service->id }}').submit(); }">
@@ -475,7 +476,7 @@
                             <div class="service-item">
 
                                 <label>Rate</label>
-                                <p>{{ $displayRate !== null && $displayRate !== '' ? '₹ ' . number_format((float) $displayRate, 2) : '-' }}</p>
+                                <p>{{ $displayRate !== null && $displayRate !== '' ? '? ' . number_format((float) $displayRate, 2) : '-' }}</p>
 
                             </div>
 
@@ -492,7 +493,7 @@
 
                                 <label>Line Total</label>
 
-                                <p>₹ {{ number_format($lineTotal, 2) }}</p>
+                                <p>? {{ number_format($lineTotal, 2) }}</p>
 
                             </div>
 
@@ -599,7 +600,7 @@
                                         @endif
 
                                         @if($docType)
-                                            <strong>{{ $docType }}</strong> —
+                                            <strong>{{ $docType }}</strong> �
                                         @endif
                                         {{ $documentName }}
 
@@ -869,7 +870,7 @@
                         <i data-lucide="cloud-upload"></i>
                     </div>
                     <p>Click to upload or drag files here</p>
-                    <span class="upload-formats">PDF · JPG · PNG · DOC · DOCX</span>
+                    <span class="upload-formats">PDF � JPG � PNG � DOC � DOCX</span>
                     <input type="file" name="documents[]" id="leadShowDocumentInput" class="document-input" accept=".pdf,.doc,.docx,.jpg,.jpeg,.png" multiple required>
                 </label>
                 <div class="doc-file-list" id="leadShowPickedFiles" hidden></div>
@@ -1126,7 +1127,7 @@
                 </div>
                 <div class="form-group">
                     <label>Line Total</label>
-                    <p id="serviceLineTotal">₹ 0.00</p>
+                    <p id="serviceLineTotal">? 0.00</p>
                 </div>
                 <div class="form-group" id="serviceDomainWrap" style="display:none;">
                     <label>Domain Name</label>
@@ -1326,7 +1327,7 @@ document.addEventListener('DOMContentLoaded', function () {
             }
             if (!gstinPattern.test(gstin)) {
                 editGstStatus.style.color = '#DC2626';
-                editGstStatus.textContent = '✕ Invalid GSTIN';
+                editGstStatus.textContent = '? Invalid GSTIN';
                 return;
             }
             if (gstin === lastFetchedGstin) {
@@ -1355,18 +1356,18 @@ document.addEventListener('DOMContentLoaded', function () {
             .then(function (data) {
                 if (data.error) {
                     editGstStatus.style.color = '#DC2626';
-                    editGstStatus.textContent = '✕ ' + (data.message || 'Invalid GSTIN');
+                    editGstStatus.textContent = '? ' + (data.message || 'Invalid GSTIN');
                     lastFetchedGstin = '';
                     return;
                 }
                 editGstStatus.style.color = '#16A34A';
-                editGstStatus.textContent = '✓ GSTIN details verified!';
+                editGstStatus.textContent = '? GSTIN details verified!';
                 lastFetchedGstin = gstin;
                 fillEditFromGst(data);
             })
             .catch(function (error) {
                 editGstStatus.style.color = '#DC2626';
-                editGstStatus.textContent = '✕ ' + ((error && error.message) ? error.message : 'Could not fetch GSTIN details.');
+                editGstStatus.textContent = '? ' + ((error && error.message) ? error.message : 'Could not fetch GSTIN details.');
                 lastFetchedGstin = '';
             });
         }
@@ -1380,7 +1381,7 @@ document.addEventListener('DOMContentLoaded', function () {
                 editGstStatus.textContent = 'Enter 15-character GSTIN';
             } else if (!gstinPattern.test(editGstin.value)) {
                 editGstStatus.style.color = '#DC2626';
-                editGstStatus.textContent = '✕ Invalid GSTIN';
+                editGstStatus.textContent = '? Invalid GSTIN';
             } else {
                 processEditGstinSearch();
             }
@@ -1436,7 +1437,7 @@ document.addEventListener('DOMContentLoaded', function () {
         const rate = parseFloat(serviceRate.value) || 0;
         const total = quantity * rate;
         serviceRateDisplay.value = rate > 0 ? total.toFixed(2) : '';
-        serviceLineTotal.textContent = '₹ ' + total.toFixed(2);
+        serviceLineTotal.textContent = '? ' + total.toFixed(2);
     }
 
     function loadPlans(providerId, selectedPlanId) {
@@ -1707,7 +1708,7 @@ document.addEventListener('DOMContentLoaded', function () {
                     '<em class="doc-file-badge">Ready</em>' +
                     '<button type="button" class="doc-file-remove" data-remove="' + index + '" aria-label="Remove">&times;</button>';
                 card.querySelector('strong').textContent = file.name;
-                card.querySelector('span').textContent = [docType, fileSizeLabel(file.size)].filter(Boolean).join(' · ');
+                card.querySelector('span').textContent = [docType, fileSizeLabel(file.size)].filter(Boolean).join(' � ');
                 picked.appendChild(card);
             });
         }
@@ -1809,4 +1810,5 @@ document.addEventListener('DOMContentLoaded', function () {
 </script>
 
 </div>
+</main>
 @endsection

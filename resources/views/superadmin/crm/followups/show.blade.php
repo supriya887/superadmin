@@ -1,9 +1,37 @@
 @extends('superadmin.layouts.crm')
 
 @section('content')
+<main class="content">
 @php
     $company = $lead->company_name ?: $lead->name ?: 'Lead';
     $initial = strtoupper(substr($company, 0, 1));
+    $shareMeetingLink = '';
+    if (!empty($lead->meeting_link) && strtolower(trim((string) ($lead->follow_up_type ?? ''))) === 'meeting') {
+        $shareMeetingLink = (string) $lead->meeting_link;
+    } else {
+        foreach ($followups as $fuRow) {
+            if (!empty($fuRow->meeting_link) && strtolower(trim((string) ($fuRow->follow_up_type ?? ''))) === 'meeting') {
+                $shareMeetingLink = (string) $fuRow->meeting_link;
+                break;
+            }
+        }
+    }
+    $meetingShared = !empty($lead->meeting_shared_at);
+    $meetingSharedAt = $meetingShared
+        ? \Carbon\Carbon::parse($lead->meeting_shared_at)->format('d M Y, g:i A')
+        : null;
+    $meetingSharedEmails = collect($lead->meeting_shared_emails ?? [])
+        ->map(fn ($e) => strtolower(trim((string) $e)))
+        ->filter()
+        ->unique()
+        ->values();
+    $meetingSharedRecipients = $meetingSharedEmails->map(function ($email) use ($lead) {
+        $name = null;
+        if ($email === strtolower(trim((string) $lead->email))) {
+            $name = trim((string) ($lead->name ?? '')) ?: null;
+        }
+        return ['email' => $email, 'name' => $name];
+    });
 @endphp
 
 <div class="page-header">
@@ -15,9 +43,29 @@
                 <a href="{{ route('crm.followups') }}">Follow-Ups</a>
             </p>
         </div>
-        <h2>Follow-Up Detail</h2>
+        <h2 style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+            Follow-Up Detail
+            @if($shareMeetingLink !== '')
+                @if($meetingShared)
+                    <span class="badge active" style="font-size:12px;padding:5px 10px;border-radius:999px;">Shared</span>
+                @else
+                    <span class="badge inactive" style="font-size:12px;padding:5px 10px;border-radius:999px;background:#fff7ed;color:#c2410c;border:1px solid #fed7aa;">Not shared</span>
+                @endif
+            @endif
+        </h2>
     </div>
-    <div class="back">
+    <div class="crm-actions" style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;">
+        @if($shareMeetingLink !== '')
+            <button type="button"
+                class="crm-action-btn active"
+                data-share-meeting
+                data-lead-id="{{ $lead->id }}"
+                data-meeting-link="{{ $shareMeetingLink }}"
+                data-lead-email="{{ strtolower(trim((string) $lead->email)) }}">
+                <i data-lucide="{{ $meetingShared ? 'refresh-cw' : 'send' }}"></i>
+                <span>{{ $meetingShared ? 'Share again' : 'Share meeting' }}</span>
+            </button>
+        @endif
         <a href="{{ route('crm.followups') }}" class="back-btn">
             <svg xmlns="http://www.w3.org/2000/svg" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
                 <path d="M19 12H5" />
@@ -52,10 +100,273 @@
                 @if($lead->follow_up_date)
                     <p>Next follow-up: <strong>{{ $lead->follow_up_date->format('d M Y, g:i A') }}</strong></p>
                 @endif
-                @if(!empty($lead->meeting_link) && ($lead->follow_up_type ?? '') === 'meeting')
-                    <p>Meeting: <a href="{{ $lead->meeting_link }}" target="_blank" rel="noopener">{{ $lead->meeting_link }}</a></p>
+                @if($shareMeetingLink !== '')
+                    <div class="fu-meeting-share-card {{ $meetingShared ? 'is-shared' : 'is-pending' }}">
+                        <div class="fu-meeting-share-top">
+                            <div class="fu-meeting-share-main">
+                                <div class="fu-meeting-share-label">
+                                    Meeting link
+                                    @if($meetingShared)
+                                        <span class="fu-meeting-shared-pill">Shared</span>
+                                    @else
+                                        <span class="fu-meeting-pending-pill">Not shared</span>
+                                    @endif
+                                </div>
+                                <div class="fu-meeting-link-box">
+                                    <a class="fu-meeting-link" href="{{ $shareMeetingLink }}" target="_blank" rel="noopener">{{ $shareMeetingLink }}</a>
+                                </div>
+                                @if($meetingShared)
+                                    <div class="fu-meeting-shared-meta">
+                                        Shared on {{ $meetingSharedAt }}
+                                        @if($meetingSharedEmails->isNotEmpty())
+                                            · {{ $meetingSharedEmails->count() }} recipient{{ $meetingSharedEmails->count() === 1 ? '' : 's' }}
+                                        @endif
+                                    </div>
+                                    @if($meetingSharedRecipients->isNotEmpty())
+                                        <div class="fu-meeting-shared-emails">
+                                            @foreach($meetingSharedRecipients as $recipient)
+                                                <span title="{{ $recipient['email'] }}">
+                                                    {{ $recipient['name'] ?: $recipient['email'] }}
+                                                    @if(!empty($recipient['name']))
+                                                        <small>{{ $recipient['email'] }}</small>
+                                                    @endif
+                                                </span>
+                                            @endforeach
+                                        </div>
+                                    @endif
+                                @else
+                                    <div class="fu-meeting-pending-meta">
+                                        Meeting is created but the invite has not been emailed yet.
+                                        Share it with <strong>{{ $lead->email ?: 'the lead' }}</strong>.
+                                    </div>
+                                @endif
+                            </div>
+                            <div class="fu-meeting-share-actions">
+                                <button type="button"
+                                    class="fu-meeting-share-btn {{ $meetingShared ? 'is-secondary' : 'is-primary' }}"
+                                    data-share-meeting
+                                    data-lead-id="{{ $lead->id }}"
+                                    data-meeting-link="{{ $shareMeetingLink }}"
+                                    data-lead-email="{{ strtolower(trim((string) $lead->email)) }}">
+                                    <i data-lucide="{{ $meetingShared ? 'refresh-cw' : 'send' }}"></i>
+                                    <span>{{ $meetingShared ? 'Share again' : 'Share meeting' }}</span>
+                                </button>
+                            </div>
+                        </div>
+                    </div>
                 @endif
             </div>
+
+            <style>
+                .fu-meeting-share-card {
+                    margin-top: 14px;
+                    padding: 16px;
+                    border: 1px solid #e2e8f0;
+                    border-radius: 12px;
+                    background: #f8fafc;
+                }
+                .fu-meeting-share-card.is-shared {
+                    border-color: #bbf7d0;
+                    background: #f0fdf4;
+                }
+                .fu-meeting-share-card.is-pending {
+                    border-color: #fdba74;
+                    background: #fff7ed;
+                }
+                .fu-meeting-share-top {
+                    display: flex;
+                    align-items: flex-start;
+                    justify-content: space-between;
+                    gap: 16px;
+                }
+                .fu-meeting-share-main {
+                    flex: 1 1 auto;
+                    min-width: 0;
+                }
+                .fu-meeting-share-actions {
+                    flex: 0 0 auto;
+                }
+                .fu-meeting-share-label {
+                    display: flex;
+                    align-items: center;
+                    gap: 8px;
+                    margin-bottom: 8px;
+                    font-size: 12px;
+                    font-weight: 600;
+                    color: #64748b;
+                    text-transform: uppercase;
+                    letter-spacing: .03em;
+                }
+                .fu-meeting-shared-pill {
+                    display: inline-flex;
+                    align-items: center;
+                    padding: 2px 8px;
+                    border-radius: 999px;
+                    background: #dcfce7;
+                    color: #15803d;
+                    font-size: 11px;
+                    font-weight: 700;
+                    text-transform: none;
+                    letter-spacing: 0;
+                }
+                .fu-meeting-pending-pill {
+                    display: inline-flex;
+                    align-items: center;
+                    padding: 2px 8px;
+                    border-radius: 999px;
+                    background: #ffedd5;
+                    border: 1px solid #fed7aa;
+                    color: #c2410c;
+                    font-size: 11px;
+                    font-weight: 700;
+                    text-transform: none;
+                    letter-spacing: 0;
+                }
+                .fu-meeting-link-box {
+                    padding: 10px 12px;
+                    border: 1px solid #e2e8f0;
+                    border-radius: 8px;
+                    background: #fff;
+                }
+                .fu-meeting-share-card.is-pending .fu-meeting-link-box {
+                    border-color: #fed7aa;
+                }
+                .fu-meeting-share-card.is-shared .fu-meeting-link-box {
+                    border-color: #bbf7d0;
+                }
+                .fu-meeting-link {
+                    display: block;
+                    max-width: 100%;
+                    overflow-wrap: anywhere;
+                    word-break: break-word;
+                    color: #0355ac;
+                    font-size: 13.5px;
+                    font-weight: 500;
+                    text-decoration: none;
+                    line-height: 1.45;
+                }
+                .fu-meeting-link:hover { text-decoration: underline; }
+                .fu-meeting-shared-meta {
+                    margin-top: 8px;
+                    font-size: 12px;
+                    color: #166534;
+                }
+                .fu-meeting-pending-meta {
+                    margin-top: 8px;
+                    font-size: 13px;
+                    line-height: 1.45;
+                    color: #9a3412;
+                }
+                .fu-meeting-shared-emails {
+                    display: flex;
+                    flex-wrap: wrap;
+                    gap: 6px;
+                    margin-top: 8px;
+                }
+                .fu-meeting-shared-emails span {
+                    display: inline-flex;
+                    align-items: center;
+                    gap: 6px;
+                    padding: 4px 10px;
+                    border-radius: 999px;
+                    background: #dcfce7;
+                    border: 1px solid #bbf7d0;
+                    color: #166534;
+                    font-size: 12px;
+                    font-weight: 500;
+                }
+                .fu-meeting-shared-emails span small {
+                    color: #15803d;
+                    font-size: 11px;
+                    font-weight: 400;
+                    opacity: .85;
+                }
+                .fu-meeting-share-btn {
+                    display: inline-flex;
+                    align-items: center;
+                    justify-content: center;
+                    gap: 8px;
+                    min-width: 148px;
+                    height: 42px;
+                    padding: 0 16px;
+                    border-radius: 8px;
+                    border: 1px solid transparent;
+                    font-size: 13px;
+                    font-weight: 600;
+                    cursor: pointer;
+                    white-space: nowrap;
+                }
+                .fu-meeting-share-btn i,
+                .fu-meeting-share-btn svg {
+                    width: 16px;
+                    height: 16px;
+                }
+                .fu-meeting-share-btn.is-primary {
+                    background: #0865b5;
+                    border-color: #0865b5;
+                    color: #fff;
+                    box-shadow: 0 5px 12px rgba(8, 101, 181, 0.22);
+                }
+                .fu-meeting-share-btn.is-primary:hover {
+                    background: #075aa3;
+                }
+                .fu-meeting-share-btn.is-secondary {
+                    background: #fff;
+                    border-color: #cfd5dc;
+                    color: #334155;
+                }
+                .fu-meeting-share-btn.is-secondary:hover {
+                    border-color: #0865b5;
+                    color: #0865b5;
+                }
+                .fu-log-meeting {
+                    display: flex;
+                    flex-wrap: wrap;
+                    align-items: center;
+                    gap: 8px 10px;
+                    margin-top: 6px;
+                }
+                .fu-log-meeting a {
+                    color: #0355ac;
+                    font-size: 13px;
+                    font-weight: 500;
+                    text-decoration: none;
+                }
+                .fu-log-meeting a:hover { text-decoration: underline; }
+                .fu-log-share-btn {
+                    border: 1px solid #bfd7f5;
+                    background: #eff6ff;
+                    color: #0355ac;
+                    border-radius: 999px;
+                    padding: 4px 10px;
+                    font-size: 12px;
+                    font-weight: 600;
+                    cursor: pointer;
+                }
+                .fu-log-share-btn:hover {
+                    background: #dbeafe;
+                }
+                .fu-log-pending {
+                    display: inline-flex;
+                    align-items: center;
+                    padding: 3px 8px;
+                    border-radius: 999px;
+                    background: #ffedd5;
+                    border: 1px solid #fed7aa;
+                    color: #c2410c;
+                    font-size: 11px;
+                    font-weight: 700;
+                }
+                @media (max-width: 900px) {
+                    .fu-meeting-share-top {
+                        flex-direction: column;
+                        align-items: stretch;
+                    }
+                    .fu-meeting-share-btn {
+                        width: 100%;
+                    }
+                }
+            </style>
 
             <div class="card-header" style="margin-top:18px;">
                 <h3>Follow-Up History ({{ $followups->count() }})</h3>
@@ -87,9 +398,20 @@
                             <p class="followup-log-note">{{ $row->note }}</p>
                         @endif
                         @if(!empty($row->meeting_link) && $fuType === 'meeting')
-                            <p class="followup-log-note">
+                            <div class="fu-log-meeting">
                                 <a href="{{ $row->meeting_link }}" target="_blank" rel="noopener">Join meeting</a>
-                            </p>
+                                <button type="button"
+                                    class="fu-log-share-btn"
+                                    data-share-meeting
+                                    data-lead-id="{{ $lead->id }}"
+                                    data-meeting-link="{{ $row->meeting_link }}"
+                                    data-lead-email="{{ strtolower(trim((string) $lead->email)) }}">
+                                    {{ $meetingShared ? 'Share again' : 'Share invite' }}
+                                </button>
+                                @unless($meetingShared)
+                                    <span class="fu-log-pending">Not shared yet</span>
+                                @endunless
+                            </div>
                         @endif
                         @if($row->created_at)
                             <small>Added {{ \Carbon\Carbon::parse($row->created_at)->format('d M Y, g:i A') }}</small>
@@ -169,6 +491,9 @@ document.addEventListener('DOMContentLoaded', function () {
         sync();
     }
     bindMeetingLink('followUpTypeFu', 'meetingLinkWrapFu');
+    if (typeof lucide !== 'undefined') lucide.createIcons();
 });
 </script>
+@include('superadmin.crm.followups.partials.share-meeting-modal')
+</main>
 @endsection

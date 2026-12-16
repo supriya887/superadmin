@@ -20,29 +20,37 @@ class CreditRequestController extends Controller
 {
     public function index(Request $request)
     {
+        $status = strtolower(trim((string) $request->get('status', 'pending')));
+        if (!in_array($status, ['pending', 'approved', 'rejected', 'all'], true)) {
+            $status = 'pending';
+        }
+
         $connection = $this->creditRequestsConnection();
         if ($connection === null) {
             return view('superadmin.credit_requests.index', [
                 'rows' => collect(),
-                'status' => $request->get('status', 'pending'),
+                'status' => $status,
+                'pendingCount' => 0,
+                'approvedCount' => 0,
+                'rejectedCount' => 0,
+                'allCount' => 0,
             ]);
         }
 
-        $status = (string) $request->get('status', 'pending');
+        $base = CreditRequest::on($connection)->newQuery();
+        $pendingCount = (clone $base)->whereRaw("LOWER(TRIM(COALESCE(status, 'pending'))) = 'pending'")->count();
+        $approvedCount = (clone $base)->whereRaw("LOWER(TRIM(status)) = 'approved'")->count();
+        $rejectedCount = (clone $base)->whereRaw("LOWER(TRIM(status)) = 'rejected'")->count();
+        $allCount = (clone $base)->count();
 
         $query = CreditRequest::on($connection)->newQuery();
-
         if ($status === 'pending') {
-            $query->where(function ($q) {
-                $q->whereRaw("LOWER(TRIM(COALESCE(status, 'pending'))) = 'pending'");
-            });
+            $query->whereRaw("LOWER(TRIM(COALESCE(status, 'pending'))) = 'pending'");
         } elseif ($status !== 'all') {
-            $query->whereRaw('LOWER(TRIM(status)) = ?', [strtolower($status)]);
+            $query->whereRaw('LOWER(TRIM(status)) = ?', [$status]);
         }
 
-        $rows = $query
-            ->orderByDesc('id')
-            ->get();
+        $rows = $query->orderByDesc('id')->get();
 
         $partnerIds = $rows->pluck('partner_id')->filter()->map(fn ($id) => (int) $id)->unique()->values();
         $partnersById = $partnerIds->isEmpty()
@@ -53,7 +61,14 @@ class CreditRequestController extends Controller
             $row->setRelation('partner', $partnersById->get((int) $row->partner_id));
         });
 
-        return view('superadmin.credit_requests.index', compact('rows', 'status'));
+        return view('superadmin.credit_requests.index', compact(
+            'rows',
+            'status',
+            'pendingCount',
+            'approvedCount',
+            'rejectedCount',
+            'allCount'
+        ));
     }
 
     public function approve(Request $request, int $id)

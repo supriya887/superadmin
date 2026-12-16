@@ -1,6 +1,7 @@
 @extends('superadmin.layouts.crm')
 
 @section('content')
+<main class="content">
 <div class="crm-emp-shell">
 	<div class="employee-permissions-layout">
 		@include('superadmin.crm.partials.employee-navigation', ['active' => 'permissions'])
@@ -234,4 +235,5 @@
 		syncSelectAll();
 	});
 </script>
+</main>
 @endsection

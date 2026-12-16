@@ -1514,6 +1514,55 @@ li.has-sub.open .arrow {
     color: #fff;
     background: #A88828
 }
+.crm-chat-row:nth-child(1) .crm-chat-avatar {
+    color: #fff;
+    background: #6750A4 !important;
+}
+
+.crm-chat-row:nth-child(2) .crm-chat-avatar {
+    color: #fff;
+    background: #37768B !important;
+}
+
+.crm-chat-row:nth-child(3) .crm-chat-avatar {
+    color: #fff;
+    background: #A88828 !important;
+}
+
+.crm-chat-row:nth-child(4) .crm-chat-avatar {
+    color: #fff;
+    background: #2871A8 !important;
+}
+
+.crm-chat-row:nth-child(5) .crm-chat-avatar {
+    color: #fff;
+    background: #9c2f63 !important;
+}
+
+.crm-chat-row:nth-child(6) .crm-chat-avatar {
+    color: #fff;
+    background: #28468B !important;
+}
+
+.crm-chat-row:nth-child(7) .crm-chat-avatar {
+    color: #fff;
+    background: #C00F0C !important;
+}
+
+.crm-chat-row:nth-child(8) .crm-chat-avatar {
+    color: #fff;
+    background: #6750A4 !important;
+}
+
+.crm-chat-row:nth-child(9) .crm-chat-avatar {
+    color: #fff;
+    background: #37768B !important;
+}
+
+.crm-chat-row:nth-child(10) .crm-chat-avatar {
+    color: #fff;
+    background: #A88828 !important;
+}
 .table-head {
     display: grid;
     grid-template-columns: 120px 2fr 2.3fr 125px 80px 135px;

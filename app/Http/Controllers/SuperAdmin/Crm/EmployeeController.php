@@ -594,15 +594,13 @@ class EmployeeController extends Controller
             'status' => 'nullable|string',
             'password' => 'required|string|min:6',
             'manager' => 'nullable|string|max:255',
-            'max_quot_discount' => 'required|string|max:100',
+            'max_quot_discount' => 'nullable|string|max:100',
             'revenue_target' => 'nullable|string|max:100',
             'shift_start' => 'required|date_format:H:i',
             'shift_end' => 'required|date_format:H:i',
             'jd_lead_assign' => 'nullable|in:yes,no',
             'avatar' => 'nullable|image|mimes:jpeg,png,jpg,gif,webp,svg|max:5120',
             'profile_image' => 'nullable|image|mimes:jpeg,png,jpg,gif,webp,svg|max:5120',
-        ], [
-            'max_quot_discount.required' => 'Max Quot Discount is required.',
         ]);
 
         if ($request->hasFile('avatar') || $request->hasFile('profile_image')) {
@@ -626,6 +624,7 @@ class EmployeeController extends Controller
             }
         }
 
+        $validated['max_quot_discount'] = trim((string) ($validated['max_quot_discount'] ?? ''));
         $this->ensureCrmUserColumn('revenue_target', 'varchar(100) NULL');
         $validated['revenue_target'] = $this->normalizeRevenueTarget($request->input('revenue_target'));
         $validated['role'] = $this->resolveRoleValue($request->input('role'));
@@ -748,15 +747,13 @@ class EmployeeController extends Controller
             'role' => 'nullable|string|max:100',
             'status' => 'nullable|string',
             'manager' => 'nullable|string|max:255',
-            'max_quot_discount' => 'required|string|max:100',
+            'max_quot_discount' => 'nullable|string|max:100',
             'revenue_target' => 'nullable|string|max:100',
             'shift_start' => 'nullable|date_format:H:i,H:i:s',
             'shift_end' => 'nullable|date_format:H:i,H:i:s',
             'jd_lead_assign' => 'nullable|in:yes,no',
             'avatar' => 'nullable|image|mimes:jpeg,png,jpg,gif,webp,svg|max:5120',
             'profile_image' => 'nullable|image|mimes:jpeg,png,jpg,gif,webp,svg|max:5120',
-        ], [
-            'max_quot_discount.required' => 'Max Quot Discount is required.',
         ]);
 
         if ($request->hasFile('avatar') || $request->hasFile('profile_image')) {
@@ -780,6 +777,7 @@ class EmployeeController extends Controller
             }
         }
 
+        $validated['max_quot_discount'] = trim((string) ($validated['max_quot_discount'] ?? ''));
         $this->ensureCrmUserColumn('revenue_target', 'varchar(100) NULL');
         $validated['revenue_target'] = $this->normalizeRevenueTarget($request->input('revenue_target'));
         $validated['shift_start'] = $request->filled('shift_start')

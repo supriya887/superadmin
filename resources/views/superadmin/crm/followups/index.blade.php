@@ -1,168 +1,9 @@
 @extends('superadmin.layouts.crm')
 
 @section('content')
-
-{{-- Follow-up due popup (Follow-ups page only; opened by footer poll JS) --}}
-<div class="fu-due-modal" id="followupDueModal" aria-hidden="true" role="dialog" aria-modal="true" aria-labelledby="followupDueTitle">
-    <div class="fu-due-backdrop" data-fu-close></div>
-    <div class="fu-due-card">
-        <div class="fu-due-head">
-            <div>
-                <p class="fu-due-eyebrow">Reminders</p>
-                <h3 id="followupDueTitle">Follow-ups need attention</h3>
-                <p class="fu-due-count" id="followupDueCount">Checking…</p>
-            </div>
-            <button type="button" class="fu-due-x" data-fu-close aria-label="Close">&times;</button>
-        </div>
-        <div class="fu-due-list" id="followupDueList"></div>
-        <div class="fu-due-actions">
-            <button type="button" class="submit-btn back-btn" data-fu-close>Later</button>
-            <a href="{{ route('crm.followups', ['filter' => 'today']) }}" class="submit-btn" id="followupDueTodayBtn">Today</a>
-            <a href="{{ route('crm.followups', ['filter' => 'overdue']) }}" class="submit-btn" id="followupDueOverdueBtn">View Overdue</a>
-        </div>
-    </div>
-</div>
+<main class="content">
 
 <style>
-    .submit-btn.back-btn {
-        background: transparent;
-        border: 1px solid #d9d9d9 !important;
-        background: #fff;
-        color: #4a4a4a;
-    }
-
-    .fu-due-modal {
-        position: fixed;
-        inset: 0;
-        z-index: 12000;
-        display: none;
-        align-items: center;
-        justify-content: center;
-        padding: 20px;
-    }
-
-    .fu-due-modal.show {
-        display: flex;
-    }
-
-    .fu-due-backdrop {
-        position: absolute;
-        inset: 0;
-        background: rgba(15, 23, 42, .45);
-    }
-
-    .fu-due-card {
-        position: relative;
-        width: min(520px, 100%);
-        background: #fff;
-        border-radius: 16px;
-        box-shadow: 0 24px 60px rgba(15, 23, 42, .25);
-        overflow: hidden;
-        animation: fuDueIn .25s ease;
-    }
-
-    @keyframes fuDueIn {
-        from {
-            opacity: 0;
-            transform: translateY(12px) scale(.98);
-        }
-
-        to {
-            opacity: 1;
-            transform: none;
-        }
-    }
-
-    .fu-due-head {
-        display: flex;
-        justify-content: space-between;
-        gap: 12px;
-        padding: 20px 20px 12px;
-        border-bottom: 1px solid #eef2f7;
-    }
-
-    .fu-due-eyebrow {
-        margin: 0;
-        font-size: 11px;
-        letter-spacing: .06em;
-        text-transform: uppercase;
-        color: #64748b;
-        font-weight: 700;
-    }
-
-    .fu-due-head h3 {
-        margin: 4px 0 0;
-        font-size: 18px;
-        color: #0f172a;
-    }
-
-    .fu-due-count {
-        margin: 6px 0 0;
-        font-size: 13px;
-        color: #075db5;
-        font-weight: 600;
-    }
-
-    .fu-due-x {
-        border: 0;
-        background: #f1f5f9;
-        width: 32px;
-        height: 32px;
-        border-radius: 8px;
-        font-size: 20px;
-        line-height: 1;
-        cursor: pointer;
-        color: #64748b;
-    }
-
-    .fu-due-list {
-        max-height: 320px;
-        overflow: auto;
-        padding: 8px 12px;
-    }
-
-    .fu-due-item {
-        display: flex;
-        align-items: center;
-        gap: 10px;
-        padding: 12px 10px;
-        border-radius: 10px;
-        text-decoration: none;
-        color: inherit;
-    }
-
-    .fu-due-item:hover {
-        background: #f8fbff;
-    }
-
-    .fu-due-tag {
-        flex: 0 0 auto;
-        font-size: 11px;
-        font-weight: 700;
-        padding: 4px 8px;
-        border-radius: 99px;
-    }
-
-    .fu-due-tag.is-overdue {
-        background: #fee2e2;
-        color: #b91c1c;
-    }
-
-    .fu-due-tag.is-today {
-        background: #dbeafe;
-        color: #1d4ed8;
-    }
-
-    .fu-due-tag.is-call {
-        background: #ecfdf5;
-        color: #047857;
-    }
-
-    .fu-due-tag.is-meeting {
-        background: #f3e8ff;
-        color: #7e22ce;
-    }
-
     .crm-fu-table .note-col,
     .crm-fu-table td.note-col {
         max-width: 100%;
@@ -183,65 +24,6 @@
         -webkit-box-orient: vertical;
         overflow: hidden;
         word-break: break-word;
-    }
-
-    .fu-due-main {
-        flex: 1;
-        min-width: 0;
-        display: flex;
-        flex-direction: column;
-        gap: 2px;
-    }
-
-    .fu-due-main strong {
-        font-size: 14px;
-        color: #0f172a;
-    }
-
-    .fu-due-main small {
-        font-size: 12px;
-        color: #64748b;
-    }
-
-    .fu-due-type-row {
-        display: flex;
-        flex-wrap: wrap;
-        align-items: center;
-        gap: 6px;
-        margin-top: 2px;
-    }
-
-    .fu-due-meet-link {
-        font-size: 12px;
-        font-weight: 600;
-        color: #075db5;
-        text-decoration: none;
-    }
-
-    .fu-due-meet-link:hover {
-        text-decoration: underline;
-    }
-
-    .fu-due-item i {
-        width: 16px;
-        height: 16px;
-        color: #94a3b8;
-        flex: 0 0 auto;
-    }
-
-    .fu-due-actions {
-        display: flex;
-        justify-content: flex-end;
-        gap: 8px;
-        padding: 14px 16px 16px;
-        border-top: 1px solid #eef2f7;
-        flex-wrap: wrap;
-    }
-
-    .fu-due-empty {
-        padding: 16px;
-        color: #64748b;
-        margin: 0;
     }
 </style>
 
@@ -770,8 +552,23 @@
 
 
                                 {{-- Action --}}
-                                <div class="actions">
-
+                                <div class="actions" style="display:flex;gap:6px;align-items:center;">
+                                    @php
+                                        $rowType = strtolower(trim((string) ($lead->follow_up_type ?? '')));
+                                        $rowMeetingLink = trim((string) ($lead->meeting_link ?? ''));
+                                        $rowMeetingShared = !empty($lead->meeting_shared_at);
+                                    @endphp
+                                    @if($rowType === 'meeting' && $rowMeetingLink !== '')
+                                        <button type="button"
+                                            class="action-btn"
+                                            title="{{ $rowMeetingShared ? 'Share again' : 'Share meeting link' }}"
+                                            data-share-meeting
+                                            data-lead-id="{{ $lead->id }}"
+                                            data-meeting-link="{{ $rowMeetingLink }}"
+                                            data-lead-email="{{ strtolower(trim((string) $lead->email)) }}">
+                                            <i data-lucide="{{ $rowMeetingShared ? 'refresh-cw' : 'link' }}"></i>
+                                        </button>
+                                    @endif
                                     <a
                                         href="{{ route('crm.followups.show', $lead->id) }}"
                                         class="action-btn">
@@ -990,4 +787,6 @@
         }
     });
 </script>
+@include('superadmin.crm.followups.partials.share-meeting-modal')
+</main>
 @endsection

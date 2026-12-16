@@ -4,9 +4,13 @@ namespace App\Http\Controllers\SuperAdmin\Crm\Api;
 
 use App\Http\Controllers\Controller;
 use App\Http\Controllers\SuperAdmin\Crm\ChatController as CrmChatController;
+use App\Http\Controllers\SuperAdmin\Crm\CrmSetting\CompanyProfileController;
 use App\Models\CrmPersonalAccessToken;
 use App\Models\CrmUser;
+use App\Models\Lead;
 use App\Support\CrmPermissions;
+use App\Traits\ScopesCrmOwnData;
+use Carbon\Carbon;
 use Illuminate\Auth\Events\PasswordReset;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Hash;
@@ -18,6 +22,8 @@ use Laravel\Sanctum\NewAccessToken;
 
 class AuthController extends Controller
 {
+    use ScopesCrmOwnData;
+
     public function login(Request $request)
     {
         $request->validate([
@@ -64,6 +70,8 @@ class AuthController extends Controller
             CrmPermissions::ensureRoleDefaults([$role]);
         }
 
+        $companyLogoUrl = $this->companyLogoPayload()['url'] ?? null;
+
         return response()->json([
             'success' => true,
             'message' => 'Login successful.',
@@ -77,6 +85,8 @@ class AuthController extends Controller
                     'role' => $role !== '' ? $role : null,
                     'role_label' => $roleLabel,
                     'status' => $user->status,
+                    'shift_start' => substr((string) ($user->shift_start ?? \App\Models\CrmAttendanceSession::DUTY_START), 0, 5),
+                    'shift_end' => substr((string) ($user->shift_end ?? \App\Models\CrmAttendanceSession::DUTY_END), 0, 5),
                 ],
                 // Auth user's role with permissions (CRM header / menu)
                 'role' => $role !== '' ? $role : null,
@@ -90,6 +100,8 @@ class AuthController extends Controller
                 'can_discount_approval' => CrmPermissions::canApproveDiscount($user),
                 'can_send_invoice' => CrmPermissions::canSendInvoice($user),
                 'can_crm_deals' => CrmPermissions::allows($user, 'crm_deals', 'view'),
+                'company_logo' => $companyLogoUrl,
+                'company_logo_url' => $companyLogoUrl,
                 'token' => $token->plainTextToken,
                 'token_type' => 'Bearer',
                 // Pusher bootstrap for chat (no separate realtime-config API)
@@ -365,11 +377,28 @@ class AuthController extends Controller
                 ], 401);
             }
 
+            $logo = $this->companyLogoPayload();
+            $companyProfile = $this->companyProfileSummary();
+
+            $profile = $this->profilePayload($user);
+
             return response()->json([
                 'success' => true,
                 'message' => 'Profile retrieved successfully.',
                 'data' => [
-                    'profile' => $this->profilePayload($user),
+                    'profile' => $profile,
+                    'followups_count' => (int) ($profile['followups_count'] ?? 0),
+                    'followups' => $profile['followups'] ?? [
+                        'overdue' => 0,
+                        'today' => 0,
+                        'total' => 0,
+                        'all' => 0,
+                    ],
+                    'company_logo' => $logo['url'] ?? null,
+                    'company_logo_url' => $logo['url'] ?? null,
+                    'logo' => $logo,
+                    'company_profile' => $companyProfile,
+                    'request' => $this->profileUpdateRequestSchema(),
                 ],
             ], 200);
 
@@ -452,6 +481,7 @@ class AuthController extends Controller
                 'message' => 'Nothing to update. Send name or avatar. Email and number cannot be changed.',
                 'data' => [
                     'profile' => $this->profilePayload($user),
+                    'request' => $this->profileUpdateRequestSchema(),
                 ],
             ], 422);
         }
@@ -463,6 +493,8 @@ class AuthController extends Controller
             'message' => 'Profile updated successfully.',
             'data' => [
                 'profile' => $this->profilePayload($user->fresh()),
+                'company_profile' => $this->companyProfileSummary(),
+                'request' => $this->profileUpdateRequestSchema(),
             ],
         ]);
     }
@@ -584,6 +616,8 @@ class AuthController extends Controller
     protected function profilePayload(CrmUser $user): array
     {
         $role = trim((string) ($user->role ?? ''));
+        $logo = $this->companyLogoPayload();
+        $followups = $this->followupsCountForUser($user);
 
         return [
             'id' => $user->id,
@@ -596,18 +630,142 @@ class AuthController extends Controller
             'status' => $user->status,
             'manager' => $user->manager,
             'max_quot_discount' => $user->max_quot_discount,
+            'shift_start' => substr((string) ($user->shift_start ?? \App\Models\CrmAttendanceSession::DUTY_START), 0, 5),
+            'shift_end' => substr((string) ($user->shift_end ?? \App\Models\CrmAttendanceSession::DUTY_END), 0, 5),
             'jd_lead_assign' => $user->jd_lead_assign,
             'permissions' => $this->loginPermissionsForUser($user),
             'can_discount_status' => CrmPermissions::canViewDiscountStatus($user),
             'can_discount_approval' => CrmPermissions::canApproveDiscount($user),
             'can_send_invoice' => CrmPermissions::canSendInvoice($user),
             'can_crm_deals' => CrmPermissions::allows($user, 'crm_deals', 'view'),
+            // Sidebar-style badge: overdue + today (scoped to own / team)
+            'followups_count' => $followups['total'],
+            'followups' => $followups,
             'avatar' => $user->avatar ?: $user->profile_image,
             'avatar_url' => $user->avatar_url,
+            'company_logo' => $logo['url'] ?? null,
+            'company_logo_url' => $logo['url'] ?? null,
+            'logo' => $logo,
+            'company_profile' => $this->companyProfileSummary(),
             'last_login_at' => $user->last_login_at,
             'ip_address' => $user->ip_address,
             'created_at' => $user->created_at,
         ];
+    }
+
+    /** Company logo + PDF summary for profile responses. */
+    protected function companyProfileSummary(): array
+    {
+        $logo = $this->companyLogoPayload();
+
+        return [
+            'logo' => [
+                'exists' => (bool) ($logo['exists'] ?? false),
+                'is_custom' => (bool) ($logo['is_custom'] ?? false),
+                'name' => $logo['name'] ?? null,
+                'url' => $logo['url'] ?? null,
+                'updated_at' => $logo['updated_at'] ?? null,
+                'source' => $logo['source'] ?? null,
+            ],
+            'pdf' => [
+                'exists' => (bool) CompanyProfileController::absolutePath(),
+                'name' => CompanyProfileController::downloadName(),
+                'url' => CompanyProfileController::publicUrl(),
+                'download_name' => CompanyProfileController::downloadName(),
+                'extension' => 'pdf',
+                'mime' => 'application/pdf',
+                'public_url' => CompanyProfileController::publicUrl(),
+            ],
+            'manage_url' => url('/api/crm/settings/company-profile'),
+        ];
+    }
+
+    /** Multipart / JSON keys for POST /api/crm/profile/update. */
+    protected function profileUpdateRequestSchema(): array
+    {
+        return [
+            'method' => 'POST',
+            'url' => url('/api/crm/profile/update'),
+            'content_type' => 'multipart/form-data (or JSON if no file)',
+            'fields' => [
+                [
+                    'key' => 'name',
+                    'type' => 'text',
+                    'required' => false,
+                    'max' => 255,
+                ],
+                [
+                    'key' => 'avatar',
+                    'type' => 'file',
+                    'required' => false,
+                    'aliases' => ['profile_image'],
+                    'mimes' => ['jpeg', 'png', 'jpg', 'gif', 'webp', 'svg'],
+                    'max_mb' => 5,
+                ],
+            ],
+            'readonly' => ['email', 'mobile', 'number'],
+            'notes' => 'Email and number cannot be changed. Send name and/or avatar.',
+        ];
+    }
+
+    /**
+     * Follow-up badge counts for profile (same scope as CRM follow-ups list).
+     *
+     * @return array{overdue:int,today:int,total:int,all:int}
+     */
+    protected function followupsCountForUser(CrmUser $user): array
+    {
+        try {
+            $tz = (string) (config('app.timezone') ?: 'Asia/Kolkata');
+            $todayStart = Carbon::now($tz)->startOfDay();
+            $todayEnd = Carbon::now($tz)->endOfDay();
+
+            $query = Lead::query()->whereNotNull('follow_up_date');
+            if ($this->crmSeesAll($user)) {
+                // all records
+            } elseif ($this->crmSeesTeam($user)) {
+                $query->forTeam($user);
+            } else {
+                $query->forEmployee($user);
+            }
+
+            $overdue = (clone $query)->where('follow_up_date', '<', $todayStart)->count();
+            $today = (clone $query)->whereBetween('follow_up_date', [$todayStart, $todayEnd])->count();
+            $all = (clone $query)->count();
+
+            return [
+                'overdue' => $overdue,
+                'today' => $today,
+                'total' => $overdue + $today,
+                'all' => $all,
+            ];
+        } catch (\Throwable $e) {
+            Log::warning('CRM profile followups count failed', ['error' => $e->getMessage()]);
+
+            return [
+                'overdue' => 0,
+                'today' => 0,
+                'total' => 0,
+                'all' => 0,
+            ];
+        }
+    }
+
+    /** CRM company branding logo (settings upload or default). */
+    protected function companyLogoPayload(): array
+    {
+        try {
+            return CompanyProfileController::logoPayload();
+        } catch (\Throwable $e) {
+            return [
+                'exists' => false,
+                'is_custom' => false,
+                'url' => CompanyProfileController::logoPublicUrl(),
+                'name' => null,
+                'updated_at' => null,
+                'source' => null,
+            ];
+        }
     }
 
     protected function accountPayload(CrmUser $user): array

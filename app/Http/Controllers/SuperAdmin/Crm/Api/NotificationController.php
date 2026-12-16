@@ -45,6 +45,7 @@ class NotificationController extends Controller
                 'badge_count' => $unread,
                 'counts' => $counts,
                 'items' => $items,
+                'item' => $items, // alias for older clients
                 'notifications' => $notificationFeed['items'],
                 'notifications_by_module' => $notificationFeed['by_module'],
                 'notification_count' => $notificationFeed['unread_count'],
@@ -106,6 +107,7 @@ class NotificationController extends Controller
                 'popup' => $popup,
                 'show_popup' => $popup !== null,
                 'items' => array_slice($items, 0, 10),
+                'item' => array_slice($items, 0, 10), // alias for older clients
                 'list_url' => $payload['list_url'] ?? null,
                 'overdue_url' => $payload['overdue_url'] ?? null,
                 'today_url' => $payload['today_url'] ?? null,
@@ -304,7 +306,7 @@ class NotificationController extends Controller
             return [
                 'items' => $items,
                 'by_module' => collect($items)
-                    ->groupBy(fn (array $notification) => $notification['module_key'] ?: 'general')
+                    ->groupBy(fn (array $notification) => ($notification['module_key'] ?? null) ?: 'general')
                     ->map(fn ($moduleItems) => $moduleItems->values()->all())
                     ->all(),
                 'unread_count' => (clone $query)->where('is_read', false)->count(),

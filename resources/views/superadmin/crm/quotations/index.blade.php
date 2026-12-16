@@ -1,6 +1,7 @@
 @extends('superadmin.layouts.crm')
 
 @section('content')
+<main class="content">
 @php
 $tab = $tab ?? 'all';
 $status = $status ?? null;
@@ -239,13 +240,18 @@ $canDecideDiscount = $discountPage
                     <h6>Status :</h6>
                     <div class="filter-options">
                         <select name="status" onchange="this.form.submit()">
-                            <option value="" {{ !$status || $status === 'all' ? 'selected' : '' }}>Select
-                            </option>
-                            <option value="pending" {{ $status === 'pending' ? 'selected' : '' }}>Pending</option>
-                            <option value="approved" {{ $status === 'approved' ? 'selected' : '' }}>Approved</option>
-                            <option value="rejected" {{ $status === 'rejected' ? 'selected' : '' }}>Rejected</option>
-                            <option value="expired" {{ $status === 'expired' ? 'selected' : '' }}>Expired</option>
-                            <option value="accepted" {{ $status === 'accepted' ? 'selected' : '' }}>Accepted</option>
+                            @if (($tab ?? 'all') === 'discount')
+                                <option value="all" {{ !$status || $status === 'all' ? 'selected' : '' }}>All Requests</option>
+                                <option value="pending" {{ $status === 'pending' ? 'selected' : '' }}>Pending</option>
+                                <option value="approved" {{ $status === 'approved' ? 'selected' : '' }}>Approved</option>
+                                <option value="rejected" {{ $status === 'rejected' ? 'selected' : '' }}>Rejected</option>
+                            @else
+                                <option value="" {{ !$status || $status === 'all' ? 'selected' : '' }}>Select</option>
+                                <option value="not_shared" {{ in_array($status, ['not_shared', 'pending'], true) ? 'selected' : '' }}>Not shared</option>
+                                <option value="shared" {{ $status === 'shared' ? 'selected' : '' }}>Shared</option>
+                                <option value="approved" {{ $status === 'approved' ? 'selected' : '' }}>Approved</option>
+                                <option value="rejected" {{ $status === 'rejected' ? 'selected' : '' }}>Rejected</option>
+                            @endif
                         </select>
                     </div>
                 </div>
@@ -361,10 +367,10 @@ $canDecideDiscount = $discountPage
 
                 if ($rawCustomer === 'shared') {
                 $invoiceBadge = '';
-                $invoiceLabel = 'â€”';
+                $invoiceLabel = '—';
                 } elseif ($rawCustomer !== 'approved') {
                 $invoiceBadge = 'not-sent';
-                $invoiceLabel = 'â€”';
+                $invoiceLabel = '—';
                 } elseif ($rawInvoice === 'approved') {
                 $invoiceBadge = 'approved';
                 $invoiceLabel = 'Approved';
@@ -423,7 +429,7 @@ $canDecideDiscount = $discountPage
                         <div>
                             <h5>{{ $quotation->company_name }}</h5>
                             <p>
-                                {{ $quotation->name }}
+                                {{ $quotation->contactNameWithSalutation() ?: ($quotation->name ?: '-') }}
                                 @if ($quotation->designation)
                                 - {{ $quotation->designation }}
                                 @endif
@@ -432,7 +438,8 @@ $canDecideDiscount = $discountPage
                     </td>
                     <td class="plan-info" data-label="Plan">
                         <div class="plan-icon">
-                            <img src="https://img.icons8.com/color/48/microsoft.png" alt="Plan">
+                            @php $planBrand = $quotation->planBrand(); @endphp
+                            <img src="{{ $quotation->planIconUrl() }}" alt="{{ ucfirst($planBrand) }}">
                         </div>
                         <div>
                             <h5>
@@ -448,12 +455,12 @@ $canDecideDiscount = $discountPage
                             <p class="plan-meta">
                                 <span>{{ $quotation->quantity ?? 0 }} {{ $qtyWord }}</span>
                                 <span>{{ $quotation->quotation_period ?: '-' }}</span>
-                                <span>â‚¹ {{ number_format($listTotal, 2) }}</span>
+                                <span>? {{ number_format($listTotal, 2) }}</span>
                                 <span>{{ (float) $quotation->discount }}%</span>
                             </p>
                         </div>
                     </td>
-                    {{-- <td data-label="Domain">{{ $quotation->planDomain() ?: 'â€”' }}</td> --}}
+                    {{-- <td data-label="Domain">{{ $quotation->planDomain() ?: '—' }}</td> --}}
                     <td class="status-col" data-label="Status">
                         <span class="badge {{ $rowStatus }}">
                             {{ $rowStatusLabel }}
@@ -487,7 +494,7 @@ $canDecideDiscount = $discountPage
                             @endif
                         </div>
                         @else
-                        <p class="discount-reason-empty">â€”</p>
+                        <p class="discount-reason-empty">—</p>
                         @endif
                     </td>
                     @endif
@@ -554,7 +561,7 @@ $canDecideDiscount = $discountPage
                                 </button>
                                 @endif
                                 <button class="action-btn" type="button" title="Quotation actions"
-                                    data-approved="{{ $rawCustomer === 'approved' ? '1' : '0' }}"
+                                    data-approved="{{ ($rawCustomer === 'approved' || $customerBadge === 'approved' || $customerStatusLabel === 'Approved') ? '1' : '0' }}"
                                     data-locked="{{ $quotation->isLocked() ? '1' : '0' }}"
                                     data-discount-status="{{ $badge }}"
                                     data-view="{{ route('crm.quotations.show', $quotation) }}"
@@ -592,8 +599,8 @@ $canDecideDiscount = $discountPage
                     Tell the requester why this discount was rejected. The reason is required and will be emailed to them.
                 </p>
                 <p class="reject-discount-meta" id="rejectDiscountMeta">
-                    Quotation <strong id="rejectDiscountQuotationNo">â€”</strong>
-                    <span id="rejectDiscountCompanyWrap"> Â· <span id="rejectDiscountCompany"></span></span>
+                    Quotation <strong id="rejectDiscountQuotationNo">—</strong>
+                    <span id="rejectDiscountCompanyWrap"> · <span id="rejectDiscountCompany"></span></span>
                 </p>
                 <form method="POST" action="#" id="rejectDiscountForm">
                     @csrf
@@ -651,7 +658,7 @@ $canDecideDiscount = $discountPage
             setTimeout(function() { reason.focus(); }, 50);
         }
         if (quoteEl) {
-            quoteEl.textContent = btn.getAttribute('data-reject-quotation') || 'â€”';
+            quoteEl.textContent = btn.getAttribute('data-reject-quotation') || '—';
         }
         var company = (btn.getAttribute('data-reject-company') || '').trim();
         if (companyEl) {
@@ -668,19 +675,48 @@ $canDecideDiscount = $discountPage
     function openQuotationMenu(btn, event) {
         var approved = btn.getAttribute('data-approved') === '1';
         var locked = btn.getAttribute('data-locked') === '1';
+        var popup = document.querySelector('.quotation-popup');
+        if (popup) {
+            popup.classList.toggle('is-approved', approved);
+            popup.setAttribute('data-quote-approved', approved ? '1' : '0');
+        }
         document.getElementById('quotationPopupView').href = btn.getAttribute('data-view');
         var historyLink = document.getElementById('quotationPopupHistory');
         if (historyLink) {
             historyLink.href = btn.getAttribute('data-history');
         }
         var edit = document.getElementById('quotationPopupEdit');
-        edit.href = btn.getAttribute('data-edit');
-        edit.hidden = locked;
+        if (edit) {
+            edit.href = btn.getAttribute('data-edit');
+            edit.hidden = locked;
+        }
         document.getElementById('quotationPopupDownload').href = btn.getAttribute('data-download');
+        // Approved quotation: never show Quotation "Send" (invoice Email is enough)
+        var sendBtn = document.getElementById('quotationPopupSend');
+        if (sendBtn) {
+            sendBtn.hidden = approved;
+            sendBtn.style.display = approved ? 'none' : '';
+            sendBtn.setAttribute('aria-hidden', approved ? 'true' : 'false');
+            if (approved) {
+                sendBtn.setAttribute('hidden', 'hidden');
+            } else {
+                sendBtn.removeAttribute('hidden');
+            }
+        }
         var invoice = document.getElementById('quotationPopupInvoice');
-        invoice.hidden = !approved;
+        if (invoice) {
+            invoice.hidden = !approved;
+            if (approved) {
+                invoice.removeAttribute('hidden');
+            } else {
+                invoice.setAttribute('hidden', 'hidden');
+            }
+        }
         if (approved) {
-            document.getElementById('quotationPopupInvoiceDownload').href = btn.getAttribute('data-invoice-download');
+            var invDl = document.getElementById('quotationPopupInvoiceDownload');
+            if (invDl) {
+                invDl.href = btn.getAttribute('data-invoice-download');
+            }
         }
         document.getElementById('sendQuotationId').value = btn.getAttribute('data-id');
         document.getElementById('sendQuotationEmails').value = btn.getAttribute('data-email');
@@ -690,7 +726,7 @@ $canDecideDiscount = $discountPage
         if (discount) {
             var discountStatus = (btn.getAttribute('data-discount-status') || '').toLowerCase();
             // Hide while pending; show again after reject (or when within_limit / empty)
-            discount.hidden = locked || discountStatus === 'pending';
+            discount.hidden = locked || discountStatus === 'pending' || approved;
             var form = document.getElementById('sendDiscountForm');
             var qid = document.getElementById('sendDiscountQuotationId');
             var url = btn.getAttribute('data-discount-url');
@@ -856,4 +892,5 @@ $canDecideDiscount = $discountPage
         }
     });
 </script>
+</main>
 @endsection

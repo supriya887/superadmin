@@ -2115,7 +2115,7 @@ if (confirmQuotation) {
          addActivity(
              "Quotation created from selected services.",
              "Today"
-         ); 
+         );
 
 
          closeModal(
@@ -2648,14 +2648,56 @@ document.addEventListener("DOMContentLoaded", function () {
         }
 
 
+        function syncQuoteArrowLabel(card) {
+            var target = card || quotation;
+            var arrow = target.querySelector(".quotation-arrow");
+            if (!arrow) return;
+            var open = !target.classList.contains("is-collapsed");
+            arrow.setAttribute("aria-label", open ? "Collapse quotation" : "Open quotation");
+            arrow.setAttribute("title", open ? "Collapse quotation" : "Open quotation");
+        }
+
+        function toggleQuote(forceOpen) {
+            var opening = typeof forceOpen === "boolean"
+                ? forceOpen
+                : quotation.classList.contains("is-collapsed");
+
+            // Multiple versions: opening one collapses the others
+            if (opening && quotations.length > 1) {
+                quotations.forEach(function (other) {
+                    if (other === quotation) return;
+                    other.classList.add("is-collapsed");
+                    syncQuoteArrowLabel(other);
+                });
+                quotation.classList.remove("is-collapsed");
+            } else {
+                quotation.classList.toggle("is-collapsed");
+            }
+            syncQuoteArrowLabel(quotation);
+        }
+
         /*
-         * Header click
+         * Header / arrow click → open or collapse quotation
+         * Works for a single quote and for many versions
          */
-        header.addEventListener("click", function () {
-
-            quotation.classList.toggle("is-collapsed");
-
+        header.addEventListener("click", function (event) {
+            if (event.target.closest("a, input, select, textarea, .qmeta-field")) {
+                return;
+            }
+            toggleQuote();
         });
+
+        var arrowEl = header.querySelector(".quotation-arrow");
+        if (arrowEl) {
+            arrowEl.addEventListener("keydown", function (event) {
+                if (event.key === "Enter" || event.key === " ") {
+                    event.preventDefault();
+                    toggleQuote();
+                }
+            });
+        }
+
+        syncQuoteArrowLabel(quotation);
 
     });
 
@@ -2713,6 +2755,20 @@ window.toggleQuotationPopup = function (button, event) {
 
     popup.classList.add("show");
     popup._anchor = button;
+    // Keep Quotation Send hidden when the trigger row is an approved quote
+    var approved = button.getAttribute("data-approved") === "1";
+    popup.classList.toggle("is-approved", approved);
+    popup.setAttribute("data-quote-approved", approved ? "1" : "0");
+    var sendBtn = popup.querySelector("#quotationPopupSend");
+    if (sendBtn) {
+        sendBtn.hidden = approved;
+        sendBtn.style.display = approved ? "none" : "";
+        if (approved) {
+            sendBtn.setAttribute("hidden", "hidden");
+        } else {
+            sendBtn.removeAttribute("hidden");
+        }
+    }
     positionQuotationPopup(popup, button);
 
     if (window.lucide) {
@@ -2824,5 +2880,26 @@ document.addEventListener("DOMContentLoaded", function () {
         console.log("Send Invoice");
 
     };
+
+});
+// Crm-chat
+document.addEventListener("DOMContentLoaded", function () {
+
+    const params = new URLSearchParams(window.location.search);
+    const chatId = params.get("chat");
+
+    const firstChat = document.querySelector("#crmChats .crm-chat-row");
+
+    if (!chatId && firstChat) {
+        window.location.href = firstChat.href;
+        return;
+    }
+
+    const messages = document.querySelector(".crm-chat-messages");
+
+    if (messages) {
+        messages.style.scrollBehavior = "auto";
+        messages.scrollTop = messages.scrollHeight;
+    }
 
 });

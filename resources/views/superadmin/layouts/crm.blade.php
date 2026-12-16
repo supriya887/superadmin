@@ -12,8 +12,9 @@
     <link rel="stylesheet" href="{{ asset('superadmin/crm/css/crm.css') }}">
     <link rel="stylesheet" href="{{ asset('superadmin/crm/css/responsive.css') }}">
 
-    <!-- Remix / Lucide Icons -->
-    <script src="https://unpkg.com/lucide@latest"></script>
+    <!-- Lucide Icons (local — CDN @latest often blocked / breaks createIcons) -->
+    <script src="{{ asset('superadmin/crm/js/lucide.min.js') }}"></script>
+    @stack('styles')
 </head>
 
 <body>
@@ -25,10 +26,9 @@
     @include('superadmin.crm.partials.header')
     <div class="dashboard">
         @include('superadmin.crm.partials.sidebar')
-           <main class="content">
 
         @yield('content')
-        </main>
+
         <div class="copy-right">
             <p>© 2026 Tizzy Group. All rights reserved</p>
         </div>

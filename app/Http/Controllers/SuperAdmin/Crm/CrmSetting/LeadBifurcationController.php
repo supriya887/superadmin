@@ -26,25 +26,6 @@ class LeadBifurcationController extends Controller
                 );
             ");
 
-            $count = DB::connection('pgsql_crm')->table('crm_lead_bifurcations')->count();
-            if ($count === 0) {
-                DB::connection('pgsql_crm')->table('crm_lead_bifurcations')->insert([
-                    [
-                        'name' => 'B2B',
-                        'description' => 'Business / Corporate Leads',
-                        'status' => 'active',
-                        'created_at' => \Carbon\Carbon::parse('2026-08-20 10:00:00'),
-                        'updated_at' => \Carbon\Carbon::parse('2026-08-20 10:00:00'),
-                    ],
-                    [
-                        'name' => 'B2C',
-                        'description' => 'Individual Customer Leads',
-                        'status' => 'active',
-                        'created_at' => \Carbon\Carbon::parse('2026-08-20 10:00:00'),
-                        'updated_at' => \Carbon\Carbon::parse('2026-08-20 10:00:00'),
-                    ],
-                ]);
-            }
         } catch (\Throwable $e) {
             // Ignore if already handled
         }
@@ -54,9 +35,23 @@ class LeadBifurcationController extends Controller
     {
         $this->ensureTableExists();
 
+        $query = CrmLeadBifurcation::query()->orderByDesc('id');
+        $search = trim((string) request('search', ''));
+        if ($search !== '') {
+            $query->where(function ($q) use ($search) {
+                $q->where('name', 'ilike', '%' . $search . '%')
+                    ->orWhere('description', 'ilike', '%' . $search . '%');
+            });
+        }
+
+        $bifurcations = $query->get();
+
         $data['pageTitle'] = 'Lead Bifurcation';
-        $data['bifurcations'] = CrmLeadBifurcation::orderByDesc('id')->get();
+        $data['bifurcations'] = $bifurcations;
+        $data['items'] = $bifurcations;
         $data['totalCategories'] = CrmLeadBifurcation::count();
+        $data['totalCount'] = $data['totalCategories'];
+
         return view('superadmin.crm.crmsetting.lead-bifurcation.index', $data);
     }
 

@@ -1,6 +1,7 @@
 @extends('superadmin.layouts.crm')
 
 @section('content')
+<main class="content">
 @php
 $allReports = $allReports ?? [];
 $categories = $categories ?? [];
@@ -259,4 +260,5 @@ $categories = $categories ?? [];
         </div>
     </section>
 </div>
+</main>
 @endsection

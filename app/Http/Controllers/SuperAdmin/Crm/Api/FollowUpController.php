@@ -5,6 +5,7 @@ namespace App\Http\Controllers\SuperAdmin\Crm\Api;
 use App\Http\Controllers\SuperAdmin\Crm\FollowUpController as WebFollowUpController;
 use App\Models\CrmUser;
 use App\Models\Lead;
+use App\Models\Quotation;
 use Illuminate\Http\Request;
 
 class FollowUpController extends WebFollowUpController
@@ -20,8 +21,22 @@ class FollowUpController extends WebFollowUpController
         if (!$request->filled('assigned_to') && $request->filled('employee')) {
             $request->merge(['assigned_to' => $request->input('employee')]);
         }
+        if (!$request->filled('assigned_to') && $request->filled('employee_name')) {
+            $request->merge(['assigned_to' => $request->input('employee_name')]);
+        }
+        // Employee API key uses underscore (kapil_maurya); also accepts spaced name / id
+        if ($request->filled('assigned_to')) {
+            $resolvedEmployee = $this->resolveEmployeeFilterValue($request->input('assigned_to'));
+            if ($resolvedEmployee !== null) {
+                $request->merge(['assigned_to' => $resolvedEmployee]);
+            }
+        }
         if (!$request->filled('status') && $request->filled('lead_status')) {
             $request->merge(['status' => $request->input('lead_status')]);
+        }
+        // API key: quote_send (also accepts spaces / quotation_send / Quote Send)
+        if ($request->filled('status') && $this->isQuoteSendStatus($request->input('status'))) {
+            $request->merge(['status' => 'Quote Send']);
         }
 
         $bucket = strtolower(trim((string) $request->input('filter', '')));
@@ -51,26 +66,27 @@ class FollowUpController extends WebFollowUpController
         $data = parent::index($request)->getData();
         $leads = $data['leads'];
 
-        $employees = collect($data['employees'] ?? [])
-            ->map(function ($employee) {
-                if (is_object($employee)) {
-                    return [
-                        'id' => $employee->id ?? null,
-                        'name' => $employee->name ?? (string) $employee,
-                    ];
-                }
+        $employees = $this->followUpEmployeeFilterOptions($data['employees'] ?? []);
 
-                return [
-                    'id' => null,
-                    'name' => (string) $employee,
-                ];
-            })
-            ->values()
-            ->all();
-
-        $statuses = array_values($data['leadStatuses'] ?? [
+        $statusLabels = array_values($data['leadStatuses'] ?? [
             'New', 'Contacted', 'Qualified', 'Negotiation', 'Quote Send', 'Won', 'Lost', 'Nurturing',
         ]);
+        $statuses = array_map(function ($label) {
+            $label = (string) $label;
+            if ($this->isQuoteSendStatus($label)) {
+                return ['value' => 'quote_send', 'label' => 'Quote Send'];
+            }
+
+            return [
+                'value' => strtolower(str_replace(' ', '_', trim($label))),
+                'label' => $label,
+            ];
+        }, $statusLabels);
+        // Keep a single Quote Send option even if DB has Quote Sent / Quotation Sent
+        $statuses = collect($statuses)
+            ->unique(fn ($row) => $row['value'])
+            ->values()
+            ->all();
 
         $filterTabs = [
             ['value' => '', 'label' => 'All Follow-Ups'],
@@ -82,17 +98,28 @@ class FollowUpController extends WebFollowUpController
         ];
 
         $appliedFilter = $request->input('filter') ?: null;
+        $appliedStatusRaw = $request->input('status') ?: null;
+        $quoteSendSelected = $this->isQuoteSendStatus($appliedStatusRaw);
+        $appliedStatus = $quoteSendSelected
+            ? 'quote_send'
+            : ($appliedStatusRaw ? strtolower(str_replace(' ', '_', trim((string) $appliedStatusRaw))) : null);
+
+        $appliedEmployeeName = $request->input('assigned_to') ?: null;
+        $appliedEmployeeKey = $appliedEmployeeName
+            ? $this->employeeFilterKey($appliedEmployeeName)
+            : null;
 
         $applied = [
             'filter' => $appliedFilter,
             'from' => $request->input('from') ?: null,
             'to' => $request->input('to') ?: null,
-            'status' => $request->input('status') ?: null,
-            'lead_status' => $request->input('status') ?: null,
+            'status' => $appliedStatus,
+            'lead_status' => $appliedStatus,
             'search' => $request->input('search') ?: null,
             'name' => $request->input('search') ?: null,
-            'employee' => $request->input('assigned_to') ?: null,
-            'assigned_to' => $request->input('assigned_to') ?: null,
+            'employee' => $appliedEmployeeKey,
+            'employee_name' => $appliedEmployeeKey,
+            'assigned_to' => $appliedEmployeeKey,
             'page_no' => $request->filled('page_no') || $request->filled('item_per_page')
                 ? (int) $request->input('page', $leads->currentPage())
                 : null,
@@ -101,14 +128,19 @@ class FollowUpController extends WebFollowUpController
                 : null,
         ];
 
+        $followups = collect($leads->items())
+            ->map(fn ($lead) => $this->formatFollowUpLeadRow($lead))
+            ->values();
+
+        if ($quoteSendSelected) {
+            $followups = $this->attachQuotationSendKeys($followups);
+        }
+
         return response()->json([
             'success' => true,
             'message' => 'Follow-ups fetched successfully.',
             'data' => [
-                'followups' => collect($leads->items())
-                    ->map(fn ($lead) => $this->formatFollowUpLeadRow($lead))
-                    ->values()
-                    ->all(),
+                'followups' => $followups->all(),
                 'pagination' => [
                     'page_no' => $leads->currentPage(),
                     'item_per_page' => $leads->perPage(),
@@ -152,7 +184,7 @@ class FollowUpController extends WebFollowUpController
                             'label' => 'Lead Status',
                             'type' => 'select',
                             'aliases' => ['lead_status'],
-                            'options' => array_map(fn ($s) => ['value' => $s, 'label' => $s], $statuses),
+                            'options' => $statuses,
                             'value' => $applied['status'],
                         ],
                         [
@@ -167,10 +199,11 @@ class FollowUpController extends WebFollowUpController
                             'key' => 'assigned_to',
                             'label' => 'Employee',
                             'type' => 'select',
-                            'aliases' => ['employee'],
+                            'aliases' => ['employee', 'employee_name'],
                             'options' => array_map(fn ($e) => [
-                                'value' => $e['name'],
+                                'value' => $e['value'],
                                 'label' => $e['name'],
+                                'employee_name' => $e['name'],
                                 'id' => $e['id'],
                             ], $employees),
                             'value' => $applied['assigned_to'],
@@ -202,9 +235,9 @@ class FollowUpController extends WebFollowUpController
                         'filter' => 'all | overdue | today | upcoming | call | meeting (empty = all)',
                         'from' => 'YYYY-MM-DD (follow_up_date)',
                         'to' => 'YYYY-MM-DD (follow_up_date)',
-                        'status' => 'lead status name (alias: lead_status)',
+                        'status' => 'underscore key (alias: lead_status). Use quote_send for Quote Send (also accepts quote send / quotation_send)',
                         'search' => 'name / company / email / mobile (alias: name)',
-                        'assigned_to' => 'employee name (alias: employee)',
+                        'assigned_to' => 'underscore key e.g. kapil_maurya (aliases: employee, employee_name; also accepts spaced name / id)',
                         'page_no' => 'page number (omit with item_per_page to return all)',
                         'item_per_page' => '1-100',
                     ],
@@ -246,17 +279,26 @@ class FollowUpController extends WebFollowUpController
             return $item;
         })->values()->all();
 
+        $leadRow = $this->formatFollowUpLeadRow($data['lead'] ?? $lead);
+
         return response()->json([
             'success' => true,
             'message' => 'Follow-up fetched successfully.',
             'data' => [
-                'lead' => $this->formatFollowUpLeadRow($data['lead'] ?? $lead),
+                'lead' => $leadRow,
                 'history' => $history,
                 'assignees' => $data['assignees'],
                 'statuses' => ['New', 'Contacted', 'Qualified', 'Negotiation', 'Quote Send', 'Won', 'Lost', 'Nurturing'],
                 'follow_up_types' => [
                     ['value' => 'call', 'label' => 'Call'],
                     ['value' => 'meeting', 'label' => 'Meeting'],
+                ],
+                'share_meeting' => [
+                    'url' => url('/api/crm/followups/' . $lead->id . '/share-meeting'),
+                    'options_url' => url('/api/crm/followups/' . $lead->id . '/share-meeting'),
+                    'meeting_link' => $leadRow['meeting_link'] ?? null,
+                    'primary_email' => strtolower(trim((string) ($lead->email ?? ''))) ?: null,
+                    'meeting_shared' => (bool) ($leadRow['meeting_shared'] ?? false),
                 ],
             ],
         ]);
@@ -279,6 +321,163 @@ class FollowUpController extends WebFollowUpController
                 'history' => $this->entriesFor($lead),
             ],
         ], 201);
+    }
+
+    /**
+     * GET /api/crm/followups/{lead}/share-meeting
+     * Prefill for share popup: locked lead email, meeting link, suggestions.
+     */
+    public function shareMeetingOptions(Request $request, Lead $lead)
+    {
+        if (!$this->crmOwnsLead($lead)) {
+            return $this->crmForbiddenOwnData();
+        }
+
+        $this->ensureFollowUpTypeColumns();
+        $this->ensureMeetingSharedColumns();
+
+        $link = $this->resolveMeetingLink($lead, $request->input('meeting_link'));
+        $primary = strtolower(trim((string) ($lead->email ?? '')));
+        $primaryValid = $primary !== '' && filter_var($primary, FILTER_VALIDATE_EMAIL);
+
+        $sharedEmails = $lead->meeting_shared_emails ?? [];
+        if (!is_array($sharedEmails)) {
+            $sharedEmails = [];
+        }
+
+        return response()->json([
+            'success' => true,
+            'message' => 'Share meeting options fetched.',
+            'data' => [
+                'lead_id' => (int) $lead->id,
+                'meeting_link' => $link !== '' ? $link : null,
+                'primary_email' => $primaryValid ? $primary : null,
+                'primary_locked' => true,
+                'meeting_shared' => !empty($lead->meeting_shared_at) || $sharedEmails !== [],
+                'meeting_shared_at' => $this->formatFollowUpDate($lead->meeting_shared_at ?? null),
+                'meeting_shared_emails' => array_values(array_map(
+                    fn ($email) => strtolower(trim((string) $email)),
+                    $sharedEmails
+                )),
+                'suggestions' => $this->meetingEmailSuggestions($primaryValid ? $primary : null),
+                'params' => [
+                    'emails' => 'extra recipients (string or array); lead email is always included and locked',
+                    'meeting_link' => 'optional override URL',
+                ],
+            ],
+        ]);
+    }
+
+    /**
+     * POST /api/crm/followups/{lead}/share-meeting
+     * Body: { "emails": "a@x.com,b@y.com" | ["a@x.com"], "meeting_link": "https://..." }
+     * Lead email is always sent and cannot be omitted.
+     */
+    public function shareMeeting(Request $request, Lead $lead)
+    {
+        if (!$this->crmOwnsLead($lead)) {
+            return $this->crmForbiddenOwnData();
+        }
+
+        $this->ensureFollowUpTypeColumns();
+        $this->ensureMeetingSharedColumns();
+
+        if (is_array($request->input('emails'))) {
+            $request->merge([
+                'emails' => implode(',', array_map(
+                    fn ($email) => trim((string) $email),
+                    $request->input('emails')
+                )),
+            ]);
+        }
+
+        $data = $request->validate([
+            'emails' => 'nullable|string',
+            'meeting_link' => 'nullable|string|max:500',
+        ]);
+
+        $link = $this->resolveMeetingLink($lead, $data['meeting_link'] ?? null);
+        if ($link === '' || !filter_var($link, FILTER_VALIDATE_URL)) {
+            return response()->json([
+                'success' => false,
+                'message' => 'No valid meeting link found for this follow-up.',
+                'data' => null,
+            ], 422);
+        }
+
+        $primary = strtolower(trim((string) ($lead->email ?? '')));
+        if ($primary === '' || !filter_var($primary, FILTER_VALIDATE_EMAIL)) {
+            return response()->json([
+                'success' => false,
+                'message' => 'This lead has no valid email address.',
+                'data' => null,
+            ], 422);
+        }
+
+        $extra = collect(preg_split('/[\s,;]+/', (string) ($data['emails'] ?? '')) ?: [])
+            ->map(fn ($email) => strtolower(trim((string) $email)))
+            ->filter(fn ($email) => filter_var($email, FILTER_VALIDATE_EMAIL))
+            ->reject(fn ($email) => $email === $primary)
+            ->unique()
+            ->values();
+
+        $emails = collect([$primary])->merge($extra)->unique()->values();
+
+        $note = trim((string) ($lead->follow_up_note ?? ''));
+        $host = $this->crmUser();
+        $hostName = trim((string) optional($host)->name);
+        $hostEmail = strtolower(trim((string) optional($host)->email));
+
+        $this->configureCrmSmtp(false, false);
+        $batch = $this->dispatchMeetingMails($lead, $emails, $link, $note, $hostName, $hostEmail);
+        $sent = count($batch['sent_ok']);
+        $failed = $batch['failed'];
+        $lastError = $batch['last_error'];
+
+        if ($sent === 0 && $this->isSmtpTimeoutMessage($lastError)) {
+            $this->configureCrmSmtp(false, true);
+            $batch = $this->dispatchMeetingMails($lead, $emails, $link, $note, $hostName, $hostEmail);
+            $sent = count($batch['sent_ok']);
+            $failed = $batch['failed'];
+            $lastError = $batch['last_error'];
+        }
+
+        if ($sent === 0) {
+            $hint = $lastError ?: 'Check MAIL_HOST / MAIL_PORT / credentials and laravel.log.';
+            if ($this->isSmtpTimeoutMessage($hint)) {
+                $hint = 'SMTP timed out connecting to ' . (string) config('mail.mailers.smtp.host')
+                    . ':' . (string) config('mail.mailers.smtp.port')
+                    . '. Check MAIL_HOST, MAIL_PORT, firewall, and MAIL_TIMEOUT.';
+            }
+
+            return response()->json([
+                'success' => false,
+                'message' => 'Could not send meeting invite. ' . $hint,
+                'data' => [
+                    'failed' => $failed,
+                    'sent' => [],
+                ],
+            ], 502);
+        }
+
+        $this->markMeetingShared($lead, $emails->all(), $link);
+        $lead->refresh();
+
+        $msg = 'Meeting invite shared with ' . $sent . ' recipient' . ($sent === 1 ? '' : 's') . '.';
+        if ($failed !== []) {
+            $msg .= ' Failed: ' . implode(', ', $failed) . '.';
+        }
+
+        return response()->json([
+            'success' => true,
+            'message' => $msg,
+            'data' => [
+                'sent' => $batch['sent_ok'],
+                'failed' => $failed,
+                'meeting_link' => $link,
+                'lead' => $this->formatFollowUpLeadRow($lead),
+            ],
+        ]);
     }
 
     /**
@@ -549,12 +748,85 @@ class FollowUpController extends WebFollowUpController
         return $query;
     }
 
+    /** Resolve meeting URL from request, lead, or latest history row. */
+    protected function resolveMeetingLink(Lead $lead, $override = null): string
+    {
+        $link = trim((string) ($override ?? ''));
+        if ($link === '') {
+            $link = trim((string) ($lead->meeting_link ?? ''));
+        }
+        if ($link === '') {
+            $latest = $this->entriesFor($lead)->first();
+            $link = trim((string) optional($latest)->meeting_link);
+        }
+
+        return $link;
+    }
+
+    /** Email chip suggestions (leads + CRM users), excluding locked primary. */
+    protected function meetingEmailSuggestions(?string $excludeEmail = null): array
+    {
+        $exclude = strtolower(trim((string) $excludeEmail));
+        $rows = collect();
+
+        try {
+            $leads = Lead::query()
+                ->orderBy('name')
+                ->limit(300)
+                ->get(['name', 'email', 'company_name'])
+                ->filter(fn ($row) => filled($row->email));
+
+            foreach ($leads as $row) {
+                $email = strtolower(trim((string) $row->email));
+                if ($email === '' || ($exclude !== '' && $email === $exclude)) {
+                    continue;
+                }
+                $rows->push([
+                    'email' => $email,
+                    'name' => $row->name ?: $row->company_name,
+                    'meta' => $row->company_name,
+                ]);
+            }
+
+            $team = CrmUser::query()
+                ->whereNotNull('email')
+                ->where('email', '!=', '')
+                ->orderBy('name')
+                ->get(['name', 'email', 'role', 'status']);
+
+            foreach ($team as $member) {
+                if (filled($member->status) && strtolower((string) $member->status) === 'inactive') {
+                    continue;
+                }
+                $email = strtolower(trim((string) $member->email));
+                if ($email === '' || ($exclude !== '' && $email === $exclude)) {
+                    continue;
+                }
+                if ($rows->contains(fn ($row) => $row['email'] === $email)) {
+                    continue;
+                }
+                $rows->push([
+                    'email' => $email,
+                    'name' => $member->name ?: $email,
+                    'meta' => ucfirst(str_replace('_', ' ', (string) $member->role)),
+                ]);
+            }
+        } catch (\Throwable $e) {
+            return [];
+        }
+
+        return $rows->unique('email')->values()->all();
+    }
+
     /** API row: trim ISO dates → short date + time. */
     protected function formatFollowUpLeadRow($lead): array
     {
         $row = $lead instanceof Lead ? $lead->toArray() : (array) $lead;
         $row['follow_up_date'] = $this->formatFollowUpDate($row['follow_up_date'] ?? ($lead->follow_up_date ?? null));
         $row['follow_up_label'] = $row['follow_up_date'];
+        $note = trim((string) ($row['follow_up_note'] ?? ($lead->follow_up_note ?? '')));
+        $row['follow_up_note'] = $note !== '' ? $note : null;
+        $row['note'] = $row['follow_up_note'];
         $type = strtolower(trim((string) ($row['follow_up_type'] ?? ($lead->follow_up_type ?? ''))));
         $row['follow_up_type'] = in_array($type, ['call', 'meeting'], true) ? $type : null;
         $row['follow_up_type_label'] = $row['follow_up_type'] === 'meeting'
@@ -563,9 +835,229 @@ class FollowUpController extends WebFollowUpController
         $row['meeting_link'] = $row['follow_up_type'] === 'meeting'
             ? (trim((string) ($row['meeting_link'] ?? ($lead->meeting_link ?? ''))) ?: null)
             : null;
+
+        $sharedEmails = $row['meeting_shared_emails'] ?? ($lead->meeting_shared_emails ?? []);
+        if (!is_array($sharedEmails)) {
+            $sharedEmails = [];
+        }
+        $row['meeting_shared_emails'] = array_values(array_map(
+            fn ($email) => strtolower(trim((string) $email)),
+            $sharedEmails
+        ));
+        $row['meeting_shared_at'] = $this->formatFollowUpDate(
+            $row['meeting_shared_at'] ?? ($lead->meeting_shared_at ?? null)
+        );
+        $row['meeting_shared'] = !empty($row['meeting_shared_at']) || $row['meeting_shared_emails'] !== [];
+
+        $employeeName = $this->resolveFollowUpAssigneeLabel($row['assigned_to'] ?? ($lead->assigned_to ?? null));
+        $row['assigned_to'] = $employeeName ? $this->employeeFilterKey($employeeName) : null;
+        $row['employee_name'] = $employeeName;
+        $row['employee'] = $employeeName ? $this->employeeFilterKey($employeeName) : null;
+        $row['employee_name_label'] = $employeeName;
+
+        $statusRaw = trim((string) ($row['lead_status'] ?? ($lead->lead_status ?? '')));
+        if ($this->isQuoteSendStatus($statusRaw)) {
+            $row['lead_status'] = 'Quote Send';
+            $row['lead_status_key'] = 'quote_send';
+            $row['lead_status_label'] = 'Quote Send';
+        } else {
+            $row['lead_status'] = $statusRaw !== '' ? $statusRaw : null;
+            $row['lead_status_key'] = $statusRaw !== ''
+                ? strtolower(str_replace(' ', '_', $statusRaw))
+                : null;
+            $row['lead_status_label'] = $row['lead_status'];
+        }
+
         $row['created_at'] = $this->formatFollowUpDate($row['created_at'] ?? null);
         $row['updated_at'] = $this->formatFollowUpDate($row['updated_at'] ?? null);
 
         return $row;
+    }
+
+    protected function isQuoteSendStatus($status): bool
+    {
+        $key = strtolower(trim((string) $status));
+        $key = str_replace(['-', ' '], '_', $key);
+
+        return in_array($key, [
+            'quote_send',
+            'quote_sent',
+            'quotation_send',
+            'quotation_sent',
+        ], true);
+    }
+
+    /** Underscore key for employee filter (Kapil Maurya → kapil_maurya). */
+    protected function employeeFilterKey(?string $name): string
+    {
+        $key = strtolower(trim((string) $name));
+        $key = preg_replace('/[^a-z0-9]+/', '_', $key) ?? '';
+        $key = trim($key, '_');
+
+        return $key;
+    }
+
+    /**
+     * Resolve filter value (kapil_maurya / "Kapil Maurya" / id) → real employee name for query.
+     */
+    protected function resolveEmployeeFilterValue($raw): ?string
+    {
+        $value = trim((string) $raw);
+        if ($value === '') {
+            return null;
+        }
+
+        if (ctype_digit($value)) {
+            $name = CrmUser::query()->where('id', (int) $value)->value('name');
+
+            return $name ? trim((string) $name) : $value;
+        }
+
+        $users = CrmUser::query()
+            ->whereNotNull('name')
+            ->where('name', '!=', '')
+            ->get(['id', 'name']);
+
+        $exact = $users->first(
+            fn ($u) => strcasecmp(trim((string) $u->name), $value) === 0
+        );
+        if ($exact) {
+            return trim((string) $exact->name);
+        }
+
+        $want = $this->employeeFilterKey($value);
+        $byKey = $users->first(
+            fn ($u) => $this->employeeFilterKey((string) $u->name) === $want
+        );
+
+        return $byKey ? trim((string) $byKey->name) : $value;
+    }
+
+    /** Employee filter options: underscore value + spaced label. */
+    protected function followUpEmployeeFilterOptions($raw): array
+    {
+        $names = collect($raw)
+            ->map(function ($employee) {
+                if (is_object($employee)) {
+                    return trim((string) ($employee->name ?? ''));
+                }
+                if (is_array($employee)) {
+                    return trim((string) ($employee['name'] ?? ''));
+                }
+
+                return trim((string) $employee);
+            })
+            ->filter()
+            ->unique(fn ($name) => strtolower($name))
+            ->values();
+
+        if ($names->isEmpty()) {
+            return [];
+        }
+
+        $users = CrmUser::query()
+            ->whereNotNull('name')
+            ->where('name', '!=', '')
+            ->get(['id', 'name']);
+
+        $byName = $users->keyBy(fn ($u) => strtolower(trim((string) $u->name)));
+
+        return $names->map(function ($name) use ($byName) {
+            $match = $byName->get(strtolower($name));
+            $key = $this->employeeFilterKey($name);
+
+            return [
+                'id' => $match ? (int) $match->id : null,
+                'value' => $key,
+                'name' => $name,
+                'employee_name' => $name,
+                'label' => $name,
+            ];
+        })->values()->all();
+    }
+
+    /**
+     * When status filter is Quote Send, attach latest quotation keys on each row.
+     *
+     * @param  \Illuminate\Support\Collection<int, array>  $followups
+     * @return \Illuminate\Support\Collection<int, array>
+     */
+    protected function attachQuotationSendKeys($followups)
+    {
+        $leadIds = $followups->pluck('id')->filter()->map(fn ($id) => (int) $id)->unique()->values();
+        if ($leadIds->isEmpty()) {
+            return $followups->map(function (array $row) {
+                $row['quotation'] = null;
+                $row['quotation_id'] = null;
+                $row['quotation_no'] = null;
+                $row['quotation_status'] = null;
+                $row['quotation_status_label'] = null;
+                $row['quotation_sent_at'] = null;
+                $row['quotation_total_amount'] = null;
+
+                return $row;
+            });
+        }
+
+        $latestByLead = Quotation::query()
+            ->whereIn('lead_id', $leadIds->all())
+            ->orderByDesc('id')
+            ->get([
+                'id',
+                'lead_id',
+                'quotation_no',
+                'quotation_status',
+                'discount_status',
+                'total_amount',
+                'sent_at',
+                'plan_name',
+                'domain_name',
+                'assigned_to',
+            ])
+            ->groupBy('lead_id')
+            ->map(fn ($group) => $group->first());
+
+        return $followups->map(function (array $row) use ($latestByLead) {
+            $quote = $latestByLead->get((int) ($row['id'] ?? 0));
+            if (!$quote) {
+                $row['quotation'] = null;
+                $row['quotation_id'] = null;
+                $row['quotation_no'] = null;
+                $row['quotation_status'] = null;
+                $row['quotation_status_label'] = null;
+                $row['quotation_sent_at'] = null;
+                $row['quotation_total_amount'] = null;
+
+                return $row;
+            }
+
+            $status = strtolower(trim((string) ($quote->quotation_status ?? '')));
+            $statusLabel = $status !== '' ? ucwords(str_replace('_', ' ', $status)) : null;
+            $sentAt = $this->formatFollowUpDate($quote->sent_at ?? null);
+
+            $payload = [
+                'id' => (int) $quote->id,
+                'quotation_no' => $quote->quotation_no,
+                'quotation_status' => $status !== '' ? $status : null,
+                'quotation_status_label' => $statusLabel,
+                'discount_status' => $quote->discount_status,
+                'total_amount' => $quote->total_amount,
+                'sent_at' => $sentAt,
+                'plan_name' => $quote->plan_name,
+                'domain_name' => $quote->domain_name,
+                'assigned_to' => $this->resolveFollowUpAssigneeLabel($quote->assigned_to),
+                'employee_name' => $this->resolveFollowUpAssigneeLabel($quote->assigned_to),
+            ];
+
+            $row['quotation'] = $payload;
+            $row['quotation_id'] = $payload['id'];
+            $row['quotation_no'] = $payload['quotation_no'];
+            $row['quotation_status'] = $payload['quotation_status'];
+            $row['quotation_status_label'] = $payload['quotation_status_label'];
+            $row['quotation_sent_at'] = $payload['sent_at'];
+            $row['quotation_total_amount'] = $payload['total_amount'];
+
+            return $row;
+        });
     }
 }

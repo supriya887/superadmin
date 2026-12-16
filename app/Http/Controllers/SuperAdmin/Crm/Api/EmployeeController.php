@@ -842,6 +842,7 @@ class EmployeeController extends WebEmployeeController
     /**
      * One employee's full attendance history — same as web /crm/employee/att/{id}.
      * Query: page, status, from, to, export=csv
+     * No from/to → all sessions (not today-only like the web page default).
      */
     public function attendanceShow(Request $request, int $id)
     {
@@ -860,6 +861,12 @@ class EmployeeController extends WebEmployeeController
 
         if ($request->filled('page_no') && !$request->filled('page')) {
             $request->merge(['page' => max(1, (int) $request->input('page_no'))]);
+        }
+
+        // API detail: omit dates → full history (web page still defaults to today)
+        if (!$request->filled('from') && !$request->filled('to')
+            && !$request->filled('date') && !$request->filled('date_from') && !$request->filled('date_to')) {
+            $request->attributes->set('attendance_all_dates', true);
         }
 
         $data = parent::attShow($request, $id)->getData();
@@ -1094,6 +1101,8 @@ class EmployeeController extends WebEmployeeController
             'role' => (string) ($employee->role ?? 'admin'),
             'role_label' => ucwords(str_replace('_', ' ', (string) ($employee->role ?? 'admin'))),
             'status' => strtolower((string) ($employee->status ?? 'active')),
+            'shift_start' => substr((string) ($employee->shift_start ?? \App\Models\CrmAttendanceSession::DUTY_START), 0, 5),
+            'shift_end' => substr((string) ($employee->shift_end ?? \App\Models\CrmAttendanceSession::DUTY_END), 0, 5),
             'avatar_url' => $employee instanceof CrmUser ? $employee->avatar_url : null,
             'is_admin' => true,
         ];
@@ -1153,6 +1162,17 @@ class EmployeeController extends WebEmployeeController
             $row['avatar_url'] = $employee->avatar_url;
             $row['profile_image_url'] = $employee->profile_image_url;
         }
+
+        $row['shift_start'] = substr(
+            (string) ($row['shift_start'] ?? $employee->shift_start ?? \App\Models\CrmAttendanceSession::DUTY_START),
+            0,
+            5
+        );
+        $row['shift_end'] = substr(
+            (string) ($row['shift_end'] ?? $employee->shift_end ?? \App\Models\CrmAttendanceSession::DUTY_END),
+            0,
+            5
+        );
 
         $userId = (int) ($row['id'] ?? 0);
         if ($userId > 0 && !isset($row['present_days'])) {

@@ -16,6 +16,7 @@ use App\Http\Controllers\SuperAdmin\Crm\Api\ReportController;
 use App\Http\Controllers\SuperAdmin\Crm\Api\ChatController;
 use App\Http\Controllers\SuperAdmin\Crm\Api\NotificationController;
 use App\Http\Controllers\SuperAdmin\Crm\Api\AttendanceController;
+use App\Http\Controllers\SuperAdmin\Crm\CrmSetting\CompanyProfileController;
 use App\Http\Controllers\SuperAdmin\Crm\GlobalSearchController;
 
 Route::prefix('crm')->name('crm.')->group(function () {
@@ -55,6 +56,13 @@ Route::prefix('crm')->name('crm.')->group(function () {
     Route::get('/deals/{quotation}/po', [QuotationController::class, 'dealsPo'])
         ->whereNumber('quotation')
         ->name('api.deals.po.public');
+
+    // Public company profile PDF — path ends with .pdf (mobile openers check extension)
+    Route::get('/company-profile/{v}.pdf', [CompanyProfileController::class, 'file'])
+        ->where('v', '[0-9]+(?:-[0-9]+)?')
+        ->name('api.company-profile.file.public');
+    Route::get('/company-profile.pdf', [CompanyProfileController::class, 'file'])
+        ->name('api.company-profile.file.public.plain');
 
     /*
     |--------------------------------------------------------------------------
@@ -245,6 +253,8 @@ Route::prefix('crm')->name('crm.')->group(function () {
             Route::post('/assign', [FollowUpController::class, 'bulkAssign'])->name('assign');
             Route::match(['get', 'post'], '/download', [FollowUpController::class, 'bulkDownload'])->name('download');
             Route::post('/delete', [FollowUpController::class, 'bulkDelete'])->name('delete');
+            Route::get('/{lead}/share-meeting', [FollowUpController::class, 'shareMeetingOptions'])->name('share-meeting.options');
+            Route::post('/{lead}/share-meeting', [FollowUpController::class, 'shareMeeting'])->name('share-meeting');
             Route::get('/{lead}', [FollowUpController::class, 'show'])->name('show');
         });
 
@@ -360,10 +370,12 @@ Route::prefix('crm')->name('crm.')->group(function () {
             Route::post('/designation/{id}/update', [SettingController::class, 'updateDesignation'])->whereNumber('id')->name('designations.update');
             Route::post('/designation/{id}/delete', [SettingController::class, 'deleteDesignation'])->whereNumber('id')->name('designations.delete');
 
-            // Company profile PDF attached on quotation/invoice emails (Admin / Super Admin)
+            // Company logo + profile PDF (Admin / Super Admin)
             Route::get('/company-profile', [SettingController::class, 'companyProfile'])->name('company-profile');
             Route::post('/company-profile', [SettingController::class, 'updateCompanyProfile'])->name('company-profile.update');
             Route::post('/company-profile/delete', [SettingController::class, 'deleteCompanyProfile'])->name('company-profile.delete');
+            Route::post('/company-profile/logo', [SettingController::class, 'updateCompanyLogo'])->name('company-profile.logo.update');
+            Route::post('/company-profile/logo/delete', [SettingController::class, 'deleteCompanyLogo'])->name('company-profile.logo.delete');
         });
 
         // Same data as web: /crm/providers and /crm/providers/{id}/plans

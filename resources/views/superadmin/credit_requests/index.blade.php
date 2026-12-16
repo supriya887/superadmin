@@ -1,211 +1,292 @@
 @extends('superadmin.layouts.app')
+
 @section('content')
-{{-- Breadcrumb --}}
-<div class="breadcrumb-header d-flex align-items-center">
-    <div class="me-auto">
-        <nav aria-label="breadcrumb">
-            <ol class="breadcrumb mb-0">
-                <li class="breadcrumb-item">
-                    <a href="{{ route('superadmin.dashboard') }}">Super Admin</a>
-                </li>
-            </ol>
-        </nav>
-    </div>
-</div>
-{{-- Title --}}
-<div class="col-12 mt-2">
-    <div class="page-title-box d-sm-flex align-items-center justify-content-between">
-        <h4 class="mb-sm-0 font-main fw-bold">Credit Requests</h4>
-    </div>
-</div>
-<div class="container-fluid mt-3">
-    <div class="card shadow-sm border-0">
-        {{-- Tabs --}}
-        <div class="card-body pt-3 pb-0">
-            <ul class="nav nav-tabs mb-3" role="tablist">
-                <li class="nav-item">
-                    <a href="{{ route('superadmin.credit_requests.index', ['status' => 'pending']) }}" class="nav-link {{ request('status', 'pending') === 'pending' ? 'active' : '' }}">Pending Requests</a>
-                </li>
-                <li class="nav-item">
-                    <a href="{{ route('superadmin.credit_requests.index', ['status' => 'approved']) }}" class="nav-link {{ request('status') === 'approved' ? 'active' : '' }}">Approved Requests</a>
-                </li>
-                <li class="nav-item">
-                    <a href="{{ route('superadmin.credit_requests.index', ['status' => 'rejected']) }}" class="nav-link {{ request('status') === 'rejected' ? 'active' : '' }}">Rejected Requests</a>
-                </li>
-                <li class="nav-item">
-                    <a href="{{ route('superadmin.credit_requests.index', ['status' => 'all']) }}" class="nav-link {{ request('status') === 'all' ? 'active' : '' }}">All Requests</a>
-                </li>
-            </ul>
+@php
+    $status = $status ?? request('status', 'pending');
+    $pendingCount = (int) ($pendingCount ?? 0);
+    $approvedCount = (int) ($approvedCount ?? 0);
+    $rejectedCount = (int) ($rejectedCount ?? 0);
+    $allCount = (int) ($allCount ?? 0);
+    $rows = $rows ?? collect();
+    $showApproveOnLoad = $errors->has('approved_amount') || $errors->has('admin_note');
+    $showRejectOnLoad = $errors->has('rejection_reason');
+@endphp
+
+<div class="page-header">
+    <div>
+        <div class="breadcrumb welcome-text">
+            <p>
+                <a href="{{ route('superadmin.dashboard') }}">Dashboard</a>
+                <span>/</span>
+                <span>Transaction</span>
+            </p>
         </div>
-        {{-- Table --}}
-        <div class="card-body p-0">
-            @if ($rows->isEmpty())
-                <div class="p-4 text-center text-muted">
-                    @if(request('status', 'pending') === 'pending')
-                        No pending credit requests.
-                    @elseif(request('status') === 'approved')
-                        No approved credit requests.
-                    @elseif(request('status') === 'rejected')
-                        No rejected credit requests.
-                    @else
-                        No credit requests found.
-                    @endif
-                </div>
-            @else
-                <div class="table-responsive">
-                    <table class="table table-hover table-nowrap align-middle mb-0">
-                        <thead class="table-light">
-                            <tr>
-                                <th>ID</th>
-                                <th>Date</th>
-                                <th>Partner Name</th>
-                                <th>Email</th>
-                                <th>Credit allocation</th>
-                                <th class="text-end">Requested Amount</th>
-                                <th>Status</th>
-                                @if(in_array(request('status', 'pending'), ['rejected', 'all'], true))
-                                    <th>Reason</th>
-                                @endif
-                                <th class="text-end">Action</th>
-                            </tr>
-                        </thead>
-                        <tbody>
-                            @foreach ($rows as $row)
-                                <tr>
-                                    <td>{{ $row->id }}</td>
-                                    <td>{{ $row->created_at?->format('d M Y h:i A') }}</td>
-                                    <td>{{ $row->partner?->name ?? '—' }}</td>
-                                    <td>{{ $row->partner?->email ?? '—' }}</td>
-                                    <td>₹{{ number_format((float) ($row->partner?->credit_limit ?? 0), 2) }}</td>
-                                    <td class="text-end">₹{{ number_format((float) $row->requested_amount, 2) }}</td>
-                                    <td>
-                                        @if($row->status === 'approved')
-                                            <span class="badge bg-success">Approved</span>
-                                        @elseif($row->status === 'rejected')
-                                            <span class="badge bg-danger">Rejected</span>
-                                        @else
-                                            <span class="badge bg-warning text-dark">Pending</span>
-                                        @endif
-                                    </td>
-                                    @if(in_array(request('status', 'pending'), ['rejected', 'all'], true))
-                                        <td>{{ trim((string) ($row->rejection_reason ?? $row->admin_note ?? '')) !== '' ? ($row->rejection_reason ?? $row->admin_note) : '—' }}</td>
-                                    @endif
-                                    <td class="text-end">
-                                        <div class="d-flex justify-content-end gap-2">
-                                            @if((int) ($row->partner_id ?? 0) > 0)
-                                                <a href="{{ route('superadmin.b2b_partners.credit_history', ['id' => $row->partner_id]) }}" class="btn btn-outline-primary btn-sm">
-                                                    Partner details
-                                                </a>
-                                            @endif
-                                            @if(strtolower((string) $row->status) === 'pending')
-                                                <button type="button"
-                                                        class="btn btn-success btn-sm"
-                                                        data-bs-toggle="modal"
-                                                        data-bs-target="#approveCreditRequestModal"
-                                                        data-request-id="{{ $row->id }}"
-                                                        data-partner-name="{{ e($row->partner?->name ?? 'Partner') }}"
-                                                        data-requested-amount="{{ number_format((float) $row->requested_amount, 2, '.', '') }}"
-                                                        data-current-allocation="{{ number_format((float) ($row->partner?->credit_limit ?? 0), 2, '.', '') }}"
-                                                        data-approve-url="{{ route('superadmin.credit_requests.approve', $row->id) }}">
-                                                    Approve
-                                                </button>
-                                                <button type="button"
-                                                        class="btn btn-outline-danger btn-sm"
-                                                        data-bs-toggle="modal"
-                                                        data-bs-target="#rejectCreditRequestModal"
-                                                        data-request-id="{{ $row->id }}"
-                                                        data-partner-name="{{ e($row->partner?->name ?? 'Partner') }}"
-                                                        data-requested-amount="{{ number_format((float) $row->requested_amount, 2, '.', '') }}"
-                                                        data-reject-url="{{ route('superadmin.credit_requests.reject', $row->id) }}">
-                                                    Reject
-                                                </button>
-                                            @endif
-                                        </div>
-                                    </td>
-                                </tr>
-                            @endforeach
-                        </tbody>
-                    </table>
-                </div>
-            @endif
-        </div>
-      </div>
+        <h2>Credit Request</h2>
     </div>
 </div>
 
-<div class="modal fade" id="approveCreditRequestModal" tabindex="-1" aria-labelledby="approveCreditRequestModalLabel" aria-hidden="true"
-     @if($errors->has('approved_amount') || $errors->has('admin_note')) data-bs-show-on-load="1" @endif>
-    <div class="modal-dialog modal-dialog-centered">
-        <div class="modal-content">
-            <form method="post" id="approveCreditRequestForm" action="#">
-                @csrf
-                <div class="modal-header">
-                    <h5 class="modal-title" id="approveCreditRequestModalLabel">Approve credit allocation</h5>
-                    <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
-                </div>
-                <div class="modal-body">
-                    <p class="text-muted small mb-3" id="approveCreditRequestMeta">
-                        Enter the amount to add to this partner’s credit allocation.
-                    </p>
-                    <div class="mb-3">
-                        <label for="approved_amount" class="form-label">Amount to add (₹) <span class="text-danger">*</span></label>
-                        <input type="number" step="0.01" min="0.01" name="approved_amount" id="approved_amount" required
-                               class="form-control @error('approved_amount') is-invalid @enderror"
-                               value="{{ old('approved_amount') }}"
-                               placeholder="e.g. 50000">
-                        <div class="form-text" id="approveCreditRequestHint"></div>
-                        @error('approved_amount')
-                            <div class="invalid-feedback d-block">{{ $message }}</div>
-                        @enderror
-                    </div>
-                    <div class="mb-0">
-                        <label for="admin_note" class="form-label">Admin note <span class="text-muted fw-normal">(optional)</span></label>
-                        <textarea name="admin_note" id="admin_note" rows="3" maxlength="500"
-                                  class="form-control @error('admin_note') is-invalid @enderror"
-                                  placeholder="Reason / CIBIL review note">{{ old('admin_note') }}</textarea>
-                        @error('admin_note')
-                            <div class="invalid-feedback d-block">{{ $message }}</div>
-                        @enderror
-                    </div>
-                </div>
-                <div class="modal-footer">
-                    <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
-                    <button type="submit" class="btn btn-success">Approve &amp; add allocation</button>
-                </div>
-            </form>
+@if(session('success'))
+    <div class="alert alert-success">{{ session('success') }}</div>
+@endif
+@if(session('error'))
+    <div class="alert alert-danger">{{ session('error') }}</div>
+@endif
+@if(session('warning'))
+    <div class="alert alert-warning">{{ session('warning') }}</div>
+@endif
+
+<section class="common-table-section">
+    <div class="common-table-card">
+
+        <div class="common-table-header approval-header">
+            <div class="approval-title">
+                <h3>Credit Request</h3>
+                <p id="creditRequestCountText">
+                    Showing <strong>{{ $rows->count() }}</strong> from <strong>{{ $allCount }}</strong> Requests
+                </p>
+            </div>
+
+            <div class="table-search">
+                <input type="text" id="partnerSearch" placeholder="Search Partners">
+                <i data-lucide="search"></i>
+            </div>
         </div>
+
+        <div class="table-filter-wrap" id="filterPanel">
+            <div class="filter-grid">
+                <div class="filter-group">
+                    <h6>Status :</h6>
+                    <div class="filter-options">
+                        <a href="{{ route('superadmin.credit_requests.index', ['status' => 'pending']) }}"
+                           class="chip {{ $status === 'pending' ? 'active' : '' }}">Pending</a>
+                        <a href="{{ route('superadmin.credit_requests.index', ['status' => 'approved']) }}"
+                           class="chip {{ $status === 'approved' ? 'active' : '' }}">Approved</a>
+                        <a href="{{ route('superadmin.credit_requests.index', ['status' => 'rejected']) }}"
+                           class="chip {{ $status === 'rejected' ? 'active' : '' }}">Rejected</a>
+                        <a href="{{ route('superadmin.credit_requests.index', ['status' => 'all']) }}"
+                           class="chip {{ $status === 'all' ? 'active' : '' }}">All</a>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <div class="table-filter">
+            <div class="border-line"></div>
+            <button type="button" class="filter-btn" id="toggleFilter">
+                <svg xmlns="http://www.w3.org/2000/svg" width="12" height="9" viewBox="0 0 12 9" fill="none">
+                    <path d="M0.75 0.75H10.75M2.75 4.25H8.75M4.25 7.75H7.25" stroke="white" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+                </svg>
+                <span>Filters</span>
+            </button>
+        </div>
+
+        <div class="partner-tabs-wrap">
+            <div class="partner-tabs" id="creditRequestTabs">
+                <a href="{{ route('superadmin.credit_requests.index', ['status' => 'pending']) }}"
+                   class="partner-tab {{ $status === 'pending' ? 'active' : '' }}"
+                   data-tab="pending">
+                    Pending Requests (<span class="tab-count">{{ $pendingCount }}</span>)
+                </a>
+                <a href="{{ route('superadmin.credit_requests.index', ['status' => 'approved']) }}"
+                   class="partner-tab {{ $status === 'approved' ? 'active' : '' }}"
+                   data-tab="approved">
+                    Approved (<span class="tab-count">{{ $approvedCount }}</span>)
+                </a>
+                <a href="{{ route('superadmin.credit_requests.index', ['status' => 'rejected']) }}"
+                   class="partner-tab {{ $status === 'rejected' ? 'active' : '' }}"
+                   data-tab="rejected">
+                    Rejected (<span class="tab-count">{{ $rejectedCount }}</span>)
+                </a>
+                <a href="{{ route('superadmin.credit_requests.index', ['status' => 'all']) }}"
+                   class="partner-tab {{ $status === 'all' ? 'active' : '' }}"
+                   data-tab="all">
+                    All Requests (<span class="tab-count">{{ $allCount }}</span>)
+                </a>
+            </div>
+        </div>
+
+        <div class="credit-request-table">
+            <table>
+                <thead>
+                    <tr class="table-head">
+                        <td>Partner ID</td>
+                        <td>User Information</td>
+                        <td>Contact Information</td>
+                        <td class="status-col">Credit allocation</td>
+                        <td class="status-col">Requested Amount</td>
+                        <td class="status-col">Status</td>
+                        <td class="status-col">Action</td>
+                    </tr>
+                </thead>
+                <tbody class="table-body" id="creditRequestBody">
+                    @forelse ($rows as $row)
+                        @php
+                            $partner = $row->partner;
+                            $company = trim((string) ($partner->company_name ?? '')) ?: '—';
+                            $name = trim((string) ($partner->name ?? '')) ?: '—';
+                            $email = trim((string) ($partner->email ?? '')) ?: '—';
+                            $mobile = trim((string) ($partner->mobile ?? '')) ?: '—';
+                            $initial = strtoupper(substr($company !== '—' ? $company : $name, 0, 1)) ?: 'P';
+                            $partnerCode = 'P' . str_pad((string) ($partner->id ?? $row->partner_id ?? 0), 6, '0', STR_PAD_LEFT);
+                            $statusVal = strtolower(trim((string) ($row->status ?? 'pending')));
+                            $badgeClass = match ($statusVal) {
+                                'approved' => 'approved',
+                                'rejected' => 'inactive',
+                                default => 'pending',
+                            };
+                            $badgeLabel = match ($statusVal) {
+                                'approved' => 'Approved',
+                                'rejected' => 'Rejected',
+                                default => 'Pending',
+                            };
+                            $allocation = (float) ($partner->credit_limit ?? 0);
+                            $requested = (float) ($row->requested_amount ?? 0);
+                            $searchBlob = strtolower($partnerCode . ' ' . $company . ' ' . $name . ' ' . $email . ' ' . $mobile . ' ' . $badgeLabel);
+                            $viewUrl = (int) ($row->partner_id ?? 0) > 0
+                                ? route('superadmin.b2b_partners.credit_history', ['id' => $row->partner_id])
+                                : '#';
+                        @endphp
+                        <tr class="credit-request-row table-row filter-row"
+                            data-status="{{ $badgeLabel }}"
+                            data-search="{{ e($searchBlob) }}">
+                            <td class="order-id">
+                                <small>{{ $row->created_at?->format('d M, Y') ?? '—' }}</small>
+                                <span>{{ $partnerCode }}</span>
+                            </td>
+
+                            <td class="customer">
+                                <div class="avatar purple">{{ $initial }}</div>
+                                <div>
+                                    <h5>{{ $company }}</h5>
+                                    <p>{{ $name }}</p>
+                                </div>
+                            </td>
+
+                            <td class="plan-info">
+                                <div>
+                                    <h5>{{ $email }}</h5>
+                                    <p>{{ $mobile }}</p>
+                                </div>
+                            </td>
+
+                            <td class="credit status-col">
+                                ₹{{ number_format($allocation, 2) }}
+                            </td>
+
+                            <td class="credit status-col">
+                                ₹{{ number_format($requested, 2) }}
+                                @if($statusVal === 'rejected' && trim((string) ($row->rejection_reason ?? $row->admin_note ?? '')) !== '')
+                                    <p class="credit-info" style="margin:4px 0 0;">{{ \Illuminate\Support\Str::limit($row->rejection_reason ?? $row->admin_note, 40) }}</p>
+                                @endif
+                            </td>
+
+                            <td class="status-col">
+                                <span class="badge {{ $badgeClass }}">{{ $badgeLabel }}</span>
+                            </td>
+
+                            <td class="approval-actions">
+                                @if($statusVal === 'pending')
+                                    <a href="javascript:void(0)"
+                                       class="approve-btn"
+                                       data-open-modal="#approveCreditModal"
+                                       data-request-id="{{ $row->id }}"
+                                       data-partner-name="{{ e($name !== '—' ? $name : $company) }}"
+                                       data-requested-amount="{{ number_format($requested, 2, '.', '') }}"
+                                       data-current-allocation="{{ number_format($allocation, 2, '.', '') }}"
+                                       data-approve-url="{{ route('superadmin.credit_requests.approve', $row->id) }}">
+                                        Approve
+                                    </a>
+                                    <a href="javascript:void(0)"
+                                       class="reject-btn"
+                                       data-open-modal="#rejectCreditModal"
+                                       data-request-id="{{ $row->id }}"
+                                       data-partner-name="{{ e($name !== '—' ? $name : $company) }}"
+                                       data-requested-amount="{{ number_format($requested, 2, '.', '') }}"
+                                       data-current-allocation="{{ number_format($allocation, 2, '.', '') }}"
+                                       data-reject-url="{{ route('superadmin.credit_requests.reject', $row->id) }}">
+                                        Reject
+                                    </a>
+                                @endif
+                                <a href="{{ $viewUrl }}" class="action-btn" title="View">
+                                    <i data-lucide="eye"></i>
+                                </a>
+                            </td>
+                        </tr>
+                    @empty
+                        <tr class="credit-request-row table-row">
+                            <td colspan="7" style="grid-column:1/-1;padding:24px;text-align:center;color:#666;">
+                                @if($status === 'pending')
+                                    No pending credit requests.
+                                @elseif($status === 'approved')
+                                    No approved credit requests.
+                                @elseif($status === 'rejected')
+                                    No rejected credit requests.
+                                @else
+                                    No credit requests found.
+                                @endif
+                            </td>
+                        </tr>
+                    @endforelse
+                </tbody>
+            </table>
+        </div>
+
+    </div>
+</section>
+
+{{-- Approve modal (design credit-modal) --}}
+<div class="credit-modal {{ $showApproveOnLoad ? 'active' : '' }}" id="approveCreditModal" aria-hidden="true">
+    <div class="credit-modal-box approve-credit-box">
+        <button class="credit-close" type="button" data-modal-close>&times;</button>
+        <h2>Approve credit allocation</h2>
+        <p class="credit-request-info" id="approveCreditMeta">Enter the amount to add to this partner’s credit allocation.</p>
+        <p class="credit-request-info" id="approveCreditHintLine"></p>
+        <form method="post" id="approveCreditForm" action="#">
+            @csrf
+            <div class="form-group">
+                <label for="approved_amount">Amount to add (₹) <span>*</span></label>
+                <input type="number" step="0.01" min="0.01" name="approved_amount" id="approved_amount" required
+                       value="{{ old('approved_amount') }}" placeholder="Eg. 50,000">
+                <small class="form-help">You can approve a different amount than requested. This value is added to credit allocation.</small>
+                @error('approved_amount')
+                    <small class="form-help" style="color:#F7577E;">{{ $message }}</small>
+                @enderror
+            </div>
+            <div class="form-group">
+                <label for="admin_note">Description</label>
+                <textarea name="admin_note" id="admin_note" rows="5" maxlength="500"
+                          placeholder="Reasoning for increase Credit">{{ old('admin_note') }}</textarea>
+                @error('admin_note')
+                    <small class="form-help" style="color:#F7577E;">{{ $message }}</small>
+                @enderror
+            </div>
+            <div class="text-center">
+                <button type="submit" class="submit-btn">Approve</button>
+            </div>
+        </form>
     </div>
 </div>
-<div class="modal fade" id="rejectCreditRequestModal" tabindex="-1" aria-labelledby="rejectCreditRequestModalLabel" aria-hidden="true"
-     @if($errors->has('rejection_reason')) data-bs-show-on-load="1" @endif>
-    <div class="modal-dialog modal-dialog-centered">
-        <div class="modal-content">
-            <form method="post" id="rejectCreditRequestForm" action="#">
-                @csrf
-                <div class="modal-header">
-                    <h5 class="modal-title" id="rejectCreditRequestModalLabel">Reject credit request</h5>
-                    <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
-                </div>
-                <div class="modal-body">
-                    <p class="text-muted small mb-3" id="rejectCreditRequestMeta">
-                        Write the reason. It is emailed to the partner.
-                    </p>
-                    <div class="mb-0">
-                        <label for="rejection_reason" class="form-label">Rejection reason <span class="text-danger">*</span></label>
-                        <textarea name="rejection_reason" id="rejection_reason" rows="4" maxlength="1000" required
-                                  class="form-control @error('rejection_reason') is-invalid @enderror"
-                                  placeholder="Reason for rejecting this credit request">{{ old('rejection_reason') }}</textarea>
-                        @error('rejection_reason')
-                            <div class="invalid-feedback d-block">{{ $message }}</div>
-                        @enderror
-                    </div>
-                </div>
-                <div class="modal-footer">
-                    <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
-                    <button type="submit" class="btn btn-danger">Reject &amp; email reason</button>
-                </div>
-            </form>
-        </div>
+
+{{-- Reject modal --}}
+<div class="credit-modal {{ $showRejectOnLoad ? 'active' : '' }}" id="rejectCreditModal" aria-hidden="true">
+    <div class="credit-modal-box reject-credit-box">
+        <button class="credit-close" type="button" data-modal-close>&times;</button>
+        <h2>Reject this credit request?</h2>
+        <p class="credit-request-info" id="rejectCreditMeta">Write the reason. It is emailed to the partner.</p>
+        <form method="post" id="rejectCreditForm" action="#" class="form-group reject-reason">
+            @csrf
+            <div class="form-group">
+                <label for="rejection_reason">Rejection reason <span>*</span></label>
+                <textarea name="rejection_reason" id="rejection_reason" rows="5" maxlength="1000" required
+                          placeholder="Reasoning for Reject this credit request">{{ old('rejection_reason') }}</textarea>
+                @error('rejection_reason')
+                    <small class="form-help" style="color:#F7577E;">{{ $message }}</small>
+                @enderror
+            </div>
+            <div class="text-center">
+                <button type="submit" class="submit-btn">Reject</button>
+            </div>
+        </form>
     </div>
 </div>
 @endsection
@@ -213,79 +294,110 @@
 @push('scripts')
 <script>
 (function () {
-    function onReady(fn) {
-        if (document.readyState === 'loading') {
-            document.addEventListener('DOMContentLoaded', fn);
-            return;
-        }
-        fn();
+    if (window.lucide) {
+        lucide.createIcons();
     }
+
+    var toggleFilterBtn = document.getElementById('toggleFilter');
+    var filterPanel = document.getElementById('filterPanel');
+    if (toggleFilterBtn && filterPanel && !toggleFilterBtn.dataset.bound) {
+        toggleFilterBtn.dataset.bound = '1';
+        toggleFilterBtn.addEventListener('click', function () {
+            filterPanel.classList.toggle('active');
+        });
+    }
+
+    // Block global partner-tab JS from hijacking these links
+    document.querySelectorAll('#creditRequestTabs .partner-tab').forEach(function (tab) {
+        tab.addEventListener('click', function (e) {
+            e.stopImmediatePropagation();
+        }, true);
+    });
 
     function formatMoney(n) {
-        var x = Number(n || 0);
-        return '₹' + x.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+        return '₹' + Number(n || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
     }
 
-    onReady(function () {
-        var modalEl = document.getElementById('approveCreditRequestModal');
-        if (!modalEl) return;
+    function openModal(sel) {
+        var el = document.querySelector(sel);
+        if (el) {
+            el.classList.add('active');
+            el.setAttribute('aria-hidden', 'false');
+        }
+    }
+    function closeModal(el) {
+        if (!el) return;
+        el.classList.remove('active');
+        el.setAttribute('aria-hidden', 'true');
+    }
 
-        var form = document.getElementById('approveCreditRequestForm');
-        var amountInput = document.getElementById('approved_amount');
-        var meta = document.getElementById('approveCreditRequestMeta');
-        var hint = document.getElementById('approveCreditRequestHint');
+    document.querySelectorAll('[data-modal-close]').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+            closeModal(this.closest('.credit-modal'));
+        });
+    });
+    document.querySelectorAll('.credit-modal').forEach(function (modal) {
+        modal.addEventListener('click', function (e) {
+            if (e.target === modal) closeModal(modal);
+        });
+    });
 
-        modalEl.addEventListener('show.bs.modal', function (event) {
-            var btn = event.relatedTarget;
-            if (!btn || !form) return;
-
-            var url = btn.getAttribute('data-approve-url') || '#';
-            var partnerName = btn.getAttribute('data-partner-name') || 'Partner';
-            var requested = btn.getAttribute('data-requested-amount') || '';
-            var current = btn.getAttribute('data-current-allocation') || '0';
-            var requestId = btn.getAttribute('data-request-id') || '';
-
-            form.setAttribute('action', url);
-            if (amountInput) {
-                amountInput.value = requested;
-            }
+    document.querySelectorAll('[data-open-modal="#approveCreditModal"]').forEach(function (btn) {
+        btn.addEventListener('click', function (e) {
+            e.preventDefault();
+            var form = document.getElementById('approveCreditForm');
+            var amount = document.getElementById('approved_amount');
+            var meta = document.getElementById('approveCreditMeta');
+            var hint = document.getElementById('approveCreditHintLine');
+            if (form) form.setAttribute('action', this.getAttribute('data-approve-url') || '#');
+            if (amount) amount.value = this.getAttribute('data-requested-amount') || '';
             if (meta) {
-                meta.innerHTML = 'Request <strong>#' + requestId + '</strong> · '
-                    + partnerName + '<br>Current allocation: <strong>' + formatMoney(current) + '</strong>'
-                    + ' · Requested: <strong>' + formatMoney(requested) + '</strong>';
+                meta.innerHTML = 'Request <strong>#' + (this.getAttribute('data-request-id') || '') + '</strong> · '
+                    + (this.getAttribute('data-partner-name') || 'Partner');
             }
             if (hint) {
-                hint.textContent = 'You can approve a different amount than requested. This value is added to credit allocation.';
+                hint.textContent = 'Current allocation: ' + formatMoney(this.getAttribute('data-current-allocation'))
+                    + ' · Requested: ' + formatMoney(this.getAttribute('data-requested-amount'));
+            }
+            openModal('#approveCreditModal');
+        });
+    });
+
+    document.querySelectorAll('[data-open-modal="#rejectCreditModal"]').forEach(function (btn) {
+        btn.addEventListener('click', function (e) {
+            e.preventDefault();
+            var form = document.getElementById('rejectCreditForm');
+            var meta = document.getElementById('rejectCreditMeta');
+            var reason = document.getElementById('rejection_reason');
+            if (form) form.setAttribute('action', this.getAttribute('data-reject-url') || '#');
+            if (reason) reason.value = '';
+            if (meta) {
+                meta.innerHTML = 'Request <strong>#' + (this.getAttribute('data-request-id') || '') + '</strong> · '
+                    + (this.getAttribute('data-partner-name') || 'Partner')
+                    + '<br>Requested: <strong>' + formatMoney(this.getAttribute('data-requested-amount')) + '</strong>';
+            }
+            openModal('#rejectCreditModal');
+        });
+    });
+
+    // Client search
+    var searchInput = document.getElementById('partnerSearch');
+    var countText = document.getElementById('creditRequestCountText');
+    if (searchInput) {
+        searchInput.addEventListener('input', function () {
+            var q = (this.value || '').toLowerCase().trim();
+            var visible = 0;
+            document.querySelectorAll('#creditRequestBody .filter-row').forEach(function (row) {
+                var hay = row.getAttribute('data-search') || '';
+                var show = !q || hay.indexOf(q) !== -1;
+                row.style.display = show ? '' : 'none';
+                if (show) visible++;
+            });
+            if (countText) {
+                countText.innerHTML = 'Showing <strong>' + visible + '</strong> from <strong>{{ $allCount }}</strong> Requests';
             }
         });
-
-        if (modalEl.getAttribute('data-bs-show-on-load') === '1' && window.bootstrap) {
-            bootstrap.Modal.getOrCreateInstance(modalEl).show();
-        }
-
-        var rejectModalEl = document.getElementById('rejectCreditRequestModal');
-        var rejectForm = document.getElementById('rejectCreditRequestForm');
-        var rejectMeta = document.getElementById('rejectCreditRequestMeta');
-        var rejectReason = document.getElementById('rejection_reason');
-        if (rejectModalEl && rejectForm) {
-            rejectModalEl.addEventListener('show.bs.modal', function (event) {
-                var btn = event.relatedTarget;
-                if (!btn) return;
-                rejectForm.setAttribute('action', btn.getAttribute('data-reject-url') || '#');
-                if (rejectReason && !rejectReason.value) {
-                    rejectReason.value = '';
-                }
-                if (rejectMeta) {
-                    rejectMeta.innerHTML = 'Request <strong>#' + (btn.getAttribute('data-request-id') || '') + '</strong> · '
-                        + (btn.getAttribute('data-partner-name') || 'Partner')
-                        + '<br>Requested: <strong>' + formatMoney(btn.getAttribute('data-requested-amount') || 0) + '</strong>';
-                }
-            });
-            if (rejectModalEl.getAttribute('data-bs-show-on-load') === '1' && window.bootstrap) {
-                bootstrap.Modal.getOrCreateInstance(rejectModalEl).show();
-            }
-        }
-    });
+    }
 })();
 </script>
 @endpush

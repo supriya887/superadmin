@@ -1,13 +1,14 @@
 @extends('superadmin.layouts.crm')
 
 @section('content')
+<main class="content">
     @php
         $items = $leadSources ?? ($sources ?? collect());
         $totalSourcesCount = $totalSources ?? (method_exists($items, 'total') ? $items->total() : $items->count());
-        $totalLeadsCount = $totalLeads ?? 788;
-        $topSourceName = $topLeadSource ?? 'Website';
-        $convRate = $conversionRate ?? '24.6%';
-        $monthLeads = $newLeadsThisMonth ?? 126;
+        $totalLeadsCount = $totalLeads ?? 0;
+        $topSourceName = $topLeadSource ?? 'â€”';
+        $convRate = $conversionRate ?? '0%';
+        $monthLeads = $newLeadsThisMonth ?? 0;
     @endphp
 
     <div style="display: grid; grid-template-columns: 220px minmax(0, 1fr); gap: 24px; align-items: start;">
@@ -226,7 +227,7 @@
                                     }
                                 }
 
-                                $leadCountVal = $leadsCountMap[$source->name] ?? ($leadsCountMap[$source->id] ?? ($source->leads_count ?? 245));
+                                $leadCountVal = $leadsCountMap[strtolower(trim($source->name))] ?? ($source->leads_count ?? 0);
                             @endphp
                             <tr style="background: #ffffff; box-shadow: 0 1px 3px rgba(0,0,0,0.02); border: 1px solid #edf2f7;">
                                 <!-- Id -->
@@ -260,7 +261,7 @@
 
                                 <!-- Created on -->
                                 <td style="padding: 14px 18px; border-top: 1px solid #edf2f7; border-bottom: 1px solid #edf2f7; font-size: 13px; color: #64748b;">
-                                    {{ $source->created_at ? $source->created_at->format('d M Y') : '—' }}
+                                    {{ $source->created_at ? $source->created_at->format('d M Y') : 'ï¿½' }}
                                 </td>
 
                                 <!-- Action -->
@@ -516,4 +517,5 @@
             });
         });
     </script>
+</main>
 @endsection

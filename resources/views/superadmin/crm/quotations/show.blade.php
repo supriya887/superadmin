@@ -1,10 +1,15 @@
 @extends('superadmin.layouts.crm')
 
 @section('content')
+<main class="content">
 @php
-$logo = asset('superadmin/crm/images/logo.png');
+$logo = \App\Http\Controllers\SuperAdmin\Crm\CrmSetting\CompanyProfileController::logoPublicUrl();
 $quotePages = $quotePages ?? collect([['quotation' => $quotation, 'sheets' => $sheets]]);
-$showArrow = $quotePages->count() > 1;
+// Arrow always — one version or many
+$showArrow = true;
+$quotePageCount = $quotePages instanceof \Illuminate\Support\Collection
+    ? $quotePages->count()
+    : count($quotePages);
 @endphp
 
 <div class="page-header">
@@ -50,8 +55,10 @@ $showArrow = $quotePages->count() > 1;
     @include('superadmin.crm.quotations._preview', [
     'pageQuotation' => $page['quotation'],
     'pageSheets' => $page['sheets'],
+    // Open the current quote; others start collapsed (arrow still shown on every card)
     'isOpen' => (int) $page['quotation']->id === (int) $quotation->id,
-    'showArrow' => $showArrow,
+    'showArrow' => true,
+    'multiVersion' => $quotePageCount > 1,
     'pageLatest' => $page['quotation']->isLatest(),
     'isLocked' => $page['quotation']->isLocked(),
     'logo' => $logo,
@@ -59,4 +66,5 @@ $showArrow = $quotePages->count() > 1;
     @endforeach
 
 </section>
+</main>
 @endsection

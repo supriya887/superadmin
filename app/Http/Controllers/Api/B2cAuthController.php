@@ -4,8 +4,11 @@ namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
 use App\Mail\UserOtpMail;
+use App\Models\B2cConnectRequest;
 use App\Models\B2cUser;
 use App\Models\B2cVerification;
+use App\Models\Cart;
+use App\Models\CartItem;
 use App\Models\Order;
 use App\Models\OrderItem;
 use App\Models\PersonalAccessToken;
@@ -245,6 +248,7 @@ class B2cAuthController extends Controller
         }
 
         $this->createAndSendOtp($user, 'login', 10);
+        $tokenPayload = $this->issueB2cToken($user);
 
         return response()->json([
             'success' => true,
@@ -252,10 +256,13 @@ class B2cAuthController extends Controller
             'message' => 'OTP sent to your email and mobile. Verify to login.',
             'data' => [
                 'id' => $user->id,
+                'name' => $user->name,
                 'email' => $user->email,
                 'mobile' => $user->mobile,
                 'type' => PersonalAccessToken::TYPE_B2C,
                 'otp_type' => 'login',
+                'token' => $tokenPayload['token'],
+                'token_type' => 'Bearer',
             ],
         ]);
     }
@@ -383,6 +390,87 @@ class B2cAuthController extends Controller
                 'token' => $tokenPayload['token'],
                 'token_type' => 'Bearer',
             ],
+        ]);
+    }
+
+    /**
+     * POST /api/v1/b2c/connect
+     * Public "Connect with us" form — name, email, phone, message.
+     */
+    public function connectWithUs(Request $request): JsonResponse
+    {
+        if (!$request->filled('phone') && $request->filled('phone_number')) {
+            $request->merge(['phone' => $request->input('phone_number')]);
+        }
+        if (!$request->filled('message') && $request->filled('requirement')) {
+            $request->merge(['message' => $request->input('requirement')]);
+        }
+
+        $validated = $request->validate([
+            'name'    => ['required', 'string', 'max:150'],
+            'email'   => ['required', 'email', 'max:150'],
+            'phone'   => ['required', 'string', 'max:20'],
+            'message' => ['required', 'string', 'max:5000'],
+        ]);
+
+        try {
+            $row = B2cConnectRequest::query()->create([
+                'name'    => trim((string) $validated['name']),
+                'email'   => strtolower(trim((string) $validated['email'])),
+                'phone'   => trim((string) $validated['phone']),
+                'message' => trim((string) $validated['message']),
+                'status'  => 'new',
+                'source'  => 'website',
+            ]);
+        } catch (\Throwable $e) {
+            Log::error('b2c_connect_submit_failed', ['error' => $e->getMessage()]);
+
+            return response()->json([
+                'success' => false,
+                'message' => 'Unable to submit right now. Please try again.',
+                'data'    => null,
+            ], 500);
+        }
+
+        return response()->json([
+            'success' => true,
+            'message' => 'Thank you. We will connect with you shortly.',
+            'data'    => [
+                'id'    => (int) $row->id,
+                'name'  => (string) $row->name,
+                'email' => (string) $row->email,
+                'phone' => (string) $row->phone,
+            ],
+        ], 201);
+    }
+
+    /**
+     * POST /api/v1/b2c/logout
+     * Auth: Bearer token — revoke current Sanctum token.
+     */
+    public function logout(Request $request): JsonResponse
+    {
+        $user = $this->requireB2cUser($request);
+        if ($user instanceof JsonResponse) {
+            return $user;
+        }
+
+        $currentToken = $user->currentAccessToken();
+        if ($currentToken) {
+            $currentToken->delete();
+        } else {
+            $user->tokens()->delete();
+        }
+
+        if (Schema::connection($user->getConnectionName())->hasColumn($user->getTable(), 'current_session_token')) {
+            $user->forceFill(['current_session_token' => null])->save();
+        }
+
+        return response()->json([
+            'success' => true,
+            'error'   => false,
+            'message' => 'Logged out successfully.',
+            'data'    => null,
         ]);
     }
 
@@ -553,18 +641,31 @@ class B2cAuthController extends Controller
     }
 
     /**
-     * GET /api/v1/b2c/plans/{slug} or /api/v1/b2c/cart/plan/{slug}
+     * POST /api/v1/b2c/buy-now
+     * Auth required. Body: { "plan_id": 12 }
+     * Saves plan into carts/cart_items so GET /cart shows it.
      */
-    public function getPlanDetails(Request $request, string $slug = ''): JsonResponse
+    public function buyNow(Request $request): JsonResponse
     {
-        $planSlug = trim((string) ($slug !== '' ? $slug : $request->route('slug', $request->input('slug', ''))));
+        $user = $this->requireB2cUser($request);
+        if ($user instanceof JsonResponse) {
+            return $user;
+        }
+
+        $id = (int) $request->input('plan_id', $request->input('id', 0));
+        if ($id <= 0) {
+            return response()->json([
+                'success' => false,
+                'status'  => 'error',
+                'message' => 'plan_id is required.',
+            ], 422);
+        }
 
         $basePlan = Plan::query()
-            ->where(function ($q) use ($planSlug) {
-                $q->where('slug', $planSlug)
-                    ->orWhere('id', is_numeric($planSlug) ? (int) $planSlug : 0);
+            ->where('id', $id)
+            ->where(function ($q) {
+                $q->where('is_active', 1)->orWhere('status', 1);
             })
-            ->where('is_active', 1)
             ->first();
 
         if (!$basePlan) {
@@ -575,20 +676,14 @@ class B2cAuthController extends Controller
             ], 404);
         }
 
-        // Fetch duration variants
         $variants = Plan::query()
             ->where('name', $basePlan->name)
-            ->where('is_active', 1)
+            ->where(function ($q) {
+                $q->where('is_active', 1)->orWhere('status', 1);
+            })
             ->select([
-                'id',
-                'name',
-                'slug',
-                'billing_cycle',
-                'price',
-                'actual_price',
-                'discount_percentage',
-                'storage',
-                'customer_limit',
+                'id', 'name', 'slug', 'billing_cycle', 'price',
+                'actual_price', 'discount_percentage', 'storage',
             ])
             ->orderBy('id', 'asc')
             ->get();
@@ -610,32 +705,52 @@ class B2cAuthController extends Controller
             ];
         })->values();
 
-        // Default to 12 Month variant
-        $defaultVariant = $variants->first(static fn($v) => stripos($v->billing_cycle ?? '', '12') !== false) ?? $basePlan;
-        $defaultQuantity = max(1, (int) ($defaultVariant->customer_limit ?: 1));
-        $defaultUnitPrice = round((float) $defaultVariant->price, 2);
-        $defaultSubtotal = round($defaultUnitPrice * $defaultQuantity, 2);
+        // Prefer the clicked plan id; else 12-month variant
+        $defaultVariant = $variants->first(static fn ($v) => (int) $v->id === (int) $id)
+            ?? $variants->first(static fn ($v) => stripos((string) ($v->billing_cycle ?? ''), '12') !== false)
+            ?? $basePlan;
+
+        $qty = max(1, (int) $request->input('quantity', 1));
+        $duration = trim((string) $request->input('duration', ''));
+        if ($duration === '') {
+            $duration = (string) ($defaultVariant->billing_cycle ?: '12 Month');
+        }
+        $limit = max(1, (int) ($defaultVariant->customer_limit ?: 1));
+
+        $pricing = $this->buildB2cPricing($defaultVariant, $qty);
+        $cart = $this->upsertB2cCart(
+            $user,
+            $defaultVariant,
+            $qty,
+            $duration,
+            '',
+            '',
+            $pricing
+        );
+        $cartPayload = $this->formatB2cCartPayload($cart, $defaultVariant);
 
         return response()->json([
             'success' => true,
             'status'  => 'success',
+            'message' => 'Plan added to cart.',
             'data'    => [
                 'plan_id'          => (int) $defaultVariant->id,
+                'cart_id'          => (int) $cart->id,
                 'name'             => (string) $basePlan->name,
-                'slug'             => (string) $basePlan->slug,
                 'storage'          => (string) ($basePlan->storage ?? '1 TB'),
-                'default_duration' => (string) ($defaultVariant->billing_cycle ?: '12 Month'),
-                'default_quantity' => $defaultQuantity,
-                'price'            => $defaultUnitPrice,
+                'default_duration' => $duration,
+                'price'            => $pricing['unit_price'],
                 'durations'        => $durations,
+                'limit'            => $limit,
+                'cart'             => $cartPayload,
                 'order_summary'    => [
                     'item_name'       => (string) $basePlan->name,
                     'storage'         => (string) ($basePlan->storage ?? '1 TB'),
-                    'duration'        => (string) ($defaultVariant->billing_cycle ?: '12 Month'),
-                    'quantity'        => $defaultQuantity,
-                    'quantity_label'  => "- {$defaultQuantity} Mailbox",
-                    'unit_price'      => $defaultUnitPrice,
-                    'subtotal'        => $defaultSubtotal,
+                    'duration'        => $duration,
+                    'quantity'        => $qty,
+                    'quantity_label'  => "- {$qty} Mailbox",
+                    'unit_price'      => $pricing['unit_price'],
+                    'subtotal'        => $pricing['subtotal'],
                     'tax_note'        => 'GST calculated at checkout',
                     'guarantee_badge' => '30 days money back guarantee',
                     'currency'        => 'INR',
@@ -646,26 +761,53 @@ class B2cAuthController extends Controller
     }
 
     /**
-     * Alias for getPlanDetails
+     * @deprecated Use buyNow($id) — kept for any old callers
      */
-    public function slugCheck(Request $request, string $slug = ''): JsonResponse
+    public function getPlanDetails(Request $request, string $slug = ''): JsonResponse
     {
-        return $this->getPlanDetails($request, $slug);
+        $planSlug = trim((string) ($slug !== '' ? $slug : $request->route('slug', $request->input('slug', $request->input('id', '')))));
+
+        if (is_numeric($planSlug)) {
+            $request->merge(['plan_id' => (int) $planSlug]);
+            return $this->buyNow($request);
+        }
+
+        $basePlan = Plan::query()
+            ->where('slug', $planSlug)
+            ->where(function ($q) {
+                $q->where('is_active', 1)->orWhere('status', 1);
+            })
+            ->first();
+
+        if (!$basePlan) {
+            return response()->json([
+                'success' => false,
+                'status'  => 'error',
+                'message' => 'Plan not found.',
+            ], 404);
+        }
+
+        $request->merge(['plan_id' => (int) $basePlan->id]);
+        return $this->buyNow($request);
     }
 
     /**
-     * POST /api/v1/b2c/checkout/calculate or /api/v1/b2c/cart/calculate
-     * Recalculates Order Summary for 1 Plan (Strictly 12 Months)
-     */
-    /**
-     * POST /api/v1/b2c/checkout/calculate or /api/v1/b2c/cart/calculate
-     * Recalculates Order Summary strictly using plan_id and quantity (12 Months duration)
+     * POST /api/v1/b2c/checkout/calculate or /api/v1/b2c/cart-update
+     * Upserts B2C cart (carts table) — does NOT create an Order / order_no.
      */
     public function calculateSummary(Request $request): JsonResponse
     {
+        $user = $this->requireB2cUser($request);
+        if ($user instanceof JsonResponse) {
+            return $user;
+        }
+
         $validator = Validator::make($request->all(), [
-            'plan_id'  => ['required', 'integer'],
-            'quantity' => ['required', 'integer', 'min:1'],
+            'plan_id'     => ['required', 'integer'],
+            'quantity'    => ['required', 'integer', 'min:1'],
+            'duration'    => ['nullable', 'string', 'max:50'],
+            'domain_name' => ['nullable', 'string', 'max:255'],
+            'promo_code'  => ['nullable', 'string', 'max:50'],
         ]);
 
         if ($validator->fails()) {
@@ -679,7 +821,6 @@ class B2cAuthController extends Controller
         $planId   = (int) $request->input('plan_id');
         $quantity = (int) $request->input('quantity', 1);
 
-        // 1. Fetch the selected plan
         $plan = Plan::query()->find($planId);
         if (!$plan) {
             return response()->json([
@@ -688,40 +829,42 @@ class B2cAuthController extends Controller
             ], 404);
         }
 
-        // 2. Base price calculation (strictly for 12 months)
-        $annualPricePerUnit = (float) ($plan->annual_price ?? $plan->price ?? 0);
-        $subtotal = round($annualPricePerUnit * $quantity, 2);
+        $duration = trim((string) $request->input('duration', ''));
+        if ($duration === '') {
+            $duration = (string) ($plan->billing_cycle ?: '12 Month');
+        }
 
-        // 3. Tax calculation (Standard 18% GST: 9% CGST + 9% SGST)
-        $taxableAmount = $subtotal;
-        $cgstAmount    = round($taxableAmount * 0.09, 2);
-        $sgstAmount    = round($taxableAmount * 0.09, 2);
-        $totalTax      = round($cgstAmount + $sgstAmount, 2);
-        $totalPayable  = round($taxableAmount + $totalTax, 2);
+        $domainName = strtolower(trim((string) $request->input('domain_name', '')));
+        $promoCode  = strtoupper(trim((string) $request->input('promo_code', '')));
+
+        $pricing = $this->buildB2cPricing($plan, $quantity, $promoCode);
+        $cart = $this->upsertB2cCart($user, $plan, $quantity, $duration, $domainName, $promoCode, $pricing);
 
         return response()->json([
             'success' => true,
-            'message' => 'Summary calculated successfully.',
+            'message' => 'Cart updated successfully.',
             'data'    => [
+                'cart' => $this->formatB2cCartPayload($cart, $plan),
                 'plan' => [
                     'id'                  => $plan->id,
                     'name'                => $plan->name,
-                    'billing_period'      => '12 Months',
+                    'billing_period'      => $duration,
                     'duration_months'     => self::DURATION_MONTHS,
                     'quantity'            => $quantity,
-                    'unit_price_per_year' => $annualPricePerUnit,
-                    'total_price'         => $subtotal,
+                    'unit_price_per_year' => $pricing['unit_price'],
+                    'total_price'         => $pricing['subtotal'],
                 ],
                 'pricing_summary' => [
-                    'subtotal'       => $subtotal,
-                    'taxable_amount' => $taxableAmount,
+                    'subtotal'       => $pricing['subtotal'],
+                    'discount_amount'=> $pricing['discount_amount'],
+                    'taxable_amount' => $pricing['taxable_amount'],
                     'tax_breakdown'  => [
-                        'cgst_amount' => $cgstAmount,
-                        'sgst_amount' => $sgstAmount,
+                        'cgst_amount' => $pricing['cgst_amount'],
+                        'sgst_amount' => $pricing['sgst_amount'],
                         'igst_amount' => 0.00,
-                        'total_tax'   => $totalTax,
+                        'total_tax'   => $pricing['gst_amount'],
                     ],
-                    'total_amount'   => $totalPayable,
+                    'total_amount'   => $pricing['total_amount'],
                     'currency'       => 'INR',
                 ],
             ],
@@ -754,13 +897,20 @@ class B2cAuthController extends Controller
 
     /**
      * POST /api/v1/b2c/checkout/b2c-order or /api/v1/b2c/checkout/initiate
+     * Creates Order + order_no from cart and starts Razorpay — only at payment step.
      */
     public function processB2cCheckout(Request $request): JsonResponse
     {
+        $user = $this->requireB2cUser($request);
+        if ($user instanceof JsonResponse) {
+            return $user;
+        }
+
         $validated = $request->validate([
-            'plan_id'         => ['required', 'integer'],
+            'cart_id'         => ['nullable', 'integer', 'min:1'],
+            'plan_id'         => ['nullable', 'integer'],
             'domain_name'     => ['required', 'string', 'max:255'],
-            'quantity'        => ['required', 'integer', 'min:1'],
+            'quantity'        => ['nullable', 'integer', 'min:1'],
             'duration'        => ['nullable', 'string', 'max:50'],
             'full_name'       => ['required', 'string', 'max:150'],
             'email'           => ['required', 'email', 'max:150'],
@@ -772,7 +922,20 @@ class B2cAuthController extends Controller
             'promo_code'      => ['nullable', 'string', 'max:50'],
         ]);
 
-        $plan = Plan::query()->where('is_active', 1)->find((int) $validated['plan_id']);
+        $cart = $this->findOpenB2cCart((int) $user->id, (int) ($validated['cart_id'] ?? 0));
+        if (!$cart) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Cart is empty. Add a plan via cart-update before payment.',
+            ], 422);
+        }
+
+        $cartLine = $this->b2cCartLine($cart);
+        $planId = (int) ($validated['plan_id'] ?? $cartLine->plan_id ?? 0);
+        $plan = Plan::query()->where(function ($q) {
+            $q->where('is_active', 1)->orWhere('status', 1);
+        })->find($planId);
+
         if (!$plan) {
             return response()->json([
                 'success' => false,
@@ -786,67 +949,56 @@ class B2cAuthController extends Controller
         $companyAddress = $hasCompany ? trim((string) $validated['company_address']) : null;
 
         try {
-            $user = B2cUser::query()->where('email', strtolower(trim($validated['email'])))->first();
-
-            $userData = [
+            $user->update(array_filter([
                 'name'            => trim($validated['full_name']),
                 'mobile'          => trim($validated['phone_number']),
                 'gstin'           => $gstin,
                 'company_name'    => $companyName,
                 'company_address' => $companyAddress,
                 'status'          => 1,
-            ];
-
-            if ($user) {
-                $user->update(array_filter($userData, static fn($v) => !is_null($v)));
-            } else {
-                $userData['email'] = strtolower(trim($validated['email']));
-                $user = B2cUser::query()->create($userData);
-            }
+            ], static fn ($v) => !is_null($v)));
         } catch (\Throwable $e) {
-            Log::error('b2c_user_creation_failed', ['error' => $e->getMessage()]);
+            Log::error('b2c_user_update_failed', ['error' => $e->getMessage()]);
             return response()->json([
                 'success' => false,
-                'message' => 'Failed to process user profile. ' . $e->getMessage(),
+                'message' => 'Failed to update user profile. ' . $e->getMessage(),
             ], 500);
         }
 
-        $quantity       = max(1, (int) $validated['quantity']);
-        $unitPrice      = round((float) $plan->price, 2);
-        $subtotal       = round($unitPrice * $quantity, 2);
-        $discountAmount = 0.00;
-
-        $promoCode = strtoupper(trim((string) ($validated['promo_code'] ?? '')));
-        if ($promoCode !== '') {
-            $promo = Promocode::query()
-                ->whereRaw('UPPER(TRIM(code)) = ?', [$promoCode])
-                ->where('status', 1)
-                ->first();
-            if ($promo) {
-                $discountPercent = (float) ($promo->discount_percent ?? $promo->discount ?? 0);
-                if ($discountPercent > 0) {
-                    $discountAmount = round(($subtotal * $discountPercent) / 100, 2);
-                }
-            }
+        $quantity = max(1, (int) ($validated['quantity'] ?? $cartLine->licenses ?? 1));
+        $durationLabel = trim((string) ($validated['duration'] ?? ''));
+        if ($durationLabel === '') {
+            $durationLabel = $this->durationFromCartItemType((string) ($cart->item_type ?? ''))
+                ?: (string) ($plan->billing_cycle ?? '12 Month');
         }
+        $domainName = strtolower(trim((string) $validated['domain_name']));
+        $promoCode = strtoupper(trim((string) ($validated['promo_code'] ?? $cart->coupon ?? $cart->coupen ?? '')));
 
-        $taxableAmount = max(0, round($subtotal - $discountAmount, 2));
-        $applyGst      = true;
-        $gstRate       = 18.00;
-        $gstAmount     = round(($taxableAmount * $gstRate) / 100, 2);
-        $totalAmount   = round($taxableAmount + $gstAmount, 2);
+        $pricing = $this->buildB2cPricing($plan, $quantity, $promoCode);
+        $cart = $this->upsertB2cCart($user, $plan, $quantity, $durationLabel, $domainName, $promoCode, $pricing);
 
-        $durationLabel = !empty($validated['duration']) ? $validated['duration'] : ($plan->billing_cycle ?? '12 Month');
-        $startDate     = Carbon::now()->startOfDay()->toDateString();
-        $months        = preg_match('/\d+/', $durationLabel, $m) ? (int) $m[0] : 12;
-        $endDate       = Carbon::parse($startDate)->addMonths($months)->toDateString();
+        $startDate = Carbon::now()->startOfDay()->toDateString();
+        $months = preg_match('/\d+/', $durationLabel, $m) ? (int) $m[0] : 12;
+        if (stripos($durationLabel, 'year') !== false && $months < 12) {
+            $months = 12;
+        }
+        $endDate = Carbon::parse($startDate)->addMonths($months)->toDateString();
 
         try {
             $order = DB::connection('pgsql_billing')->transaction(function () use (
-                $validated, $user, $plan, $unitPrice, $quantity, $durationLabel,
-                $subtotal, $discountAmount, $applyGst, $gstRate, $gstAmount, 
-                $totalAmount, $startDate, $endDate
+                $validated, $user, $plan, $cart, $pricing, $quantity, $durationLabel,
+                $domainName, $promoCode, $startDate, $endDate
             ) {
+                // Legacy draft rows in orders.in_cart — abandon (cart lives in carts now)
+                Order::query()
+                    ->where('order_type', 'b2c')
+                    ->where('status', 'in_cart')
+                    ->where('user_id', (int) $user->id)
+                    ->update([
+                        'status' => 'abandoned',
+                        'updated_at' => now(),
+                    ]);
+
                 $identifiers = $this->nextOrderIdentifiers();
 
                 $order = Order::query()->create([
@@ -855,22 +1007,22 @@ class B2cAuthController extends Controller
                     'user_id'                 => $user->id,
                     'partner_id'              => null,
                     'plan_id'                 => $plan->id,
-                    'domain_name'             => strtolower(trim($validated['domain_name'])),
-                    'price'                   => $unitPrice,
+                    'domain_name'             => $domainName,
+                    'price'                   => $pricing['unit_price'],
                     'quantity'                => $quantity,
                     'duration'                => $durationLabel,
-                    'subtotal'                => $subtotal,
-                    'discount_amount'         => $discountAmount,
-                    'promo_code'              => $validated['promo_code'] ?? null,
-                    'apply_gst'               => $applyGst ? 1 : 0,
-                    'gst_rate'                => $gstRate,
-                    'gst_amount'              => $gstAmount,
-                    'tax_amount'              => $gstAmount,
-                    'total_amount'            => $totalAmount,
+                    'subtotal'                => $pricing['subtotal'],
+                    'discount_amount'         => $pricing['discount_amount'],
+                    'promo_code'              => $promoCode !== '' ? $promoCode : null,
+                    'apply_gst'               => 1,
+                    'gst_rate'                => 18.00,
+                    'gst_amount'              => $pricing['gst_amount'],
+                    'tax_amount'              => $pricing['gst_amount'],
+                    'total_amount'            => $pricing['total_amount'],
                     'subscription_start_date' => $startDate,
                     'subscription_end_date'   => $endDate,
                     'renewal_at'              => $endDate,
-                    'status'                  => 'in_cart',
+                    'status'                  => 'pending',
                     'order_type'              => 'b2c',
                     'order_category'          => 'domain_email',
                     'order_note'              => "Direct B2C Checkout: {$validated['full_name']} ({$validated['phone_number']})",
@@ -881,11 +1033,11 @@ class B2cAuthController extends Controller
                     'plan_id'                 => $plan->id,
                     'item_name'               => (string) ($plan->name ?? 'Plan'),
                     'quantity'                => $quantity,
-                    'unit_price'              => $unitPrice,
-                    'discount_amount'         => $discountAmount,
-                    'tax_rate'                => $gstRate,
-                    'tax_amount'              => $gstAmount,
-                    'total_amount'            => $totalAmount,
+                    'unit_price'              => $pricing['unit_price'],
+                    'discount_amount'         => $pricing['discount_amount'],
+                    'tax_rate'                => 18.00,
+                    'tax_amount'              => $pricing['gst_amount'],
+                    'total_amount'            => $pricing['total_amount'],
                     'subscription_start_date' => $startDate,
                     'subscription_end_date'   => $endDate,
                 ]);
@@ -893,13 +1045,16 @@ class B2cAuthController extends Controller
                 $orderItem->subscription_id = 'SUB-' . str_pad((string) $orderItem->id, 6, '0', STR_PAD_LEFT);
                 $orderItem->save();
 
+                $cart->status = Cart::STATUS_CONVERTED;
+                $cart->order_id = $order->id;
+                $cart->save();
+
                 return $order;
             });
 
-            // Initiate Razorpay Order
             $razorpayOrder = null;
             $razorpayKey = '';
-            $razorpayAmountPaise = (int) round($totalAmount * 100);
+            $razorpayAmountPaise = (int) round((float) $order->total_amount * 100);
 
             try {
                 $candidates = class_exists(PvSetting::class) && method_exists(PvSetting::class, 'razorpayCredentialCandidates')
@@ -921,6 +1076,7 @@ class B2cAuthController extends Controller
                                 'order_no'    => (string) $order->order_no,
                                 'domain_name' => (string) $order->domain_name,
                                 'email'       => (string) $user->email,
+                                'cart_id'     => (string) $cart->id,
                             ],
                         ]);
 
@@ -939,9 +1095,7 @@ class B2cAuthController extends Controller
                 }
 
                 if ($razorpayOrder && !empty($razorpayOrder['id'])) {
-                    $order->update([
-                        'razorpay_order_id' => $razorpayOrder['id'],
-                    ]);
+                    $order->update(['razorpay_order_id' => $razorpayOrder['id']]);
                 }
             } catch (\Throwable $e) {
                 Log::error('b2c_razorpay_order_exception', [
@@ -949,7 +1103,6 @@ class B2cAuthController extends Controller
                     'error'    => $e->getMessage(),
                 ]);
             }
-
         } catch (\Throwable $e) {
             Log::error('b2c_order_creation_failed', ['error' => $e->getMessage()]);
             return response()->json([
@@ -960,9 +1113,10 @@ class B2cAuthController extends Controller
 
         return response()->json([
             'success' => true,
-            'status'  => 'in_cart',
-            'message' => 'Order created in cart. Proceed with Razorpay payment.',
+            'status'  => 'pending',
+            'message' => 'Order created. Proceed with Razorpay payment.',
             'data'    => [
+                'cart_id'      => $cart->id,
                 'order_id'     => $order->id,
                 'order_no'     => $order->order_no,
                 'user_id'      => $user->id,
@@ -972,7 +1126,7 @@ class B2cAuthController extends Controller
                 'subtotal'     => (float) $order->subtotal,
                 'gst_amount'   => (float) $order->gst_amount,
                 'total_amount' => (float) $order->total_amount,
-                'status'       => 'in_cart',
+                'status'       => 'pending',
                 'razorpay'     => [
                     'key'         => $razorpayKey,
                     'order_id'    => $razorpayOrder['id'] ?? null,
@@ -990,7 +1144,7 @@ class B2cAuthController extends Controller
                         'order_no' => (string) $order->order_no,
                     ],
                 ],
-            ]
+            ],
         ], 201);
     }
 
@@ -1066,18 +1220,17 @@ class B2cAuthController extends Controller
             ], 200);
         }
 
-        $order->update([
-            'status' => 'in_cart',
-        ]);
+        $this->reopenB2cCartFromOrder($order);
+        $order->update(['status' => 'abandoned']);
 
         return response()->json([
             'success' => false,
-            'status'  => 'in_cart',
-            'message' => 'Payment verification failed. Your order remains saved in your cart.',
+            'status'  => 'cart',
+            'message' => 'Payment verification failed. Item restored to cart.',
             'data'    => [
                 'order_id' => $order->id,
                 'order_no' => $order->order_no,
-                'status'   => 'in_cart',
+                'status'   => 'abandoned',
             ],
         ], 422);
     }
@@ -1086,18 +1239,21 @@ class B2cAuthController extends Controller
     {
         $orderId = (int) $request->input('order_id');
         $order = Order::query()->find($orderId);
+        $cartId = null;
 
         if ($order) {
-            $order->update(['status' => 'in_cart']);
+            $cart = $this->reopenB2cCartFromOrder($order);
+            $cartId = $cart?->id;
+            $order->update(['status' => 'abandoned']);
         }
 
         return response()->json([
             'success' => true,
-            'status'  => 'in_cart',
+            'status'  => 'cart',
             'message' => 'Payment was cancelled or failed. Your item is saved in your cart.',
             'data'    => [
+                'cart_id'  => $cartId,
                 'order_id' => $order?->id,
-                'order_no' => $order?->order_no,
                 'status'   => 'in_cart',
             ],
         ], 200);
@@ -1105,61 +1261,661 @@ class B2cAuthController extends Controller
 
     /**
      * GET /api/v1/b2c/cart
+     * Auth: Bearer token — returns carts table payload (no order_no).
      */
     public function getCart(Request $request): JsonResponse
     {
-        $email = strtolower(trim((string) $request->input('email', $request->query('email', ''))));
-        $userId = (int) $request->input('user_id', $request->query('user_id', 0));
-
-        $query = Order::query()
-            ->with(['orderItems'])
-            ->where('order_type', 'b2c')
-            ->where('status', 'in_cart');
-
-        if ($userId > 0) {
-            $query->where('user_id', $userId);
-        } elseif ($email !== '') {
-            $user = B2cUser::query()->where('email', $email)->first();
-            if ($user) {
-                $query->where('user_id', $user->id);
-            } else {
-                return response()->json([
-                    'success' => true,
-                    'status'  => 'success',
-                    'data'    => [],
-                    'count'   => 0,
-                ]);
-            }
-        } else {
-            return response()->json([
-                'success' => false,
-                'message' => 'email or user_id is required to fetch cart.',
-            ], 422);
+        $user = $this->requireB2cUser($request);
+        if ($user instanceof JsonResponse) {
+            return $user;
         }
 
-        $orders = $query->orderByDesc('id')->get();
+        $cart = $this->findOpenB2cCart((int) $user->id);
+        if (!$cart) {
+            return response()->json([
+                'success' => true,
+                'status'  => 'success',
+                'data'    => [],
+                'count'   => 0,
+            ]);
+        }
 
-        $cartItems = $orders->map(static function ($ord) {
-            return [
-                'order_id'     => $ord->id,
-                'order_no'     => $ord->order_no,
-                'domain_name'  => $ord->domain_name,
-                'duration'     => $ord->duration,
-                'quantity'     => $ord->quantity,
-                'unit_price'   => (float) $ord->price,
-                'subtotal'     => (float) $ord->subtotal,
-                'gst_amount'   => (float) $ord->gst_amount,
-                'total_amount' => (float) $ord->total_amount,
-                'status'       => 'in_cart',
-                'created_at'   => optional($ord->created_at)->toDateTimeString(),
-            ];
-        });
+        $cart->loadMissing('items');
+        $line = $this->b2cCartLine($cart);
+        $plan = Plan::query()->find((int) ($line->plan_id ?? 0));
+        $payload = $this->formatB2cCartPayload($cart, $plan);
 
         return response()->json([
             'success' => true,
             'status'  => 'success',
-            'data'    => $cartItems,
-            'count'   => $cartItems->count(),
+            'data'    => [$payload],
+            'count'   => 1,
         ]);
+    }
+
+    /**
+     * GET /api/v1/b2c/checkout
+     * Auth: Bearer token — cart + prefilled user for checkout step (no order_no).
+     */
+    public function getCheckout(Request $request): JsonResponse
+    {
+        $user = $this->requireB2cUser($request);
+        if ($user instanceof JsonResponse) {
+            return $user;
+        }
+
+        $cart = $this->findOpenB2cCart((int) $user->id);
+        if (!$cart) {
+            return response()->json([
+                'success' => false,
+                'status'  => 'empty',
+                'message' => 'Cart is empty. Add a plan before checkout.',
+                'data'    => null,
+            ], 404);
+        }
+
+        $cart->loadMissing('items');
+        $line = $this->b2cCartLine($cart);
+        $plan = Plan::query()->find((int) ($line->plan_id ?? 0));
+        $cartPayload = $this->formatB2cCartPayload($cart, $plan);
+
+        $hasCompany = trim((string) ($user->company_name ?? '')) !== ''
+            || trim((string) ($user->gstin ?? '')) !== '';
+
+        return response()->json([
+            'success' => true,
+            'status'  => 'success',
+            'message' => 'Checkout loaded.',
+            'data'    => [
+                'step' => 'checkout',
+                'cart' => $cartPayload,
+                'user' => [
+                    'id'              => (int) $user->id,
+                    'full_name'       => (string) ($user->name ?? ''),
+                    'email'           => (string) ($user->email ?? ''),
+                    'phone_number'    => (string) ($user->mobile ?? ''),
+                    'add_company'     => $hasCompany,
+                    'gstin'           => (string) ($user->gstin ?? ''),
+                    'company_name'    => (string) ($user->company_name ?? ''),
+                    'company_address' => (string) ($user->company_address ?? ''),
+                ],
+                'order_summary' => [
+                    'item_name'       => $cartPayload['plan_name'] ?? '',
+                    'storage'         => $cartPayload['storage'] ?? '',
+                    'duration'        => $cartPayload['duration'] ?? '',
+                    'quantity'        => $cartPayload['quantity'] ?? 1,
+                    'quantity_label'  => $cartPayload['quantity_label'] ?? '',
+                    'unit_price'      => $cartPayload['unit_price'] ?? 0,
+                    'subtotal'        => $cartPayload['subtotal'] ?? 0,
+                    'discount_amount' => $cartPayload['discount_amount'] ?? 0,
+                    'gst_amount'      => $cartPayload['gst_amount'] ?? 0,
+                    'total_amount'    => $cartPayload['total_amount'] ?? 0,
+                    'tax_note'        => 'Taxes (GST 18%) calculated at payment',
+                    'currency'        => 'INR',
+                    'currency_symbol' => '₹',
+                    'guarantee_badge' => '30 days money back guarantee',
+                ],
+            ],
+        ]);
+    }
+
+    /**
+     * POST /api/v1/b2c/checkout/update
+     * Auth: Bearer token — update domain + checkout user fields on open cart.
+     * Body: domain_name, name/full_name, email, phone/phone_number, gstin
+     */
+    public function updateCheckout(Request $request): JsonResponse
+    {
+        $user = $this->requireB2cUser($request);
+        if ($user instanceof JsonResponse) {
+            return $user;
+        }
+
+        // Aliases: name → full_name, phone → phone_number
+        if (!$request->filled('full_name') && $request->filled('name')) {
+            $request->merge(['full_name' => $request->input('name')]);
+        }
+        if (!$request->filled('phone_number') && $request->filled('phone')) {
+            $request->merge(['phone_number' => $request->input('phone')]);
+        }
+
+        $validated = $request->validate([
+            'domain_name'     => ['nullable', 'string', 'max:255'],
+            'cart_id'         => ['nullable', 'integer', 'min:1'],
+            'full_name'       => ['nullable', 'string', 'max:150'],
+            'name'            => ['nullable', 'string', 'max:150'],
+            'email'           => ['nullable', 'email', 'max:150'],
+            'phone_number'    => ['nullable', 'string', 'max:20'],
+            'phone'           => ['nullable', 'string', 'max:20'],
+            'gstin'           => ['nullable', 'string', 'max:15'],
+            'company_name'    => ['nullable', 'string', 'max:255'],
+            'company_address' => ['nullable', 'string'],
+            'add_company'     => ['nullable', 'boolean'],
+        ]);
+
+        $cart = $this->findOpenB2cCart((int) $user->id, (int) ($validated['cart_id'] ?? 0));
+        if (!$cart) {
+            return response()->json([
+                'success' => false,
+                'status'  => 'empty',
+                'message' => 'Cart is empty. Add a plan before checkout.',
+                'data'    => null,
+            ], 404);
+        }
+
+        $domainProvided = array_key_exists('domain_name', $validated) && $validated['domain_name'] !== null;
+        if ($domainProvided) {
+            $domainName = strtolower(trim((string) $validated['domain_name']));
+            $domainName = preg_replace('#^https?://#i', '', $domainName) ?? $domainName;
+            $domainName = rtrim($domainName, '/');
+
+            if ($domainName !== '' && !preg_match('/^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/i', $domainName)) {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Enter a valid domain name (e.g. example.com).',
+                    'data'    => null,
+                ], 422);
+            }
+
+            if ($this->cartsHasColumn('domain_name')) {
+                $cart->domain_name = $domainName !== '' ? $domainName : null;
+                $cart->save();
+            }
+        }
+
+        $fullName = trim((string) ($validated['full_name'] ?? $validated['name'] ?? ''));
+        $email = strtolower(trim((string) ($validated['email'] ?? '')));
+        $phone = trim((string) ($validated['phone_number'] ?? $validated['phone'] ?? ''));
+        $gstin = strtoupper(trim((string) ($validated['gstin'] ?? '')));
+        $companyName = trim((string) ($validated['company_name'] ?? ''));
+        $companyAddress = trim((string) ($validated['company_address'] ?? ''));
+
+        $profile = [];
+        if ($fullName !== '') {
+            $profile['name'] = $fullName;
+        }
+        if ($email !== '') {
+            $profile['email'] = $email;
+        }
+        if ($phone !== '') {
+            $profile['mobile'] = $phone;
+        }
+        if (array_key_exists('gstin', $validated)) {
+            $profile['gstin'] = $gstin !== '' ? $gstin : null;
+        }
+        if (array_key_exists('company_name', $validated) || $companyName !== '') {
+            $profile['company_name'] = $companyName !== '' ? $companyName : null;
+        }
+        if (array_key_exists('company_address', $validated) || $companyAddress !== '') {
+            $profile['company_address'] = $companyAddress !== '' ? $companyAddress : null;
+        }
+
+        if ($profile !== []) {
+            $user->update($profile);
+            $user->refresh();
+        }
+
+        $cart->loadMissing('items');
+        $line = $this->b2cCartLine($cart);
+        $plan = Plan::query()->find((int) ($line->plan_id ?? 0));
+        $cartPayload = $this->formatB2cCartPayload($cart->fresh(), $plan);
+
+        $hasCompany = trim((string) ($user->company_name ?? '')) !== ''
+            || trim((string) ($user->gstin ?? '')) !== '';
+
+        return response()->json([
+            'success' => true,
+            'status'  => 'success',
+            'message' => 'Checkout updated.',
+            'data'    => [
+                'step' => 'checkout',
+                'cart' => $cartPayload,
+                'user' => [
+                    'id'              => (int) $user->id,
+                    'full_name'       => (string) ($user->name ?? ''),
+                    'name'            => (string) ($user->name ?? ''),
+                    'email'           => (string) ($user->email ?? ''),
+                    'phone_number'    => (string) ($user->mobile ?? ''),
+                    'phone'           => (string) ($user->mobile ?? ''),
+                    'add_company'     => $hasCompany,
+                    'gstin'           => (string) ($user->gstin ?? ''),
+                    'company_name'    => (string) ($user->company_name ?? ''),
+                    'company_address' => (string) ($user->company_address ?? ''),
+                ],
+                'order_summary' => [
+                    'item_name'       => $cartPayload['plan_name'] ?? '',
+                    'storage'         => $cartPayload['storage'] ?? '',
+                    'duration'        => $cartPayload['duration'] ?? '',
+                    'quantity'        => $cartPayload['quantity'] ?? 1,
+                    'quantity_label'  => $cartPayload['quantity_label'] ?? '',
+                    'unit_price'      => $cartPayload['unit_price'] ?? 0,
+                    'subtotal'        => $cartPayload['subtotal'] ?? 0,
+                    'discount_amount' => $cartPayload['discount_amount'] ?? 0,
+                    'gst_amount'      => $cartPayload['gst_amount'] ?? 0,
+                    'total_amount'    => $cartPayload['total_amount'] ?? 0,
+                    'tax_note'        => 'Taxes (GST 18%) calculated at payment',
+                    'currency'        => 'INR',
+                    'currency_symbol' => '₹',
+                    'guarantee_badge' => '30 days money back guarantee',
+                ],
+            ],
+        ]);
+    }
+
+    /**
+     * POST /api/v1/b2c/apply-coupon
+     * Body: { "coupon_code": "SAVE10" } or { "promo_code": "SAVE10" }
+     */
+    public function applyCoupon(Request $request): JsonResponse
+    {
+        $user = $this->requireB2cUser($request);
+        if ($user instanceof JsonResponse) {
+            return $user;
+        }
+
+        if (!$request->filled('coupon_code') && $request->filled('promo_code')) {
+            $request->merge(['coupon_code' => $request->input('promo_code')]);
+        }
+        if (!$request->filled('coupon_code') && $request->filled('coupon')) {
+            $request->merge(['coupon_code' => $request->input('coupon')]);
+        }
+
+        $validated = $request->validate([
+            'coupon_code' => ['required', 'string', 'max:50'],
+            'cart_id'     => ['nullable', 'integer', 'min:1'],
+        ]);
+
+        $promoCode = strtoupper(trim((string) $validated['coupon_code']));
+        $promo = Promocode::query()
+            ->active()
+            ->whereRaw('UPPER(TRIM(code)) = ?', [$promoCode])
+            ->first();
+
+        if (!$promo) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Invalid or inactive coupon code.',
+                'data'    => null,
+            ], 422);
+        }
+
+        $today = Carbon::now()->startOfDay();
+        if ($promo->start_date && $today->lt(Carbon::parse($promo->start_date)->startOfDay())) {
+            return response()->json([
+                'success' => false,
+                'message' => 'This coupon is not active yet.',
+                'data'    => null,
+            ], 422);
+        }
+        if ($promo->end_date && $today->gt(Carbon::parse($promo->end_date)->endOfDay())) {
+            return response()->json([
+                'success' => false,
+                'message' => 'This coupon has expired.',
+                'data'    => null,
+            ], 422);
+        }
+
+        $discountPercent = (float) ($promo->discount_percent ?? 0);
+        if ($discountPercent <= 0) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Coupon has no discount configured.',
+                'data'    => null,
+            ], 422);
+        }
+
+        $result = $this->repriceOpenB2cCart($user, $promoCode, (int) ($validated['cart_id'] ?? 0));
+        if ($result instanceof JsonResponse) {
+            return $result;
+        }
+
+        return response()->json([
+            'success' => true,
+            'message' => 'Coupon applied successfully.',
+            'data'    => array_merge($result, [
+                'coupon' => [
+                    'code'              => $promoCode,
+                    'discount_percent'  => $discountPercent,
+                    'discount_amount'   => $result['cart']['discount_amount'] ?? 0,
+                ],
+            ]),
+        ]);
+    }
+
+    /**
+     * POST /api/v1/b2c/remove-coupon
+     */
+    public function removeCoupon(Request $request): JsonResponse
+    {
+        $user = $this->requireB2cUser($request);
+        if ($user instanceof JsonResponse) {
+            return $user;
+        }
+
+        $validated = $request->validate([
+            'cart_id' => ['nullable', 'integer', 'min:1'],
+        ]);
+
+        $result = $this->repriceOpenB2cCart($user, '', (int) ($validated['cart_id'] ?? 0));
+        if ($result instanceof JsonResponse) {
+            return $result;
+        }
+
+        return response()->json([
+            'success' => true,
+            'message' => 'Coupon removed.',
+            'data'    => $result,
+        ]);
+    }
+
+    /**
+     * Reprice open B2C cart with/without coupon. Returns payload array or JsonResponse error.
+     *
+     * @return array{cart:array,order_summary:array}|JsonResponse
+     */
+    private function repriceOpenB2cCart(B2cUser $user, string $promoCode, int $cartId = 0)
+    {
+        $cart = $this->findOpenB2cCart((int) $user->id, $cartId);
+        if (!$cart) {
+            return response()->json([
+                'success' => false,
+                'status'  => 'empty',
+                'message' => 'Cart is empty. Add a plan before applying coupon.',
+                'data'    => null,
+            ], 404);
+        }
+
+        $cart->loadMissing('items');
+        $line = $this->b2cCartLine($cart);
+        $plan = Plan::query()->find((int) ($line->plan_id ?? 0));
+        if (!$plan) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Cart plan not found.',
+                'data'    => null,
+            ], 404);
+        }
+
+        $quantity = max(1, (int) ($line->licenses ?? 1));
+        $duration = $this->durationFromCartItemType((string) ($cart->item_type ?? ''))
+            ?: (string) ($plan->billing_cycle ?? '12 Month');
+        $domainName = (string) ($cart->domain_name ?? '');
+
+        $pricing = $this->buildB2cPricing($plan, $quantity, $promoCode);
+        $cart = $this->upsertB2cCart($user, $plan, $quantity, $duration, $domainName, $promoCode, $pricing);
+        $cartPayload = $this->formatB2cCartPayload($cart, $plan);
+
+        return [
+            'cart' => $cartPayload,
+            'order_summary' => [
+                'item_name'       => $cartPayload['plan_name'] ?? '',
+                'storage'         => $cartPayload['storage'] ?? '',
+                'duration'        => $cartPayload['duration'] ?? '',
+                'quantity'        => $cartPayload['quantity'] ?? 1,
+                'quantity_label'  => $cartPayload['quantity_label'] ?? '',
+                'unit_price'      => $cartPayload['unit_price'] ?? 0,
+                'subtotal'        => $cartPayload['subtotal'] ?? 0,
+                'discount_amount' => $cartPayload['discount_amount'] ?? 0,
+                'gst_amount'      => $cartPayload['gst_amount'] ?? 0,
+                'total_amount'    => $cartPayload['total_amount'] ?? 0,
+                'promo_code'      => $cartPayload['promo_code'] ?? '',
+                'tax_note'        => 'Taxes (GST 18%) calculated at payment',
+                'currency'        => 'INR',
+                'currency_symbol' => '₹',
+            ],
+        ];
+    }
+
+    /**
+     * @return B2cUser|JsonResponse
+     */
+    private function requireB2cUser(Request $request)
+    {
+        $user = $request->user();
+        if (!$user instanceof B2cUser) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Unauthenticated. Please login with a B2C account.',
+                'data'    => null,
+            ], 401);
+        }
+
+        return $user;
+    }
+
+    private function findOpenB2cCart(int $b2cUserId, int $cartId = 0): ?Cart
+    {
+        $query = Cart::query()->forB2cUser($b2cUserId)->openB2cCart()->orderByDesc('id');
+        if ($cartId > 0) {
+            $query->where('id', $cartId);
+        }
+
+        return $query->first();
+    }
+
+    /**
+     * @param  array{unit_price:float,subtotal:float,discount_amount:float,taxable_amount:float,cgst_amount:float,sgst_amount:float,gst_amount:float,total_amount:float}  $pricing
+     */
+    private function upsertB2cCart(
+        B2cUser $user,
+        Plan $plan,
+        int $quantity,
+        string $duration,
+        string $domainName,
+        string $promoCode,
+        array $pricing
+    ): Cart {
+        $sessionId = Cart::b2cSessionId((int) $user->id);
+
+        $cart = Cart::query()
+            ->forB2cUser((int) $user->id)
+            ->openB2cCart()
+            ->orderByDesc('id')
+            ->first();
+
+        $itemType = 'b2c|duration:' . $duration;
+
+        // NEVER write plan_id / licenses / unit_price on carts — only on cart_items
+        $payload = array_filter([
+            'session_id'      => $sessionId,
+            'partner_id'      => null,
+            'provider_id'     => !empty($plan->provider_id) ? (int) $plan->provider_id : null,
+            'domain_name'     => $domainName !== '' ? $domainName : null,
+            'type'            => Cart::TYPE_STANDARD,
+            'status'          => Cart::STATUS_IN_CART,
+            'currency'        => 'INR',
+            'discount_amount' => $pricing['discount_amount'],
+            'subtotal'        => $pricing['subtotal'],
+            'gst_percentage'  => 18.00,
+            'gst_amount'      => $pricing['gst_amount'],
+            'grand_total'     => $pricing['total_amount'],
+            'coupon'          => $promoCode !== '' ? $promoCode : null,
+            'coupen'          => $promoCode !== '' ? $promoCode : null,
+            'item_type'       => $itemType,
+            'order_id'        => null,
+        ], static fn ($v, $k) => $k === 'partner_id' || $k === 'order_id' || $v !== null, ARRAY_FILTER_USE_BOTH);
+
+        // Strip any accidental plan fields + drop columns that do not exist on carts
+        unset($payload['plan_id'], $payload['licenses'], $payload['unit_price']);
+        $payload = array_filter(
+            $payload,
+            fn ($key) => $this->cartsHasColumn((string) $key),
+            ARRAY_FILTER_USE_KEY
+        );
+
+        if ($cart) {
+            $cart->fill($payload);
+            $cart->save();
+        } else {
+            $cart = Cart::query()->create($payload);
+        }
+
+        // plan_id / qty / price → cart_items only (dates required NOT NULL on staging)
+        $months = preg_match('/\d+/', $duration, $m) ? (int) $m[0] : 12;
+        if (stripos($duration, 'year') !== false && $months < 12) {
+            $months = 12;
+        }
+        $startDate = Carbon::now()->startOfDay()->toDateString();
+        $endDate = Carbon::parse($startDate)->addMonths(max(1, $months))->toDateString();
+
+        $line = CartItem::query()->where('cart_id', $cart->id)->orderByDesc('id')->first();
+        $lineData = [
+            'cart_id'                 => $cart->id,
+            'plan_id'                 => (int) $plan->id,
+            'licenses'                => $quantity,
+            'unit_price'              => $pricing['unit_price'],
+            'grand_total'             => $pricing['total_amount'],
+            'subscription_start_date' => $startDate,
+            'subscription_end_date'   => $endDate,
+            'added_at'                => now(),
+        ];
+        if ($line) {
+            $line->fill($lineData);
+            $line->save();
+        } else {
+            CartItem::query()->create($lineData);
+        }
+
+        Cart::query()
+            ->forB2cUser((int) $user->id)
+            ->openB2cCart()
+            ->where('id', '!=', (int) $cart->id)
+            ->update(['status' => Cart::STATUS_EXPIRED]);
+
+        return $cart->fresh(['items']);
+    }
+
+    private function cartsHasColumn(string $column): bool
+    {
+        static $cache = [];
+        if (!array_key_exists($column, $cache)) {
+            try {
+                $cache[$column] = Schema::connection('pgsql_billing')->hasColumn('carts', $column);
+            } catch (\Throwable) {
+                $cache[$column] = false;
+            }
+        }
+
+        return (bool) $cache[$column];
+    }
+
+    private function b2cCartLine(Cart $cart): ?CartItem
+    {
+        if ($cart->relationLoaded('items')) {
+            return $cart->items->sortByDesc('id')->first();
+        }
+
+        return CartItem::query()->where('cart_id', $cart->id)->orderByDesc('id')->first();
+    }
+
+    /**
+     * @return array{unit_price:float,subtotal:float,discount_amount:float,taxable_amount:float,cgst_amount:float,sgst_amount:float,gst_amount:float,total_amount:float}
+     */
+    private function buildB2cPricing(Plan $plan, int $quantity, string $promoCode = ''): array
+    {
+        $quantity = max(1, $quantity);
+        $unitPrice = round((float) ($plan->annual_price ?? $plan->price ?? 0), 2);
+        $subtotal = round($unitPrice * $quantity, 2);
+        $discountAmount = 0.0;
+
+        if ($promoCode !== '') {
+            $promo = Promocode::query()
+                ->whereRaw('UPPER(TRIM(code)) = ?', [$promoCode])
+                ->where('status', 1)
+                ->first();
+            if ($promo) {
+                $discountPercent = (float) ($promo->discount_percent ?? $promo->discount ?? 0);
+                if ($discountPercent > 0) {
+                    $discountAmount = round(($subtotal * $discountPercent) / 100, 2);
+                }
+            }
+        }
+
+        $taxableAmount = max(0, round($subtotal - $discountAmount, 2));
+        $cgstAmount = round($taxableAmount * 0.09, 2);
+        $sgstAmount = round($taxableAmount * 0.09, 2);
+        $gstAmount = round($cgstAmount + $sgstAmount, 2);
+        $totalAmount = round($taxableAmount + $gstAmount, 2);
+
+        return [
+            'unit_price'      => $unitPrice,
+            'subtotal'        => $subtotal,
+            'discount_amount' => $discountAmount,
+            'taxable_amount'  => $taxableAmount,
+            'cgst_amount'     => $cgstAmount,
+            'sgst_amount'     => $sgstAmount,
+            'gst_amount'      => $gstAmount,
+            'total_amount'    => $totalAmount,
+        ];
+    }
+
+    private function formatB2cCartPayload(Cart $cart, ?Plan $plan = null): array
+    {
+        $line = $this->b2cCartLine($cart);
+        $planId = (int) ($line->plan_id ?? $cart->plan_id ?? 0);
+        $plan = $plan ?: Plan::query()->find($planId);
+        $duration = $this->durationFromCartItemType((string) ($cart->item_type ?? ''))
+            ?: (string) ($plan->billing_cycle ?? '12 Month');
+        $quantity = max(1, (int) ($line->licenses ?? $cart->licenses ?? 1));
+        $unitPrice = round((float) ($line->unit_price ?? $cart->unit_price ?? $plan->price ?? 0), 2);
+        $subtotal = round((float) ($cart->subtotal ?? ($unitPrice * $quantity)), 2);
+
+        return [
+            'cart_id'          => (int) $cart->id,
+            'plan_id'          => $planId,
+            'plan_name'        => (string) ($plan->name ?? 'Plan'),
+            'storage'          => (string) ($plan->storage ?? ''),
+            'domain_name'      => (string) ($cart->domain_name ?? ''),
+            'duration'         => $duration,
+            'quantity'         => $quantity,
+            'quantity_label'   => "- {$quantity} Mailbox",
+            'unit_price'       => $unitPrice,
+            'subtotal'         => $subtotal,
+            'discount_amount'  => round((float) ($cart->discount_amount ?? 0), 2),
+            'gst_amount'       => round((float) ($cart->gst_amount ?? 0), 2),
+            'total_amount'     => round((float) ($cart->grand_total ?? 0), 2),
+            'promo_code'       => (string) ($cart->coupon ?? $cart->coupen ?? ''),
+            'status'           => (string) ($cart->status ?? Cart::STATUS_IN_CART),
+            'currency'         => (string) ($cart->currency ?? 'INR'),
+            'currency_symbol'  => '₹',
+            'tax_note'         => 'GST calculated at checkout',
+            'guarantee_badge'  => '30 days money back guarantee',
+            'created_at'       => optional($cart->created_at)->toDateTimeString(),
+            'updated_at'       => optional($cart->updated_at)->toDateTimeString(),
+        ];
+    }
+
+    private function durationFromCartItemType(string $itemType): string
+    {
+        if (preg_match('/duration:([^|]+)/i', $itemType, $m)) {
+            return trim($m[1]);
+        }
+
+        return '';
+    }
+
+    private function reopenB2cCartFromOrder(Order $order): ?Cart
+    {
+        $cart = Cart::query()
+            ->where('order_id', (int) $order->id)
+            ->orderByDesc('id')
+            ->first();
+
+        if (!$cart) {
+            $cart = Cart::query()
+                ->forB2cUser((int) $order->user_id)
+                ->orderByDesc('id')
+                ->first();
+        }
+
+        if (!$cart) {
+            return null;
+        }
+
+        $cart->status = Cart::STATUS_IN_CART;
+        $cart->order_id = null;
+        $cart->save();
+
+        return $cart;
     }
 }

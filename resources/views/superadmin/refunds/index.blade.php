@@ -1,224 +1,293 @@
 @extends('superadmin.layouts.app')
+
 @section('content')
-<div class="breadcrumb-header d-flex align-items-center">
-    <div class="me-auto">
-        <nav aria-label="breadcrumb">
-            <ol class="breadcrumb mb-0">
-                <li class="breadcrumb-item">
-                    <a href="{{ route('superadmin.dashboard') }}">Super Admin</a>
-                </li>
-                <li class="breadcrumb-item active" aria-current="page">Refunds</li>
-            </ol>
-        </nav>
-    </div>
-</div>
+@php
+    $status = $status ?? 'all';
+    $q = $q ?? '';
+    $counts = $counts ?? ['all' => 0, 'processing' => 0, 'processed' => 0, 'failed' => 0];
+    $rows = $rows ?? collect();
+    $defaultIcon = asset('superadmin/images/tizzy.png');
+@endphp
 
-<div class="col-12 mt-2">
-    <div class="page-title-box d-sm-flex align-items-center justify-content-between">
-        <h4 class="mb-sm-0 font-main fw-bold">Refunds — Cancelled after payment</h4>
-    </div>
-</div>
-
-<div class="container-fluid mt-3">
-    @if(session('success'))
-        <div class="alert alert-success">{{ session('success') }}</div>
-    @endif
-    @if(session('error'))
-        <div class="alert alert-danger">{{ session('error') }}</div>
-    @endif
-    @if(session('warning'))
-        <div class="alert alert-warning">{{ session('warning') }}</div>
-    @endif
-
-    @if(!empty($tableMissing))
-        <div class="alert alert-warning mb-3">
-            `payment_refunds` table is missing — Razorpay retry/process needs it. Cancelled paid invoices still list below.
-        </div>
-    @endif
-
-    <div class="card shadow-sm border-0 mb-3">
-        <div class="card-body">
-            <h5 class="mb-3">Process Razorpay refund</h5>
-            <form method="POST" action="{{ route('superadmin.refunds.store') }}" class="row g-3">
-                @csrf
-                <div class="col-md-3">
-                    <label class="form-label">Order ID</label>
-                    <input type="number" name="order_id" value="{{ old('order_id') }}" class="form-control" min="1" placeholder="e.g. 74">
-                </div>
-                <div class="col-md-3">
-                    <label class="form-label">Invoice payment txn ID</label>
-                    <input type="number" name="invoice_payment_transaction_id" value="{{ old('invoice_payment_transaction_id') }}" class="form-control" min="1">
-                </div>
-                <div class="col-md-3">
-                    <label class="form-label">Razorpay payment ID</label>
-                    <input type="text" name="razorpay_payment_id" value="{{ old('razorpay_payment_id') }}" class="form-control" placeholder="pay_xxx">
-                </div>
-                <div class="col-md-3">
-                    <label class="form-label">Amount (optional)</label>
-                    <input type="number" step="0.01" min="1" name="amount" value="{{ old('amount') }}" class="form-control" placeholder="Full remaining if empty">
-                </div>
-                <div class="col-md-9">
-                    <label class="form-label">Reason <span class="text-danger">*</span></label>
-                    <input type="text" name="reason" value="{{ old('reason', 'Order cancelled after payment') }}" class="form-control" required minlength="5" maxlength="500">
-                </div>
-                <div class="col-md-3 d-flex align-items-end">
-                    <button type="submit" class="btn btn-primary w-100">Refund now</button>
-                </div>
-            </form>
-            <p class="text-muted small mb-0 mt-2">
-                Lists cancelled orders/invoices paid via <strong>Razorpay</strong>.
-                Wallet-only and auth-noise rows stay hidden. Uncaptured payments still show as Refund Soon — use Retry.
+<div class="page-header">
+    <div>
+        <div class="breadcrumb welcome-text">
+            <p>
+                <a href="{{ route('superadmin.dashboard') }}">Dashboard</a>
+                <span>/</span>
+                <span>Transaction</span>
             </p>
         </div>
+        <h2>Refunds</h2>
     </div>
+    <div class="back">
+        <a href="{{ route('superadmin.dashboard') }}" class="back-btn">
+            <i data-lucide="arrow-left"></i>
+            <span>Back</span>
+        </a>
+    </div>
+</div>
 
-    <div class="card shadow-sm border-0">
-        <div class="card-body pt-3 pb-0">
-            <div class="d-flex flex-wrap align-items-center justify-content-between gap-2 mb-3">
-                <ul class="nav nav-tabs mb-0" role="tablist">
-                    <li class="nav-item">
-                        <a href="{{ route('superadmin.refunds.index', ['status' => 'all', 'q' => $q]) }}" class="nav-link {{ $status === 'all' ? 'active' : '' }}">
-                            All <span class="badge bg-secondary">{{ $counts['all'] ?? 0 }}</span>
-                        </a>
-                    </li>
-                    <li class="nav-item">
-                        <a href="{{ route('superadmin.refunds.index', ['status' => 'processing', 'q' => $q]) }}" class="nav-link {{ $status === 'processing' ? 'active' : '' }}">
-                            Refund Soon <span class="badge bg-warning text-dark">{{ $counts['processing'] ?? 0 }}</span>
-                        </a>
-                    </li>
-                    <li class="nav-item">
-                        <a href="{{ route('superadmin.refunds.index', ['status' => 'processed', 'q' => $q]) }}" class="nav-link {{ $status === 'processed' ? 'active' : '' }}">
-                            Done <span class="badge bg-success">{{ $counts['processed'] ?? 0 }}</span>
-                        </a>
-                    </li>
-                    <li class="nav-item">
-                        <a href="{{ route('superadmin.refunds.index', ['status' => 'failed', 'q' => $q]) }}" class="nav-link {{ $status === 'failed' ? 'active' : '' }}">
-                            Failed <span class="badge bg-danger">{{ $counts['failed'] ?? 0 }}</span>
-                        </a>
-                    </li>
-                </ul>
-                <form method="GET" action="{{ route('superadmin.refunds.index') }}" class="d-flex gap-2">
-                    <input type="hidden" name="status" value="{{ $status }}">
-                    <input type="search" name="q" value="{{ $q }}" class="form-control form-control-sm" placeholder="Invoice / order / partner / pay_id" style="min-width: 240px;">
-                    <button type="submit" class="btn btn-sm btn-outline-secondary">Search</button>
-                </form>
+@if(!empty($tableMissing))
+    <div class="alert alert-warning mb-3">
+        `payment_refunds` table is missing — Razorpay retry/process needs it. Cancelled paid invoices still list below.
+    </div>
+@endif
+
+{{-- Process form --}}
+<section class="common-form">
+    <h3>Process Razorpay Refund</h3>
+    <form method="POST" action="{{ route('superadmin.refunds.store') }}" class="form-grid form-grid-4" id="refundProcessForm">
+        @csrf
+        <div class="form-group">
+            <label>Order ID</label>
+            <input type="number" name="order_id" value="{{ old('order_id') }}" min="1" placeholder="Enter Order ID">
+        </div>
+        <div class="form-group">
+            <label>Invoice payment txn ID</label>
+            <input type="number" name="invoice_payment_transaction_id" value="{{ old('invoice_payment_transaction_id') }}" min="1" placeholder="Enter txn ID">
+        </div>
+        <div class="form-group">
+            <label>Razorpay payment ID</label>
+            <input type="text" name="razorpay_payment_id" value="{{ old('razorpay_payment_id') }}" placeholder="pay_xxx">
+        </div>
+        <div class="form-group">
+            <label>Amount (optional)</label>
+            <input type="number" step="0.01" min="1" name="amount" value="{{ old('amount') }}" placeholder="Full remaining if empty">
+        </div>
+        <div class="form-group refund-reason">
+            <label>Reason <span>*</span></label>
+            <textarea name="reason" rows="5" required minlength="5" maxlength="500"
+                      placeholder="Order cancelled after payment">{{ old('reason', 'Order cancelled after payment') }}</textarea>
+            <small class="refund-info">
+                Lists cancelled orders/invoices paid via Razorpay. Wallet-only and auth-noise rows stay hidden.
+                Uncaptured payments still show as Refund Soon — use Retry.
+            </small>
+            @error('reason')
+                <small class="refund-info" style="color:#F7577E;">{{ $message }}</small>
+            @enderror
+        </div>
+    </form>
+    <div class="submit-wrap">
+        <button type="submit" form="refundProcessForm" class="submit-btn">Refund Now</button>
+    </div>
+</section>
+
+{{-- List --}}
+<section class="common-table-section">
+    <div class="common-table-card">
+
+        <div class="common-table-header approval-header">
+            <div class="approval-title">
+                <h3>Refund Queue</h3>
+                <p>
+                    Showing <strong>{{ $rows->count() }}</strong> from <strong>{{ $counts['all'] ?? 0 }}</strong> records
+                </p>
+            </div>
+            <form method="GET" action="{{ route('superadmin.refunds.index') }}" class="table-search">
+                <input type="hidden" name="status" value="{{ $status }}">
+                <input type="search" name="q" id="partnerSearch" value="{{ $q }}" placeholder="Search invoice / order / partner">
+                <i data-lucide="search"></i>
+            </form>
+        </div>
+
+        <div class="table-filter-wrap" id="filterPanel">
+            <div class="filter-grid">
+                <div class="filter-group">
+                    <h6>Status :</h6>
+                    <div class="filter-options">
+                        <a href="{{ route('superadmin.refunds.index', ['status' => 'all', 'q' => $q]) }}"
+                           class="chip {{ $status === 'all' ? 'active' : '' }}">All</a>
+                        <a href="{{ route('superadmin.refunds.index', ['status' => 'processing', 'q' => $q]) }}"
+                           class="chip {{ $status === 'processing' ? 'active' : '' }}">Refund Soon</a>
+                        <a href="{{ route('superadmin.refunds.index', ['status' => 'processed', 'q' => $q]) }}"
+                           class="chip {{ $status === 'processed' ? 'active' : '' }}">Done</a>
+                        <a href="{{ route('superadmin.refunds.index', ['status' => 'failed', 'q' => $q]) }}"
+                           class="chip {{ $status === 'failed' ? 'active' : '' }}">Failed</a>
+                    </div>
+                </div>
             </div>
         </div>
 
-        <div class="card-body p-0">
-            @if ($rows->isEmpty())
-                <div class="p-4 text-center text-muted">No cancelled-after-payment invoices found.</div>
-            @else
-                <div class="table-responsive">
-                    <table class="table table-hover table-nowrap align-middle mb-0">
-                        <thead class="table-light">
-                            <tr>
-                                <th>Invoice</th>
-                                <th>Date</th>
-                                <th>Partner</th>
-                                <th>Order</th>
-                                <th>Payment</th>
-                                <th class="text-end">Amount</th>
-                                <th>Status</th>
-                                <th class="text-end">Action</th>
-                            </tr>
-                        </thead>
-                        <tbody>
-                            @foreach ($rows as $row)
-                                @php
-                                    $bucket = $row['bucket'] ?? '';
-                                    $date = $row['date'] ?? null;
-                                    $dateLabel = $date ? \Carbon\Carbon::parse($date)->format('d M Y h:i A') : '—';
-                                @endphp
-                                <tr>
-                                    <td>
-                                        <div class="fw-medium">{{ $row['invoice_no'] ?? '—' }}</div>
-                                        @if(!empty($row['invoice_id']))
-                                            <div class="small text-muted">#{{ $row['invoice_id'] }}</div>
-                                        @endif
-                                    </td>
-                                    <td>{{ $dateLabel }}</td>
-                                    <td>{{ $row['partner_name'] ?? '—' }}</td>
-                                    <td>
-                                        @if(!empty($row['order_id']))
-                                            <a href="{{ route('superadmin.orders.details', ['id' => $row['order_id']]) }}">
-                                                {{ $row['order_no'] ?? ('#' . $row['order_id']) }}
-                                            </a>
-                                            @if(!empty($row['domain_name']))
-                                                <div class="small text-muted">{{ $row['domain_name'] }}</div>
-                                            @endif
-                                        @else
-                                            —
-                                        @endif
-                                    </td>
-                                    <td>
-                                        @if(($row['payment_type'] ?? '') === 'wallet')
-                                            <span class="badge bg-secondary">Wallet</span>
-                                            @if(($row['credit_used'] ?? 0) > 0)
-                                                <div class="small text-muted">Credit ₹{{ number_format((float) $row['credit_used'], 2) }}</div>
-                                            @endif
-                                        @elseif(($row['payment_type'] ?? '') === 'mixed')
-                                            <span class="badge bg-info text-dark">Razorpay + Wallet</span>
-                                            <div class="small">{{ $row['razorpay_payment_id'] ?: '' }}</div>
-                                        @else
-                                            <span class="badge bg-primary">Razorpay</span>
-                                            <div class="small">{{ $row['razorpay_payment_id'] ?: '—' }}</div>
-                                        @endif
-                                        @if(!empty($row['razorpay_refund_id']))
-                                            <div class="small text-muted">{{ $row['razorpay_refund_id'] }}</div>
-                                        @endif
-                                    </td>
-                                    <td class="text-end">
-                                        ₹{{ number_format((float) ($row['amount'] ?? 0), 2) }}
-                                        @if(!empty($row['is_partial']))
-                                            <div class="small text-muted">Partial</div>
-                                        @endif
-                                    </td>
-                                    <td>
-                                        @if($bucket === 'processed')
-                                            <span class="badge bg-success">Processed</span>
-                                        @elseif($bucket === 'wallet')
-                                            <span class="badge bg-secondary">Wallet / Credit</span>
-                                        @elseif($bucket === 'failed')
-                                            <span class="badge bg-danger">Failed</span>
-                                        @elseif($bucket === 'processing')
-                                            <span class="badge bg-warning text-dark">{{ $row['status_label'] ?? 'Processing' }}</span>
-                                        @else
-                                            <span class="badge bg-info text-dark">Refund Soon</span>
-                                        @endif
-                                        @if(!empty($row['failure_message']))
-                                            <div class="small text-danger mt-1" style="max-width: 240px; white-space: normal;">{{ \Illuminate\Support\Str::limit($row['failure_message'], 140) }}</div>
-                                        @endif
-                                    </td>
-                                    <td class="text-end">
-                                        @if(!empty($row['can_retry']) && !empty($row['refund_id']))
-                                            <form action="{{ route('superadmin.refunds.retry', $row['refund_id']) }}" method="POST" onsubmit="return confirm('Retry Razorpay refund?');">
-                                                @csrf
-                                                <button type="submit" class="btn btn-outline-primary btn-sm">Retry</button>
-                                            </form>
-                                        @elseif(!empty($row['can_refund']) && (!empty($row['order_id']) || !empty($row['razorpay_payment_id'])))
-                                            <form action="{{ route('superadmin.refunds.store') }}" method="POST" onsubmit="return confirm('Process Razorpay refund?');">
-                                                @csrf
-                                                @if(!empty($row['razorpay_payment_id']))
-                                                    <input type="hidden" name="razorpay_payment_id" value="{{ $row['razorpay_payment_id'] }}">
-                                                @endif
-                                                @if(!empty($row['order_id']))
-                                                    <input type="hidden" name="order_id" value="{{ $row['order_id'] }}">
-                                                @endif
-                                                <input type="hidden" name="reason" value="Order cancelled after payment">
-                                                <button type="submit" class="btn btn-primary btn-sm">Refund</button>
-                                            </form>
-                                        @else
-                                            <span class="text-muted">—</span>
-                                        @endif
-                                    </td>
-                                </tr>
-                            @endforeach
-                        </tbody>
-                    </table>
-                </div>
-            @endif
+        <div class="table-filter">
+            <div class="border-line"></div>
+            <button type="button" class="filter-btn" id="toggleFilter">
+                <svg xmlns="http://www.w3.org/2000/svg" width="12" height="9" viewBox="0 0 12 9" fill="none">
+                    <path d="M0.75 0.75H10.75M2.75 4.25H8.75M4.25 7.75H7.25" stroke="white" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+                </svg>
+                <span>Filters</span>
+            </button>
+        </div>
+
+        <div class="partner-tabs-wrap">
+            <div class="partner-tabs" id="refundTabs">
+                <a href="{{ route('superadmin.refunds.index', ['status' => 'all', 'q' => $q]) }}"
+                   class="partner-tab {{ $status === 'all' ? 'active' : '' }}">
+                    All (<span class="tab-count">{{ $counts['all'] ?? 0 }}</span>)
+                </a>
+                <a href="{{ route('superadmin.refunds.index', ['status' => 'processing', 'q' => $q]) }}"
+                   class="partner-tab {{ $status === 'processing' ? 'active' : '' }}">
+                    Refund Soon (<span class="tab-count">{{ $counts['processing'] ?? 0 }}</span>)
+                </a>
+                <a href="{{ route('superadmin.refunds.index', ['status' => 'processed', 'q' => $q]) }}"
+                   class="partner-tab {{ $status === 'processed' ? 'active' : '' }}">
+                    Done (<span class="tab-count">{{ $counts['processed'] ?? 0 }}</span>)
+                </a>
+                <a href="{{ route('superadmin.refunds.index', ['status' => 'failed', 'q' => $q]) }}"
+                   class="partner-tab {{ $status === 'failed' ? 'active' : '' }}">
+                    Failed (<span class="tab-count">{{ $counts['failed'] ?? 0 }}</span>)
+                </a>
+            </div>
+        </div>
+
+        <div class="refund-credit-table">
+            <table>
+                <thead>
+                    <tr class="table-head">
+                        <td>Order id</td>
+                        <td>Customer</td>
+                        <td>Plan Information</td>
+                        <td class="status-col">Payment</td>
+                        <td class="status-col">Status</td>
+                        <td class="status-col">Amount</td>
+                    </tr>
+                </thead>
+                <tbody class="table-body">
+                    @forelse ($rows as $row)
+                        @php
+                            $bucket = $row['bucket'] ?? '';
+                            $date = $row['date'] ?? null;
+                            $dateLabel = $date ? \Carbon\Carbon::parse($date)->format('d M, Y') : '—';
+                            $company = $row['partner_company'] ?? $row['partner_name'] ?? '—';
+                            $name = $row['partner_name'] ?? '—';
+                            $initial = strtoupper(substr(trim((string) $company), 0, 1)) ?: 'P';
+                            $orderLabel = $row['invoice_no'] !== '—' && !empty($row['invoice_no'])
+                                ? $row['invoice_no']
+                                : ($row['order_no'] ?? '—');
+                            $viewUrl = !empty($row['order_id'])
+                                ? route('superadmin.orders.details', ['id' => $row['order_id'], 'from' => 'refunds'])
+                                : '#';
+
+                            if ($bucket === 'processed') {
+                                $badgeClass = 'approved';
+                                $badgeLabel = 'Processed';
+                            } elseif ($bucket === 'failed') {
+                                $badgeClass = 'inactive';
+                                $badgeLabel = 'Failed';
+                            } elseif ($bucket === 'processing') {
+                                $badgeClass = 'pending';
+                                $badgeLabel = $row['status_label'] ?? 'Processing';
+                            } else {
+                                $badgeClass = 'pending';
+                                $badgeLabel = $row['status_label'] ?? 'Refund Soon';
+                            }
+
+                            if (($row['payment_type'] ?? '') === 'mixed') {
+                                $payMethod = 'Razorpay + Wallet';
+                            } elseif (($row['payment_type'] ?? '') === 'wallet') {
+                                $payMethod = 'Wallet';
+                            } else {
+                                $payMethod = 'Razorpay';
+                            }
+                        @endphp
+                        <tr class="refund-credit-row table-row">
+                            <td class="order-id">
+                                <small>{{ $dateLabel }}</small>
+                                <span>{{ $orderLabel }}</span>
+                            </td>
+
+                            <td class="customer">
+                                <div class="avatar purple">{{ $initial }}</div>
+                                <div>
+                                    <h5>{{ $company }}</h5>
+                                    <p>{{ $row['domain_name'] ?: $name }}</p>
+                                </div>
+                            </td>
+
+                            <td class="plan-info">
+                                <div class="plan-icon">
+                                    <img src="{{ $defaultIcon }}" alt="Plan">
+                                </div>
+                                <div>
+                                    <h5>{{ $row['order_no'] ?? 'Order' }}</h5>
+                                    <p>
+                                        <i data-lucide="user-round"></i> {{ $name }}
+                                    </p>
+                                </div>
+                            </td>
+
+                            <td class="credit status-col">
+                                <span class="payment-method">{{ $payMethod }}</span>
+                                <small>{{ $row['razorpay_payment_id'] ?: '—' }}</small>
+                                @if(!empty($row['razorpay_refund_id']))
+                                    <small>{{ $row['razorpay_refund_id'] }}</small>
+                                @endif
+                            </td>
+
+                            <td class="status-col">
+                                <span class="badge {{ $badgeClass }}">{{ $badgeLabel }}</span>
+                            </td>
+
+                            <td class="amount approval-actions">
+                                ₹ {{ number_format((float) ($row['amount'] ?? 0), 2) }}
+                                <a href="{{ $viewUrl }}" class="action-btn" title="View order">
+                                    <i data-lucide="chevron-right"></i>
+                                </a>
+                            </td>
+                        </tr>
+                    @empty
+                        <tr class="refund-credit-row table-row">
+                            <td colspan="6" style="grid-column:1/-1;padding:24px;text-align:center;color:#666;">
+                                No cancelled-after-payment invoices found.
+                            </td>
+                        </tr>
+                    @endforelse
+                </tbody>
+            </table>
         </div>
     </div>
-</div>
+</section>
 @endsection
+
+@push('styles')
+<style>
+    /* Match design: amount + chevron on one row (global .approval-actions flex is disabled) */
+    .refund-credit-table .amount.approval-actions {
+        display: flex;
+        align-items: center;
+        justify-content: flex-end;
+        gap: 10px;
+        white-space: nowrap;
+    }
+    .refund-credit-table .amount.approval-actions .action-btn {
+        flex-shrink: 0;
+        margin-left: 0;
+    }
+</style>
+@endpush
+
+@push('scripts')
+<script>
+(function () {
+    if (window.lucide) {
+        lucide.createIcons();
+    }
+
+    var toggleFilterBtn = document.getElementById('toggleFilter');
+    var filterPanel = document.getElementById('filterPanel');
+    if (toggleFilterBtn && filterPanel && !toggleFilterBtn.dataset.bound) {
+        toggleFilterBtn.dataset.bound = '1';
+        toggleFilterBtn.addEventListener('click', function () {
+            filterPanel.classList.toggle('active');
+        });
+    }
+
+    // Prevent global partner-tab script from hijacking status links
+    document.querySelectorAll('#refundTabs .partner-tab').forEach(function (tab) {
+        tab.addEventListener('click', function (e) {
+            e.stopImmediatePropagation();
+        }, true);
+    });
+})();
+</script>
+@endpush

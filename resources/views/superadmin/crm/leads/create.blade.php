@@ -1,6 +1,7 @@
 @extends('superadmin.layouts.crm')
 
 @section('content')
+<main class="content">
 @php
 $dialCodes = \App\Models\Lead::orderedDialCodes();
 $oldCode = old('mobile_code', '91');
@@ -178,7 +179,7 @@ $oldCode = old('mobile_code', '91');
                             <h3>Current Service (Info)</h3>
                             <button type="button" class="add-plan-btn" id="addVendorServiceBtn">+ Add Service</button>
                         </div>
-                        <p class="form-hint">For information only — what they use with another vendor. Add Tizzy plans below to quote.</p>
+                        <p class="form-hint">For information only - what they use with another vendor. Add Tizzy plans below to quote.</p>
                         <div id="vendorServicesWrapper" class="stack-list">
                             <div class="plan-box vendor-service-box">
                                 <div class="plan-header">
@@ -512,7 +513,7 @@ $oldCode = old('mobile_code', '91');
                                 <i data-lucide="cloud-upload"></i>
                             </div>
                             <p>Click to upload or drag files here</p>
-                            <span class="upload-formats">PDF · JPG · PNG · DOC · DOCX</span>
+                            <span class="upload-formats">PDF  -  JPG  -  PNG  -  DOC  -  DOCX</span>
                             <input type="file" name="documents[]" class="document-input" id="documentInput" multiple accept=".pdf,.doc,.docx,.jpg,.jpeg,.png">
                         </label>
                         <div id="documentTypeFields"></div>
@@ -1574,7 +1575,7 @@ $oldCode = old('mobile_code', '91');
                         '<em class="doc-file-badge">Ready</em>' +
                         '<button type="button" class="doc-file-remove file-remove-btn" data-index="' + index + '" aria-label="Delete File">&times;</button>';
                     card.querySelector('strong').textContent = item.file.name;
-                    card.querySelector('span').textContent = [item.type, fileSizeLabel(item.file.size)].filter(Boolean).join(' · ');
+                    card.querySelector('span').textContent = [item.type, fileSizeLabel(item.file.size)].filter(Boolean).join('  -  ');
                     fileList.appendChild(card);
                 });
             }
@@ -1670,7 +1671,7 @@ $oldCode = old('mobile_code', '91');
                         gstStatus.innerHTML = 'Enter 15-character GSTIN';
                     } else if (!gstinPattern.test(val)) {
                         gstStatus.style.color = '#DC2626';
-                        gstStatus.innerHTML = '✕ Invalid GSTIN';
+                        gstStatus.innerHTML = '? Invalid GSTIN';
                     } else {
                         processGstinSearch();
                     }
@@ -1691,7 +1692,7 @@ $oldCode = old('mobile_code', '91');
 
                     if (!gstinPattern.test(gstin)) {
                         gstStatus.style.color = '#DC2626';
-                        gstStatus.innerHTML = '✕ Invalid GSTIN';
+                        gstStatus.innerHTML = '? Invalid GSTIN';
                         return;
                     }
 
@@ -1732,13 +1733,13 @@ $oldCode = old('mobile_code', '91');
                         .then(data => {
                             if (data.error) {
                                 gstStatus.style.color = '#DC2626';
-                                gstStatus.innerHTML = '✕ ' + escapeHtml(data.message || 'Invalid GSTIN');
+                                gstStatus.innerHTML = '? ' + escapeHtml(data.message || 'Invalid GSTIN');
                                 lastFetchedGstin = '';
                                 return;
                             }
 
                             gstStatus.style.color = '#16A34A';
-                            gstStatus.innerHTML = '✓ GSTIN details verified!';
+                            gstStatus.innerHTML = '? GSTIN details verified!';
                             lastFetchedGstin = gstin;
 
                             const companyNameInput = document.querySelector('input[name="company_name"]');
@@ -1791,7 +1792,7 @@ $oldCode = old('mobile_code', '91');
                         .catch(error => {
                             const errorMsg = error.message || 'Could not fetch GSTIN details.';
                             gstStatus.style.color = '#DC2626';
-                            gstStatus.innerHTML = '✕ ' + escapeHtml(errorMsg);
+                            gstStatus.innerHTML = '? ' + escapeHtml(errorMsg);
                             lastFetchedGstin = '';
                         })
                         .finally(() => {
@@ -1944,4 +1945,5 @@ $oldCode = old('mobile_code', '91');
     </script>
 
 </div>
+</main>
 @endsection

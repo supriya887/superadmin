@@ -1,6 +1,7 @@
 @extends('superadmin.layouts.crm')
 
 @section('content')
+<main class="content">
     @php
         $items = $industries ?? collect();
         $totalCount = $totalIndustries ?? (method_exists($items, 'total') ? $items->total() : $items->count());
@@ -161,4 +162,5 @@
             });
         });
     </script>
+</main>
 @endsection

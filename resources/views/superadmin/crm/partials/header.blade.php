@@ -1,7 +1,7 @@
 <header class="header">
 
     <div class="logo">
-        <a href="index.php"><img src="{{ asset('superadmin/crm/images/logo.png') }}" alt="Logo"></a>
+        <a href="index.php"><img src="{{ \App\Http\Controllers\SuperAdmin\Crm\CrmSetting\CompanyProfileController::logoPublicUrl() }}" alt="Logo"></a>
     </div>
 
 

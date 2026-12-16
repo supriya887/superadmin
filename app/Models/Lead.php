@@ -43,6 +43,8 @@ class Lead extends Model
         'follow_up_note',
         'follow_up_type',
         'meeting_link',
+        'meeting_shared_at',
+        'meeting_shared_emails',
 
         'document',
         'domain',
@@ -57,6 +59,8 @@ class Lead extends Model
 
     protected $casts = [
         'follow_up_date' => 'datetime',
+        'meeting_shared_at' => 'datetime',
+        'meeting_shared_emails' => 'array',
         'domain_start' => 'date',
         'domain_end' => 'date',
         'domain_renewal_date' => 'date',

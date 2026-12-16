@@ -459,6 +459,8 @@
                             <div>
                                 @if (($paymentStatus ?? 'pending') === 'paid')
                                     Paid
+                                @elseif (($paymentStatus ?? 'pending') === 'refunded')
+                                    Refunded
                                 @else
                                     Pending — 100% Advance / Net 15 days
                                 @endif

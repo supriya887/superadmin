@@ -72,6 +72,7 @@ class QuotationController extends Controller
     {
         $this->applyOwnDataFilter($request);
         $payload = $this->dealsList($request);
+        $payload['progress'] = $this->dealsPaymentProgress($request, $payload['monthFilter'] ?? null);
 
         return view('superadmin.crm.quotations.deals', $payload);
     }
@@ -83,6 +84,7 @@ class QuotationController extends Controller
     {
         $this->ensureQuotationColumn('order_id', 'bigint NULL');
         $this->ensureQuotationColumn('crm_order_no', 'varchar(50) NULL');
+        $this->ensureQuotationColumn('payment_status', 'varchar(20) NULL');
         $this->ensureCrmOrdersTable();
         $this->repairDealsDemotedByInvoiceSend();
         $this->repairStolenQuotationAssignees();
@@ -96,6 +98,23 @@ class QuotationController extends Controller
         }
         if (!$request->filled('status') && $request->filled('deal_status')) {
             $request->merge(['status' => $request->input('deal_status')]);
+        }
+
+        // Month shortcut (YYYY-MM) for SE/SM month-wise deals
+        $monthFilter = trim((string) $request->input('month', ''));
+        if ($monthFilter !== '' && preg_match('/^\d{4}-\d{2}$/', $monthFilter)) {
+            try {
+                $monthStart = Carbon::createFromFormat('Y-m', $monthFilter)->startOfMonth();
+                $monthEnd = (clone $monthStart)->endOfMonth();
+                $request->merge([
+                    'from' => $monthStart->toDateString(),
+                    'to' => $monthEnd->toDateString(),
+                ]);
+            } catch (\Throwable $e) {
+                $monthFilter = '';
+            }
+        } else {
+            $monthFilter = '';
         }
 
         $query = Quotation::query()
@@ -128,6 +147,9 @@ class QuotationController extends Controller
             $query->where(function ($q) {
                 $q->whereNull('order_id')->orWhere('order_id', '<=', 0);
             });
+        } elseif ($status === 'refunded') {
+            // Refunded deals stay visible to the assignee / team
+            $query->whereRaw("LOWER(TRIM(COALESCE(payment_status, ''))) = 'refunded'");
         }
 
         if ($request->filled('deal_type')) {
@@ -168,6 +190,18 @@ class QuotationController extends Controller
                 $q->whereRaw("LOWER(TRIM(COALESCE(po_journey_status, ''))) = 'placed'")
                     ->orWhere('order_id', '>', 0);
             });
+        }
+
+        $paymentStatusFilter = strtolower(trim((string) $request->input('payment_status', '')));
+        if ($paymentStatusFilter === 'paid') {
+            $query->whereRaw("LOWER(TRIM(COALESCE(payment_status, ''))) IN ('paid', 'success', 'completed')");
+        } elseif ($paymentStatusFilter === 'pending') {
+            $query->where(function ($q) {
+                $q->whereNull('payment_status')
+                    ->orWhereRaw("LOWER(TRIM(COALESCE(payment_status, ''))) IN ('', 'pending')");
+            });
+        } elseif ($paymentStatusFilter === 'refunded') {
+            $query->whereRaw("LOWER(TRIM(COALESCE(payment_status, ''))) = 'refunded'");
         }
 
         $dateType = strtolower(trim((string) $request->input('date_type', 'created')));
@@ -221,20 +255,31 @@ class QuotationController extends Controller
             ->withQueryString();
 
         $employees = $this->dealAssigneeNames();
-        $dealTypes = collect(Quotation::DEAL_TYPES)
-            ->map(fn ($label, $key) => ['value' => $key, 'label' => $label])
-            ->values()
-            ->all();
+        // Deals filter: only New (other deal types are not used on this list yet)
+        $dealTypes = [
+            ['value' => 'new', 'label' => Quotation::DEAL_TYPES['new'] ?? 'New'],
+        ];
 
         $filtersOpen = $request->boolean('filter_open')
             || $request->filled('status')
             || $request->filled('deal_type')
             || $request->filled('assigned_to')
             || $request->filled('po_status')
+            || $request->filled('payment_status')
+            || $request->filled('month')
             || $request->filled('from')
             || $request->filled('to')
             || ($request->filled('date_type') && $request->input('date_type') !== 'created')
             || ($request->filled('sort') && $request->input('sort') !== 'created_at');
+
+        $monthOptions = [];
+        for ($i = 0; $i < 18; $i++) {
+            $m = now()->startOfMonth()->subMonths($i);
+            $monthOptions[] = [
+                'value' => $m->format('Y-m'),
+                'label' => $m->format('M Y'),
+            ];
+        }
 
         return compact(
             'deals',
@@ -244,8 +289,119 @@ class QuotationController extends Controller
             'dateType',
             'sortColumn',
             'sortDir',
-            'accountDealsActiveOnly'
+            'accountDealsActiveOnly',
+            'monthFilter',
+            'monthOptions'
         );
+    }
+
+    /**
+     * Scoped paid / pending / refunded counts for selected|current month + overall.
+     * Ignores list payment_status / status filters so progress stays complete.
+     */
+    protected function dealsPaymentProgress(Request $request, ?string $monthFilter = null): array
+    {
+        $tz = (string) (config('app.timezone') ?: 'Asia/Kolkata');
+        $monthKey = trim((string) ($monthFilter ?: $request->input('month', '')));
+        if ($monthKey === '' || !preg_match('/^\d{4}-\d{2}$/', $monthKey)) {
+            $monthKey = Carbon::now($tz)->format('Y-m');
+        }
+        try {
+            $monthStart = Carbon::createFromFormat('Y-m', $monthKey, $tz)->startOfMonth();
+            $monthEnd = (clone $monthStart)->endOfMonth();
+        } catch (\Throwable $e) {
+            $monthStart = Carbon::now($tz)->startOfMonth();
+            $monthEnd = (clone $monthStart)->endOfMonth();
+            $monthKey = $monthStart->format('Y-m');
+        }
+
+        $base = Quotation::query()->crmDeals();
+        if (!$this->applyAssigneeListScope($base, $request) && $request->filled('assigned_to')) {
+            $assigned = trim((string) $request->assigned_to);
+            $employee = CrmUser::query()
+                ->where(function ($q) use ($assigned) {
+                    $q->whereRaw('LOWER(TRIM(name)) = ?', [strtolower($assigned)]);
+                    if (ctype_digit($assigned)) {
+                        $q->orWhere('id', (int) $assigned);
+                    }
+                })
+                ->first();
+            if ($employee) {
+                $base->forEmployee($employee);
+            } else {
+                $base->whereRaw('LOWER(TRIM(COALESCE(assigned_to, \'\'))) = ?', [strtolower($assigned)]);
+            }
+        }
+        if ($this->crmAccountTeamSeesActiveDealsOnly()) {
+            $base->where('order_id', '>', 0);
+        }
+
+        $bucket = function ($query) {
+            $row = (clone $query)->toBase()->selectRaw("
+                COUNT(*)::int AS total,
+                COALESCE(SUM(CASE WHEN LOWER(TRIM(COALESCE(payment_status, ''))) IN ('paid', 'success', 'completed') THEN 1 ELSE 0 END), 0)::int AS paid,
+                COALESCE(SUM(CASE WHEN LOWER(TRIM(COALESCE(payment_status, ''))) = 'refunded' THEN 1 ELSE 0 END), 0)::int AS refunded,
+                COALESCE(SUM(CASE
+                    WHEN LOWER(TRIM(COALESCE(payment_status, ''))) IN ('paid', 'success', 'completed', 'refunded') THEN 0
+                    ELSE 1
+                END), 0)::int AS pending,
+                COALESCE(SUM(CASE
+                    WHEN COALESCE(order_id, 0) > 0 AND LOWER(TRIM(COALESCE(payment_status, ''))) <> 'refunded' THEN 1
+                    ELSE 0
+                END), 0)::int AS active,
+                COALESCE(SUM(CASE
+                    WHEN COALESCE(order_id, 0) <= 0 AND LOWER(TRIM(COALESCE(payment_status, ''))) <> 'refunded' THEN 1
+                    ELSE 0
+                END), 0)::int AS pending_activation,
+                COALESCE(SUM(COALESCE(total_amount, 0)), 0)::float AS amount_total,
+                COALESCE(SUM(CASE WHEN LOWER(TRIM(COALESCE(payment_status, ''))) IN ('paid', 'success', 'completed') THEN COALESCE(total_amount, 0) ELSE 0 END), 0)::float AS amount_paid,
+                COALESCE(SUM(CASE WHEN LOWER(TRIM(COALESCE(payment_status, ''))) = 'refunded' THEN COALESCE(total_amount, 0) ELSE 0 END), 0)::float AS amount_refunded,
+                COALESCE(SUM(CASE
+                    WHEN LOWER(TRIM(COALESCE(payment_status, ''))) IN ('paid', 'success', 'completed', 'refunded') THEN 0
+                    ELSE COALESCE(total_amount, 0)
+                END), 0)::float AS amount_pending
+            ")->first();
+
+            $total = (int) ($row->total ?? 0);
+            $paid = (int) ($row->paid ?? 0);
+            $pending = (int) ($row->pending ?? 0);
+            $refunded = (int) ($row->refunded ?? 0);
+
+            return [
+                'total' => $total,
+                'paid' => $paid,
+                'pending' => $pending,
+                'refunded' => $refunded,
+                'active' => (int) ($row->active ?? 0),
+                'pending_activation' => (int) ($row->pending_activation ?? 0),
+                'amount_total' => round((float) ($row->amount_total ?? 0), 2),
+                'amount_paid' => round((float) ($row->amount_paid ?? 0), 2),
+                'amount_pending' => round((float) ($row->amount_pending ?? 0), 2),
+                'amount_refunded' => round((float) ($row->amount_refunded ?? 0), 2),
+                'paid_percent' => $total > 0 ? round(($paid / $total) * 100, 1) : 0.0,
+                'pending_percent' => $total > 0 ? round(($pending / $total) * 100, 1) : 0.0,
+                'refunded_percent' => $total > 0 ? round(($refunded / $total) * 100, 1) : 0.0,
+            ];
+        };
+
+        $monthQuery = (clone $base)->whereBetween('created_at', [
+            $monthStart->toDateTimeString(),
+            $monthEnd->toDateTimeString(),
+        ]);
+
+        return [
+            'month' => $monthKey,
+            'month_label' => $monthStart->format('M Y'),
+            'from' => $monthStart->toDateString(),
+            'to' => $monthEnd->toDateString(),
+            'this_month' => $bucket($monthQuery),
+            'overall' => $bucket($base),
+            'payment_statuses' => [
+                ['value' => 'pending', 'label' => 'Pending'],
+                ['value' => 'paid', 'label' => 'Paid'],
+                ['value' => 'refunded', 'label' => 'Refunded'],
+            ],
+        ];
     }
 
     /** Account Manager / Account Team only work with activated (active) deals. */
@@ -865,15 +1021,10 @@ protected function quotationList(Request $request): array
         if ($status && $status !== 'all') {
             if ($tab === 'discount') {
                 $query->where('discount_status', $status);
-            } elseif ($tab === 'email' && $status === 'pending') {
-                $query->where(function ($q) {
-                    $q->whereNull('quotation_status')
-                        ->orWhereRaw("lower(quotation_status) not in ('approved', 'rejected')");
-                });
-            } elseif ($tab === 'email' && in_array($status, ['approved', 'rejected'], true)) {
-                $query->whereRaw('lower(quotation_status) = ?', [$status]);
-            } elseif ($tab !== 'email') {
-                $query->where('invoice_status', $status);
+            } else {
+                // All / Customer Status tabs: quotation customer status
+                // (Shared / Not shared / Approved / Rejected) — not invoice_status.
+                $this->applyQuotationCustomerStatusFilter($query, $status);
             }
         }
 
@@ -1144,6 +1295,7 @@ protected function quotationList(Request $request): array
         $this->ensureCrmOrdersTable();
         $this->ensureCrmOrderPoColumns();
         $quotation->refresh();
+        $wasActive = (int) $quotation->order_id > 0;
 
         if ((int) $quotation->order_id > 0) {
             $existing = DB::connection('pgsql_crm')->table('crm_orders')->where('id', (int) $quotation->order_id)->first();
@@ -1163,6 +1315,16 @@ protected function quotationList(Request $request): array
                 'order_id' => $byQuote->id,
                 'crm_order_no' => $byQuote->order_no,
             ]);
+            if (!$wasActive) {
+                $this->notifyDealAssignee(
+                    $quotation->fresh(),
+                    'deal_activated',
+                    'Deal activated',
+                    'Your deal ' . ($quotation->quotation_no ?: ('#' . $quotation->id)) . ' for '
+                        . ($quotation->company_name ?: 'the company') . ' is now active'
+                        . ($byQuote->order_no ? (' (Order ' . $byQuote->order_no . ').') : '.')
+                );
+            }
 
             return ['id' => (int) $byQuote->id, 'order_no' => (string) $byQuote->order_no];
         }
@@ -1174,6 +1336,16 @@ protected function quotationList(Request $request): array
             'order_id' => $order['id'],
             'crm_order_no' => $order['order_no'],
         ]);
+        if (!$wasActive) {
+            $this->notifyDealAssignee(
+                $quotation->fresh(),
+                'deal_activated',
+                'Deal activated',
+                'Your deal ' . ($quotation->quotation_no ?: ('#' . $quotation->id)) . ' for '
+                    . ($quotation->company_name ?: 'the company') . ' is now active'
+                    . (!empty($order['order_no']) ? (' (Order ' . $order['order_no'] . ').') : '.')
+            );
+        }
 
         return $order;
     }
@@ -1344,9 +1516,19 @@ protected function quotationList(Request $request): array
 
         if ($request->filled('lead_id') || $request->filled('email') || $request->filled('mobile')) {
             $lead = $this->resolveQuotationLead($request);
-            $services = $lead
-                ? $lead->services->reject(fn ($s) => $s->isCompetitorInfo())->values()
-                : collect();
+            if ($lead) {
+                $lead->loadMissing('services.plan', 'services.provider');
+                $services = $lead->services
+                    ->reject(fn ($s) => $s->isCompetitorInfo())
+                    ->filter(function ($s) {
+                        $hasIds = (int) ($s->plan_id ?: 0) > 0 || (int) ($s->provider_id ?: 0) > 0;
+                        $hasNames = trim((string) ($s->plan_name ?? $s->getAttributes()['plan'] ?? '')) !== ''
+                            || trim((string) ($s->provider_name ?? $s->getAttributes()['provider'] ?? '')) !== '';
+
+                        return $hasIds || $hasNames;
+                    })
+                    ->values();
+            }
         }
 
         $providers = Provider::orderBy('name')->get(['id', 'name']);
@@ -1674,6 +1856,38 @@ protected function quotationList(Request $request): array
         }
     }
 
+    /** Externally registered domains cannot be saved as Need new domain. */
+    protected function rejectExternallyRegisteredAsNewDomain(Request $request): void
+    {
+        if (strtolower(trim((string) $request->input('domain_type'))) !== 'new') {
+            return;
+        }
+
+        $domain = $this->plainDomain($request->input('domain_name'));
+        if ($domain === '' || !$this->isValidDomainFormat($domain)) {
+            return;
+        }
+
+        try {
+            $checkReq = Request::create('/', 'GET', [
+                'domain' => $domain,
+                'lead_id' => $request->input('lead_id'),
+                'ignore_id' => $request->input('lead_id'),
+            ]);
+            $payload = app(LeadsController::class)->checkDomain($checkReq)->getData(true);
+        } catch (\Throwable $e) {
+            return;
+        }
+
+        if (!empty($payload['available']) || empty($payload['registered'])) {
+            return;
+        }
+
+        throw ValidationException::withMessages([
+            'domain_type' => 'This domain is already registered externally, so Need new domain cannot be selected. Use Already have domain.',
+        ]);
+    }
+
     protected function rejectSamePlanOnDomain(Request $request, ?Lead $lead): void
     {
         $dealType = $request->input('order_type') ?: ($request->input('deal_type') ?: 'new');
@@ -1803,6 +2017,7 @@ protected function quotationList(Request $request): array
             ]);
         }
         $lead = $this->claimLeadForQuotationCreator($lead);
+        $this->rejectExternallyRegisteredAsNewDomain($request);
         $this->rejectDomainForNewQuote($request);
         $this->rejectSamePlanOnDomain($request, $lead);
         $payload = $this->quotationPayload($request, $lead);
@@ -1964,6 +2179,7 @@ protected function quotationList(Request $request): array
             $lead = $quotation->lead;
         }
         $lead = $this->claimLeadForQuotationCreator($lead);
+        $this->rejectExternallyRegisteredAsNewDomain($request);
         $this->rejectDomainForNewQuote($request);
         $this->rejectSamePlanOnDomain($request, $lead);
         $payload = $this->quotationPayload($request, $lead);
@@ -2212,6 +2428,65 @@ protected function quotationList(Request $request): array
         }
 
         return $events;
+    }
+
+    /**
+     * Filter by customer quotation status (same labels as list badges).
+     * Accepts: not_shared|pending, shared|sent, approved, rejected.
+     */
+    protected function applyQuotationCustomerStatusFilter($query, string $status): void
+    {
+        $key = match (strtolower(trim($status))) {
+            'pending', 'not_shared', 'notshared', 'draft', 'new' => 'not_shared',
+            'shared', 'sent', 'emailed' => 'shared',
+            'approved' => 'approved',
+            'rejected' => 'rejected',
+            default => null,
+        };
+
+        if ($key === null) {
+            return;
+        }
+
+        if ($key === 'approved' || $key === 'rejected') {
+            $query->where(function ($q) use ($key) {
+                $q->whereRaw('LOWER(TRIM(COALESCE(quotation_status, \'\'))) = ?', [$key])
+                    ->orWhere(function ($q2) use ($key) {
+                        $q2->whereRaw("LOWER(TRIM(COALESCE(quotation_status, ''))) NOT IN ('approved', 'rejected', 'shared', 'not_shared')")
+                            ->whereRaw('LOWER(TRIM(COALESCE(invoice_status, \'\'))) = ?', [$key]);
+                    });
+            });
+
+            return;
+        }
+
+        if ($key === 'shared') {
+            $query->whereRaw("LOWER(TRIM(COALESCE(quotation_status, ''))) NOT IN ('approved', 'rejected')")
+                ->where(function ($q) {
+                    $q->whereRaw("LOWER(TRIM(COALESCE(quotation_status, ''))) = 'shared'")
+                        ->orWhere(function ($q2) {
+                            $q2->whereNotNull('sent_at')
+                                ->whereRaw("LOWER(TRIM(COALESCE(quotation_status, ''))) NOT IN ('not_shared')");
+                        });
+                });
+
+            return;
+        }
+
+        // not_shared
+        $query->whereRaw("LOWER(TRIM(COALESCE(quotation_status, ''))) NOT IN ('approved', 'rejected', 'shared')")
+            ->whereRaw("LOWER(TRIM(COALESCE(invoice_status, ''))) NOT IN ('approved', 'rejected')")
+            ->where(function ($q) {
+                $q->whereRaw("LOWER(TRIM(COALESCE(quotation_status, ''))) = 'not_shared'")
+                    ->orWhere(function ($q2) {
+                        $q2->whereNull('sent_at')
+                            ->where(function ($q3) {
+                                $q3->whereNull('quotation_status')
+                                    ->orWhereRaw("TRIM(COALESCE(quotation_status, '')) = ''")
+                                    ->orWhereRaw("LOWER(TRIM(COALESCE(quotation_status, ''))) IN ('pending', 'draft', 'new')");
+                            });
+                    });
+            });
     }
 
     protected function normalizedQuoteStatuses(Quotation $quotation): array
@@ -2546,12 +2821,91 @@ protected function quotationList(Request $request): array
         };
     }
 
-    /** pending | paid — default pending */
+    /** pending | paid | refunded — default pending */
     protected function normalizeInvoicePaymentStatus(?string $status): string
     {
         $raw = strtolower(trim((string) $status));
+        $raw = str_replace(['-', ' '], '_', $raw);
+
+        if (in_array($raw, ['refunded', 'refund'], true) || str_starts_with($raw, 'refund')) {
+            return 'refunded';
+        }
 
         return in_array($raw, ['paid', 'success', 'completed'], true) ? 'paid' : 'pending';
+    }
+
+    protected function paymentStatusLabel(?string $status): string
+    {
+        return match ($this->normalizeInvoicePaymentStatus($status)) {
+            'paid' => 'Paid',
+            'refunded' => 'Refunded',
+            default => 'Pending',
+        };
+    }
+
+    /** Notify SE (assignee) and their Sales Manager about deal updates. */
+    protected function notifyDealAssignee(
+        Quotation $quotation,
+        string $type,
+        string $title,
+        string $message
+    ): void {
+        $link = null;
+        try {
+            $link = route('crm.deals.view', $quotation);
+        } catch (\Throwable $e) {
+            $link = '/crm/deals/' . $quotation->id;
+        }
+
+        $recipientIds = [];
+        $assignee = $this->resolveQuotationAssigneeUser($quotation);
+        if ($assignee) {
+            $recipientIds[(int) $assignee->id] = true;
+
+            $managerName = trim((string) ($assignee->manager ?? ''));
+            if ($managerName !== '') {
+                $manager = CrmUser::query()
+                    ->whereRaw('LOWER(TRIM(name)) = ?', [strtolower($managerName)])
+                    ->first();
+                if ($manager && (int) $manager->id !== (int) $assignee->id) {
+                    $recipientIds[(int) $manager->id] = true;
+                }
+            }
+        }
+
+        foreach (array_keys($recipientIds) as $userId) {
+            $this->pushCrmNotification(
+                (int) $userId,
+                $title,
+                $message,
+                $type,
+                $link,
+                'deal',
+                (int) $quotation->id
+            );
+        }
+    }
+
+    protected function resolveQuotationAssigneeUser(Quotation $quotation): ?CrmUser
+    {
+        $raw = trim((string) ($quotation->assigned_to ?? ''));
+        if ($raw === '') {
+            $raw = trim((string) (optional($quotation->lead)->assigned_to ?? ''));
+        }
+        if ($raw === '') {
+            return null;
+        }
+
+        if (ctype_digit($raw)) {
+            return CrmUser::query()->find((int) $raw);
+        }
+
+        return CrmUser::query()
+            ->where(function ($q) use ($raw) {
+                $q->whereRaw('LOWER(TRIM(name)) = ?', [strtolower($raw)])
+                    ->orWhereRaw('LOWER(TRIM(email)) = ?', [strtolower($raw)]);
+            })
+            ->first();
     }
 
     protected function amountInIndianWords(float $amount): string
@@ -2625,10 +2979,7 @@ protected function quotationList(Request $request): array
         $grandTotal = round((float) collect($sheets)->sum('grand'), 2);
         $state = strtolower(trim((string) $quotation->state));
         $taxType = ($state === '' || str_contains($state, 'maharashtra') || $state === 'mh') ? 'cgst' : 'igst';
-        $logoPath = public_path('superadmin/crm/images/logo.png');
-        $logoSrc = is_file($logoPath)
-            ? 'data:image/png;base64,' . base64_encode((string) file_get_contents($logoPath))
-            : '';
+        $logoSrc = \App\Http\Controllers\SuperAdmin\Crm\CrmSetting\CompanyProfileController::logoDataUri();
         $amtWords = $this->amountInIndianWords($grandTotal);
 
         $invoiceType = $this->normalizeInvoiceDocType($options['type'] ?? 'tax');
@@ -2645,7 +2996,7 @@ protected function quotationList(Request $request): array
             'docTitle' => $docTitle,
             'invoiceType' => $invoiceType,
             'paymentStatus' => $paymentStatus,
-            'paymentStatusLabel' => $paymentStatus === 'paid' ? 'Paid' : 'Pending',
+            'paymentStatusLabel' => $this->paymentStatusLabel($paymentStatus),
             'invoiceNo' => $invoiceNo,
             'invoiceDate' => now()->format('d-m-Y'),
             'forPdf' => $forPdf,
@@ -3041,6 +3392,15 @@ protected function quotationList(Request $request): array
         }
         try {
             $quotation->update($payload);
+            $quotation->refresh();
+            $this->notifyDealAssignee(
+                $quotation,
+                'deal_invoice_sent',
+                'Invoice sent',
+                'Invoice was sent for your deal ' . ($quotation->quotation_no ?: ('#' . $quotation->id))
+                    . ' (' . ($quotation->company_name ?: 'company') . ').'
+                    . ' Payment: ' . $this->paymentStatusLabel($paymentStatus) . '.'
+            );
         } catch (\Throwable $e) {
             Log::error('Invoice sent but status was not saved', [
                 'quotation_id' => $quotation->id,
@@ -3975,11 +4335,7 @@ protected function quotationList(Request $request): array
 
     protected function quotationPdfHtml(Quotation $quotation, array $sheets): string
     {
-        $logoPath = public_path('superadmin/crm/images/logo.png');
-        $logoSrc = '';
-        if (is_file($logoPath)) {
-            $logoSrc = 'data:image/png;base64,' . base64_encode((string) file_get_contents($logoPath));
-        }
+        $logoSrc = \App\Http\Controllers\SuperAdmin\Crm\CrmSetting\CompanyProfileController::logoDataUri();
         $amtWords = $this->amountInIndianWords((float) collect($sheets)->sum('grand'));
 
         return view('superadmin.crm.quotations.pdf', compact('quotation', 'sheets', 'logoSrc', 'amtWords'))->render();

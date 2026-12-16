@@ -16,6 +16,7 @@ use App\Models\OrderItem;
 use App\Models\OrderPoDetail;
 use App\Models\OrderPoSub;
 use App\Models\Partner;
+use App\Models\PaymentRefund;
 use App\Models\PartnerAadhaarVerification;
 use App\Models\Plan;
 use App\Models\Promocode;
@@ -4312,6 +4313,11 @@ class BillingController extends Controller
             $poPdfUrl = route('superadmin.orders.po_pdf', ['id' => $order->id]);
         }
 
+        $fromRefunds = request()->query('from') === 'refunds';
+        $refundActions = $fromRefunds
+            ? $this->resolveRefundActionsForOrder((int) $order->id, $order)
+            : ['can_retry' => false, 'can_refund' => false, 'refund_id' => null, 'razorpay_payment_id' => ''];
+
         return view('superadmin.orders.details', [
             'title'                        => 'Order Details',
             'order'                        => $order,
@@ -4359,12 +4365,91 @@ class BillingController extends Controller
             'isDomainSelectable'           => $isDomainSelectable,
             'domainOptions'                => $domainOptions,
             'confirmedDomain'              => $confirmedDomain,
+
+            // Refund actions — only when opened from /superadmin/refunds
+            'fromRefunds'                  => $fromRefunds,
+            'refundCanRetry'               => (bool) ($refundActions['can_retry'] ?? false),
+            'refundCanProcess'             => (bool) ($refundActions['can_refund'] ?? false),
+            'refundRecordId'               => $refundActions['refund_id'] ?? null,
+            'refundRazorpayPaymentId'      => $refundActions['razorpay_payment_id'] ?? '',
         ]);
     }
 
     public function orders_details(int $id)
     {
         return $this->show($id);
+    }
+
+    /**
+     * Resolve Retry / Refund Now actions for order details when opened from refunds list.
+     *
+     * @return array{can_retry:bool,can_refund:bool,refund_id:?int,razorpay_payment_id:string}
+     */
+    private function resolveRefundActionsForOrder(int $orderId, $order): array
+    {
+        $empty = [
+            'can_retry' => false,
+            'can_refund' => false,
+            'refund_id' => null,
+            'razorpay_payment_id' => '',
+        ];
+
+        if ($orderId <= 0) {
+            return $empty;
+        }
+
+        try {
+            if (!Schema::connection('pgsql_billing')->hasTable('payment_refunds')) {
+                return $empty;
+            }
+        } catch (\Throwable $e) {
+            return $empty;
+        }
+
+        $refund = PaymentRefund::query()
+            ->where('order_id', $orderId)
+            ->orderByDesc('id')
+            ->first();
+
+        $razorpayPaymentId = trim((string) ($refund->razorpay_payment_id ?? ''));
+        if ($razorpayPaymentId === '') {
+            $razorpayPaymentId = trim((string) (
+                $order->razorpay_payment_id
+                ?? $order->payment_txn_id
+                ?? $order->transaction_id
+                ?? ''
+            ));
+        }
+
+        if ($refund) {
+            $st = strtolower(trim((string) ($refund->status ?? '')));
+            if ($st === PaymentRefund::STATUS_FAILED) {
+                return [
+                    'can_retry' => true,
+                    'can_refund' => false,
+                    'refund_id' => (int) $refund->id,
+                    'razorpay_payment_id' => $razorpayPaymentId,
+                ];
+            }
+            if (in_array($st, [PaymentRefund::STATUS_PROCESSED, PaymentRefund::STATUS_PENDING, PaymentRefund::STATUS_PROCESSING], true)) {
+                return [
+                    'can_retry' => false,
+                    'can_refund' => false,
+                    'refund_id' => (int) $refund->id,
+                    'razorpay_payment_id' => $razorpayPaymentId,
+                ];
+            }
+        }
+
+        // No refund record yet (or unknown status) — allow process if we have order / payment id
+        $canRefund = $orderId > 0 || $razorpayPaymentId !== '';
+
+        return [
+            'can_retry' => false,
+            'can_refund' => $canRefund,
+            'refund_id' => $refund ? (int) $refund->id : null,
+            'razorpay_payment_id' => $razorpayPaymentId,
+        ];
     }
 
     /**

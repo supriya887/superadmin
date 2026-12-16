@@ -1,6 +1,7 @@
 @extends('superadmin.layouts.crm')
 
 @section('content')
+<main class="content">
 @php
 $searchQuery = request('search');
 $statusQuery = request('status');
@@ -19,96 +20,8 @@ $avatarColors = ['purple', 'blue', 'teal', 'orange', 'green'];
 @endphp
 <div class="crm-emp-shell">
     <!-- Left Sub Navigation -->
-    @include('superadmin.crm.partials.employee-navigation', ['active' => request('tab') === 'permissions' ? 'permissions' : 'employee'])
+    @include('superadmin.crm.partials.employee-navigation', ['active' => 'employee'])
 
-    @if (request('tab') === 'permissions')
-        @php
-            $selectedEmployeeId = request('employee_id', optional($employees->first())->id);
-            $permissionGroups = [
-                'Leads' => ['Leads', 'JD Leads', 'Exhibition Leads', 'Import Leads'],
-                'Follow Up' => ['Follow Ups', 'Meetings', 'Tasks / Reminders'],
-                'Quotations' => ['Quotations', 'Discount Approval', 'Create Quotations'],
-                'Renewals' => ['Renewals', 'Renewal Reminders'],
-                'Manage' => ['Employees', 'Team Assignment', 'Employee Permissions', 'Services & Providers', 'CRM Settings'],
-            ];
-        @endphp
-        <div class="employee-permissions-page">
-            <style>
-                .employee-permissions-page { min-width: 0; }
-                .employee-permissions-heading { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; margin-bottom: 18px; }
-                .employee-permissions-heading h2 { margin: 0; color: #26364a; font-size: 23px; }
-                .employee-permissions-heading p { margin: 0 0 6px; color: #7b8797; font-size: 12px; }
-                .employee-permissions-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 14px; }
-                .employee-permissions-toolbar label { color: #566477; font-size: 13px; font-weight: 600; }
-                .employee-permissions-toolbar select { min-width: 220px; padding: 9px 12px; border: 1px solid #dce3eb; border-radius: 5px; background: #fff; color: #26364a; }
-                .employee-permissions-table-wrap { overflow-x: auto; border: 1px solid #e7ebf0; border-radius: 6px; background: #fff; }
-                .employee-permissions-table { width: 100%; min-width: 620px; border-collapse: collapse; }
-                .employee-permissions-table th, .employee-permissions-table td { padding: 10px 14px; border-bottom: 1px solid #edf0f3; text-align: center; font-size: 12px; }
-                .employee-permissions-table thead th { height: 42px; color: #536174; font-weight: 600; }
-                .employee-permissions-table th:first-child, .employee-permissions-table td:first-child { width: 46%; text-align: left; }
-                .employee-permissions-table .permission-group th { padding-top: 12px; padding-bottom: 7px; border-bottom: 0; }
-                .employee-permissions-table .permission-group span { display: inline-block; padding: 4px 8px; border-radius: 4px; background: #eaf2fc; color: #315e99; font-size: 12px; font-weight: 700; }
-                .employee-permissions-table .permission-module { color: #455266; font-weight: 500; }
-                .employee-permissions-table input { width: 14px; height: 14px; accent-color: #0866b5; vertical-align: middle; }
-                .employee-permissions-back { display: inline-flex; align-items: center; gap: 6px; padding: 7px 12px; border: 1px solid #dce3eb; border-radius: 5px; background: #fff; color: #455266; font-size: 12px; text-decoration: none; }
-                @media (max-width: 680px) {
-                    .employee-permissions-heading, .employee-permissions-toolbar { align-items: stretch; flex-direction: column; }
-                    .employee-permissions-toolbar select { width: 100%; }
-                }
-            </style>
-
-            <div class="employee-permissions-heading">
-                <div>
-                    <p><a href="{{ Route::has('crm.dashboard') ? route('crm.dashboard') : '#' }}">Dashboard</a> / Manage / Employee Management / Permissions</p>
-                    <h2>Employee Permissions</h2>
-                </div>
-                <a href="{{ route('crm.employees') }}" class="employee-permissions-back">
-                    <i data-lucide="arrow-left"></i> Back
-                </a>
-            </div>
-
-            <div class="employee-permissions-toolbar">
-                <label for="permissionEmployee">Employee</label>
-                <form method="GET" action="{{ route('crm.employees') }}">
-                    <input type="hidden" name="tab" value="permissions">
-                    <select id="permissionEmployee" name="employee_id" onchange="this.form.submit()">
-                        @foreach ($employees as $employeeOption)
-                            <option value="{{ $employeeOption->id }}" {{ (string) $selectedEmployeeId === (string) $employeeOption->id ? 'selected' : '' }}>
-                                {{ $employeeOption->name }}
-                            </option>
-                        @endforeach
-                    </select>
-                </form>
-            </div>
-
-            <div class="employee-permissions-table-wrap">
-                <table class="employee-permissions-table">
-                    <thead>
-                        <tr>
-                            <th scope="col">Module</th>
-                            <th scope="col">View</th>
-                            <th scope="col">Add</th>
-                            <th scope="col">Edit</th>
-                            <th scope="col">Delete</th>
-                        </tr>
-                    </thead>
-                    <tbody>
-                        @foreach ($permissionGroups as $group => $modules)
-                            <tr class="permission-group"><th colspan="5" scope="colgroup"><span>{{ $group }}</span></th></tr>
-                            @foreach ($modules as $module)
-                                <tr>
-                                    <td class="permission-module"><label><input type="checkbox"> {{ $module }}</label></td>
-                                    @foreach (['View', 'Add', 'Edit', 'Delete'] as $action)
-                                        <td><input type="checkbox" checked aria-label="{{ $action }} {{ $module }}"></td>
-                                    @endforeach
-                                </tr>
-                            @endforeach
-                        @endforeach
-                    </tbody>
-                </table>
-            </div>
-        </div>
-    @else
     <div>
         <div class="page-header">
             <div class="">
@@ -322,11 +235,11 @@ $avatarColors = ['purple', 'blue', 'teal', 'orange', 'green'];
                         @forelse ($employees as $item)
                         @php
                         $id = 'EMP' . str_pad($item->id, 4, '0', STR_PAD_LEFT);
-                        $name = $item->name ?? 'â€”';
+                        $name = $item->name ?? '—';
                         $rawRole = $item->role ?? '';
-                        $role = $roleTitles[$rawRole] ?? ucwords(str_replace('_', ' ', $rawRole ?: 'â€”'));
-                        $email = $item->email ?? 'â€”';
-                        $phone = $item->mobile ?? 'â€”';
+                        $role = $roleTitles[$rawRole] ?? ucwords(str_replace('_', ' ', $rawRole ?: '—'));
+                        $email = $item->email ?? '—';
+                        $phone = $item->mobile ?? '—';
                         $status = $item->status ?? 'active';
                         $initial = strtoupper(substr(trim($name), 0, 1)) ?: 'E';
                         $colorIndex = crc32($name) % count($avatarColors);
@@ -352,7 +265,7 @@ $avatarColors = ['purple', 'blue', 'teal', 'orange', 'green'];
                                     <p>
                                         {{ $role }}
                                         @if (strtolower((string) $rawRole) === 'executive')
-                                        Â· <a href="{{ route('crm.leads', ['assigned_to' => $name]) }}">{{ (int) ($item->leads_count ?? 0) }} Leads</a>
+                                        · <a href="{{ route('crm.leads', ['assigned_to' => $name]) }}">{{ (int) ($item->leads_count ?? 0) }} Leads</a>
                                         @endif
                                     </p>
                                 </div>
@@ -385,10 +298,6 @@ $avatarColors = ['purple', 'blue', 'teal', 'orange', 'green'];
                                     <a href="{{ route('crm.employee.view', ['id' => $item->id]) }}" class="action-btn"
                                         title="View Employee Details">
                                         <i data-lucide="eye"></i>
-                                    </a>
-                                    <a href="{{ route('crm.employee.permissions', ['employee_id' => $item->id]) }}" class="action-btn"
-                                        title="Employee Permissions">
-                                        <i data-lucide="shield-check"></i>
                                     </a>
                                 </div>
                             </td>
@@ -433,7 +342,6 @@ $avatarColors = ['purple', 'blue', 'teal', 'orange', 'green'];
             </div>
         </section>
     </div>
-    @endif
 </div>
 <script>
     document.addEventListener('DOMContentLoaded', function() {
@@ -529,4 +437,5 @@ $avatarColors = ['purple', 'blue', 'teal', 'orange', 'green'];
         }
     });
 </script>
+</main>
 @endsection

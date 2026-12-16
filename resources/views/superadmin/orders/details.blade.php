@@ -35,26 +35,47 @@
 
     <div class="back">
         <div class="approval-btn">
-            @if ($canActivate)
-                <a href="javascript:void(0)"
-                   class="approved js-detail-order-action"
-                   data-action="active"
-                   @if(!empty($isDomainSelectable)) style="opacity:0.6;pointer-events:auto;" title="Please confirm domain before activating" @endif>
-                    Approve
-                </a>
-                @if(!empty($isDomainSelectable))
-                    <span class="badge pending small" id="domainWarnBadge">Confirm domain required</span>
+            @if (!empty($fromRefunds))
+                @if (!empty($refundCanRetry) && !empty($refundRecordId))
+                    <form action="{{ route('superadmin.refunds.retry', $refundRecordId) }}" method="POST"
+                          onsubmit="return confirm('Retry Razorpay refund?');" style="display:inline;">
+                        @csrf
+                        <button type="submit" class="approved" style="border:0;cursor:pointer;">Retry</button>
+                    </form>
+                @elseif (!empty($refundCanProcess))
+                    <form action="{{ route('superadmin.refunds.store') }}" method="POST"
+                          onsubmit="return confirm('Process Razorpay refund?');" style="display:inline;">
+                        @csrf
+                        <input type="hidden" name="order_id" value="{{ $order->id }}">
+                        @if(!empty($refundRazorpayPaymentId))
+                            <input type="hidden" name="razorpay_payment_id" value="{{ $refundRazorpayPaymentId }}">
+                        @endif
+                        <input type="hidden" name="reason" value="Order cancelled after payment">
+                        <button type="submit" class="approved" style="border:0;cursor:pointer;">Refund</button>
+                    </form>
                 @endif
-            @endif
+            @else
+                @if ($canActivate)
+                    <a href="javascript:void(0)"
+                       class="approved js-detail-order-action"
+                       data-action="active"
+                       @if(!empty($isDomainSelectable)) style="opacity:0.6;pointer-events:auto;" title="Please confirm domain before activating" @endif>
+                        Approve
+                    </a>
+                    @if(!empty($isDomainSelectable))
+                        <span class="badge pending small" id="domainWarnBadge">Confirm domain required</span>
+                    @endif
+                @endif
 
-            @if ($orderCanBeCancelled)
-                <a href="javascript:void(0)" class="inactive js-detail-order-action" data-action="cancel">
-                    Reject
-                </a>
+                @if ($orderCanBeCancelled)
+                    <a href="javascript:void(0)" class="inactive js-detail-order-action" data-action="cancel">
+                        Reject
+                    </a>
+                @endif
             @endif
         </div>
 
-        <a href="{{ route('superadmin.orders.index') }}" class="back-btn">
+        <a href="{{ !empty($fromRefunds) ? route('superadmin.refunds.index') : route('superadmin.orders.index') }}" class="back-btn">
             <i data-lucide="arrow-left"></i>
             <span>Back</span>
         </a>

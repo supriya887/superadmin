@@ -1,6 +1,7 @@
 @extends('superadmin.layouts.crm')
 
 @section('content')
+<main class="content">
 <div class="crm-emp-shell">
     <div class="common-table-card employee-panel-card">
         <p class="employee-panel-title">Account</p>
@@ -75,4 +76,5 @@
         </div>
     </div>
 </div>
+</main>
 @endsection
