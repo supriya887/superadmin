@@ -1,122 +1,134 @@
 @extends('superadmin.layouts.app')
 
 @section('content')
-@php
-    $moduleId = (int) ($id ?? 0);
-    $parentName = $parent_module->module_name ?? ('Module #' . $moduleId);
-@endphp
-<div class="row g-3 mb-4">
-    <div class="col-12">
-        <br>
-        <div class="page-title-box d-flex align-items-center justify-content-between">
-            <h4 class="mb-0">{{ $parentName }} — Permissions</h4>
-            <div class="page-title-right">
-                <ol class="breadcrumb m-0">
-                    <li class="breadcrumb-item"><a href="{{ url('superadmin/dashboard') }}">Admin</a></li>
-                    <li class="breadcrumb-item"><a href="{{ url('superadmin/module-mst-table') }}">Module Master</a></li>
-                    <li class="breadcrumb-item active">{{ $parentName }}</li>
-                </ol>
+    @php
+        $moduleId = (int) ($id ?? 0);
+        $parentName = $parent_module->module_name ?? ('Module #' . $moduleId);
+        $avatarColors = ['purple', 'blue', 'yellow'];
+    @endphp
+
+    <div class="page-header">
+        <div class="">
+            <div class="breadcrumb welcome-text">
+                <p>
+                    <a href="{{ url('superadmin/dashboard') }}">Dashboard</a>
+                    <span>/</span>
+                    <a href="{{ url('superadmin/module-mst-table') }}">Module Master</a>
+                    <span>/</span>
+                    <span>{{ $parentName }}</span>
+                </p>
             </div>
+            <h2>{{ $parentName }} — Permissions</h2>
+        </div>
+
+        <div class="back">
+            <a href="{{ url('superadmin/add-rolepermission/' . $moduleId) }}" class="add-credit-btn">
+                <i data-lucide="plus"></i>
+                Add Permission
+            </a>
+            <a href="{{ url('superadmin/module-mst-table') }}" class="back-btn">
+                <i data-lucide="arrow-left"></i>
+                <span>Back</span>
+            </a>
         </div>
     </div>
 
-    <div class="col-12">
-        <div class="card">
-            <div class="card-header d-flex justify-content-between align-items-center">
-                <h5 class="card-title mb-0">{{ $parentName }}</h5>
-                <div class="d-flex gap-2">
-                    <a href="{{ url('superadmin/module-mst-table') }}" class="btn btn-sm rounded-pill px-3 py-1" style="background:#1e58b4;color:#fff;">
-                        <i class="ti ti-arrow-left me-1"></i> Back
-                    </a>
-                    <a href="{{ url('superadmin/add-rolepermission/' . $moduleId) }}" class="btn btn-primary btn-sm">
-                        <i class="ti ti-plus me-1"></i> Add Permission
-                    </a>
+    <section class="common-table-section">
+        <div class="common-table-card">
+
+            <div class="common-table-header">
+                <div>
+                    <h3>{{ $parentName }} ({{ count($module) }})</h3>
                 </div>
             </div>
-            <div class="card-body">
-                <div class="table-responsive">
-                    <table class="table table-bordered table-striped align-middle" id="rolePermissionTable">
-                        <thead>
-                            <tr>
-                                <th style="width: 80px">Sr. No.</th>
-                                <th>Permission Name</th>
-                                <th>Permissions</th>
-                                <th>Status</th>
-                                <th class="text-center" style="width: 140px">Action</th>
-                            </tr>
-                        </thead>
-                        <tbody>
-                            @forelse ($module as $index => $item)
-                                @php
-                                    $row = (object) $item;
-                                    $rowId = (int) ($row->id ?? 0);
-                                    $status = (int) ($row->status ?? 0);
-                                    $perms = $row->permissions ?? '';
-                                    if (is_string($perms) && str_starts_with(trim($perms), '[')) {
-                                        $decoded = json_decode($perms, true);
-                                        if (is_array($decoded)) {
-                                            $perms = implode(', ', $decoded);
-                                        }
-                                    } elseif (is_array($perms)) {
-                                        $perms = implode(', ', $perms);
+
+            <div class="user-table">
+                <table id="rolePermissionTable">
+                    <thead>
+                        <tr class="table-head" style="grid-template-columns: 100px 1.6fr 2fr 120px 140px;">
+                            <td>SR. NO.</td>
+                            <td>Permission Name</td>
+                            <td>Permissions</td>
+                            <td class="status-col">Status</td>
+                            <td class="status-col">Action</td>
+                        </tr>
+                    </thead>
+
+                    <tbody class="table-body">
+                        @forelse ($module as $index => $item)
+                            @php
+                                $row = (object) $item;
+                                $rowId = (int) ($row->id ?? 0);
+                                $status = (int) ($row->status ?? 0);
+                                $perms = $row->permissions ?? '';
+                                if (is_string($perms) && str_starts_with(trim($perms), '[')) {
+                                    $decoded = json_decode($perms, true);
+                                    if (is_array($decoded)) {
+                                        $perms = implode(', ', $decoded);
                                     }
-                                @endphp
-                                <tr id="row-{{ $rowId }}">
-                                    <td>{{ $row->id }}</td>
-                                    <td>{{ $row->modules ?? '-' }}</td>
-                                    <td>{{ $perms !== '' ? $perms : '-' }}</td>
-                                    <td>
-                                        @if ($status === 1)
-                                            <span class="badge bg-success">Active</span>
-                                        @else
-                                            <span class="badge bg-danger">Inactive</span>
-                                        @endif
-                                    </td>
-                                    <td class="text-center">
-                                        <div class="d-inline-flex align-items-center justify-content-center gap-1">
-                                            <a href="{{ url('superadmin/add-rolepermission/' . $moduleId . '/' . $rowId) }}"
-                                               class="btn btn-light btn-icon btn-sm rounded-circle"
-                                               title="Edit"
-                                               data-bs-toggle="tooltip">
-                                                <i class="ti ti-pencil fs-lg"></i>
-                                            </a>
-                                            <button type="button"
-                                                    class="btn btn-light btn-icon btn-sm rounded-circle delete-rolepermission"
-                                                    id="{{ $rowId }}"
-                                                    title="Delete"
-                                                    data-bs-toggle="tooltip">
-                                                <i class="ti ti-trash fs-lg"></i>
-                                            </button>
-                                        </div>
-                                    </td>
-                                </tr>
-                            @empty
-                                <tr>
-                                    <td colspan="5" class="text-center text-muted">
-                                        No role permissions found.
-                                        <a href="{{ url('superadmin/add-rolepermission/' . $moduleId) }}" class="ms-1">Add Permission</a>
-                                    </td>
-                                </tr>
-                            @endforelse
-                        </tbody>
-                    </table>
-                </div>
+                                } elseif (is_array($perms)) {
+                                    $perms = implode(', ', $perms);
+                                }
+                                $permName = $row->modules ?? '-';
+                                $avatarColor = $avatarColors[$index % count($avatarColors)];
+                                $avatarInitial = strtoupper(mb_substr(trim((string) $permName), 0, 1)) ?: 'P';
+                            @endphp
+                            <tr class="user-row table-row" id="row-{{ $rowId }}" style="grid-template-columns: 100px 1.6fr 2fr 120px 140px;">
+                                <td class="order-id">
+                                    <span class="user-code">{{ $row->id }}</span>
+                                </td>
+
+                                <td class="customer">
+                                    <div class="avatar {{ $avatarColor }}">{{ $avatarInitial }}</div>
+                                    <div>
+                                        <h5>{{ $permName }}</h5>
+                                    </div>
+                                </td>
+
+                                <td>{{ $perms !== '' ? $perms : '-' }}</td>
+
+                                <td class="status-col">
+                                    @if ($status === 1)
+                                        <span class="badge approved">Active</span>
+                                    @else
+                                        <span class="badge inactive">Inactive</span>
+                                    @endif
+                                </td>
+
+                                <td class="actions">
+                                    <a href="{{ url('superadmin/add-rolepermission/' . $moduleId . '/' . $rowId) }}"
+                                       class="action-btn"
+                                       title="Edit">
+                                        <i data-lucide="square-pen"></i>
+                                    </a>
+                                    <a href="javascript:void(0);"
+                                       class="action-btn delete-rolepermission"
+                                       id="{{ $rowId }}"
+                                       title="Delete">
+                                        <i data-lucide="trash-2"></i>
+                                    </a>
+                                </td>
+                            </tr>
+                        @empty
+                            <tr class="user-row table-row">
+                                <td colspan="5" style="grid-column: 1 / -1; text-align: center; padding: 24px; color: #6b7280;">
+                                    No role permissions found.
+                                    <a href="{{ url('superadmin/add-rolepermission/' . $moduleId) }}" style="margin-left: 4px;">Add Permission</a>
+                                </td>
+                            </tr>
+                        @endforelse
+                    </tbody>
+                </table>
             </div>
+
         </div>
-    </div>
-</div>
-@csrf
+    </section>
+    @csrf
 @endsection
 
 @push('scripts')
 <script>
     $(document).ready(function () {
-        if ($('#rolePermissionTable').length) {
-            $('#rolePermissionTable').DataTable({
-                order: [[0, 'asc']]
-            });
-        }
-
         $(document).on('click', '.delete-rolepermission', function () {
             var id = $(this).attr('id');
             var row = $('#row-' + id);

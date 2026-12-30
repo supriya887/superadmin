@@ -4306,9 +4306,7 @@ class BillingController extends Controller
         $poPdfUrl = null;
         $storedPoUrl = trim((string) ($order->po_document_url ?? ''));
         if ($storedPoUrl !== '') {
-            $poPdfUrl = preg_match('#^https?://#i', $storedPoUrl)
-                ? $this->normalizePublicStorageHttpUrl($storedPoUrl)
-                : $this->publicStorageUrl($storedPoUrl);
+            $poPdfUrl = $this->publicStorageHttpUrl($storedPoUrl);
         } elseif ($hasPoData || !empty($order->po_number)) {
             $poPdfUrl = route('superadmin.orders.po_pdf', ['id' => $order->id]);
         }
@@ -4784,16 +4782,29 @@ class BillingController extends Controller
             return null;
         }
 
-        $poNumber = (string) ($pdfBuild['po_number'] ?? ('PO-' . $orderId));
+        $poNumber = preg_replace('/[^A-Za-z0-9_\-]/', '', (string) ($pdfBuild['po_number'] ?? ''))
+            ?: ('PO-' . $orderId);
         $suffix = $isMasked ? '-masked' : '';
-        $relativePath = 'order-po/' . $poNumber . '-order-' . $orderId . $suffix . '.pdf';
+        $relativePath = \App\Support\S3File::storageKey(
+            'order-po/' . $poNumber . '-order-' . $orderId . $suffix . '.pdf'
+        );
+        if ($relativePath === '' || str_contains($relativePath, '//')) {
+            Log::error('saveOrderPoPdfDocument: invalid S3 key', [
+                'order_id' => $orderId,
+                'relative' => $relativePath,
+                'po_number' => $poNumber,
+            ]);
+
+            return null;
+        }
         if (!$this->writePublicStorageFile($relativePath, $pdfBuild['data'])) {
             return null;
         }
 
         return [
             'relative_path' => $relativePath,
-            'public_url' => $this->publicStorageUrl($relativePath),
+            'storage_key' => $relativePath,
+            'public_url' => $this->publicStorageHttpUrl($relativePath),
             'po_number' => $poNumber,
         ];
     }
@@ -4814,28 +4825,42 @@ class BillingController extends Controller
             return null;
         }
 
-        $poNumber = (string) ($pdfBuild['po_number'] ?? ('PON' . str_pad((string) $cartId, 5, '0', STR_PAD_LEFT)));
+        $poNumber = preg_replace('/[^A-Za-z0-9_\-]/', '', (string) ($pdfBuild['po_number'] ?? ''))
+            ?: ('PON' . str_pad((string) $cartId, 5, '0', STR_PAD_LEFT));
         // Include amount fingerprint so amount changes get a fresh PDF (not a stale cached file).
         $cartAmount = (string) round((float) (Cart::query()->whereKey($cartId)->value('grand_total') ?? 0), 2);
         $suffix = $isMasked ? '-masked' : '';
-        $relativePath = 'order-po/' . $poNumber . '-cart-' . $cartId . '-amt-' . str_replace('.', '_', $cartAmount) . $suffix . '.pdf';
+        // Clean segments only — S3File::storageKey collapses any accidental "//".
+        $relativePath = \App\Support\S3File::storageKey(
+            'order-po/' . $poNumber . '-cart-' . $cartId . '-amt-' . str_replace('.', '_', $cartAmount) . $suffix . '.pdf'
+        );
+        if ($relativePath === '' || str_contains($relativePath, '//')) {
+            Log::error('saveCartPoPdfDocument: invalid S3 key', [
+                'cart_id' => $cartId,
+                'relative' => $relativePath,
+                'po_number' => $poNumber,
+            ]);
+
+            return null;
+        }
 
         if (!$this->writePublicStorageFile($relativePath, $pdfBuild['data'])) {
             return null;
         }
 
-        $publicUrl = $this->publicStorageUrl($relativePath);
+        // Cache the durable S3 key; APIs resolve to a fresh signed AWS URL on read.
         if ($isMasked) {
-            Cache::put('cart_po_masked_link_' . $cartId, $publicUrl, now()->addDays(7));
+            Cache::put('cart_po_masked_link_' . $cartId, $relativePath, now()->addDays(7));
         } else {
             Cache::put('cart_po_number_' . $cartId, $poNumber, now()->addDays(7));
-            Cache::put('cart_po_link_' . $cartId, $publicUrl, now()->addDays(7));
+            Cache::put('cart_po_link_' . $cartId, $relativePath, now()->addDays(7));
             Cache::put('cart_po_amount_' . $cartId, $cartAmount, now()->addDays(7));
         }
 
         return [
             'relative_path' => $relativePath,
-            'public_url' => $publicUrl,
+            'storage_key' => $relativePath,
+            'public_url' => $this->publicStorageHttpUrl($relativePath),
             'po_number' => $poNumber,
         ];
     }
@@ -5244,11 +5269,17 @@ class BillingController extends Controller
             }
         }
 
+        // S3-only objects (post-migration) — return the key so callers treat it as present.
+        $key = ltrim(str_replace('\\', '/', $relativePath), '/');
+        if ($key !== '' && \App\Support\S3File::exists($key)) {
+            return 's3://' . $key;
+        }
+
         return null;
     }
 
     /**
-     * Write under storage/app/public and mirror to public/storage (shared hosting may lack symlink).
+     * Write document bytes to S3 (private bucket).
      */
     private function writePublicStorageFile(string $relativePath, string $binary): bool
     {
@@ -5259,54 +5290,11 @@ class BillingController extends Controller
         }
 
         $relativePath = ltrim(str_replace('\\', '/', $relativePath), '/');
-        $storageFile = $this->storagePublicPath($relativePath);
-        $publicFile = $this->webPublicStoragePath($relativePath);
-
-        foreach ([dirname($storageFile), dirname($publicFile)] as $directory) {
-            if (is_dir($directory)) {
-                continue;
-            }
-            if (!@mkdir($directory, 0755, true) && !is_dir($directory)) {
-                Log::error('writePublicStorageFile: cannot create directory', [
-                    'directory' => $directory,
-                    'relative' => $relativePath,
-                ]);
-            }
-        }
-
-        $storageOk = @file_put_contents($storageFile, $binary) !== false;
-        $publicOk = @file_put_contents($publicFile, $binary) !== false;
-
-        if ($storageOk && !$publicOk && is_file($storageFile)) {
-            $publicOk = @copy($storageFile, $publicFile);
-        }
-
-        if (!$storageOk) {
-            try {
-                Storage::disk('public')->makeDirectory(dirname($relativePath) === '.' ? '' : dirname($relativePath));
-                $storageOk = (bool) Storage::disk('public')->put($relativePath, $binary);
-                if ($storageOk && is_file($storageFile) && !is_file($publicFile)) {
-                    $publicOk = @copy($storageFile, $publicFile);
-                }
-            } catch (\Throwable $e) {
-                Log::warning('writePublicStorageFile: Storage disk fallback failed', [
-                    'path' => $relativePath,
-                    'error' => $e->getMessage(),
-                ]);
-            }
-        }
-
-        $ok = (is_file($storageFile) && filesize($storageFile) > 0)
-            || (is_file($publicFile) && filesize($publicFile) > 0);
+        $ok = \App\Support\S3File::put($relativePath, $binary);
 
         if (!$ok) {
-            Log::error('writePublicStorageFile: file not saved', [
+            Log::error('writePublicStorageFile: S3 put failed', [
                 'relative' => $relativePath,
-                'storage_file' => $storageFile,
-                'public_file' => $publicFile,
-                'storage_ok' => $storageOk,
-                'public_ok' => $publicOk,
-                'php_error' => error_get_last(),
             ]);
         }
 
@@ -5325,15 +5313,25 @@ class BillingController extends Controller
     }
 
     /**
-     * Full browser URL, e.g. https://example.com/storage/order-po/file.pdf
+     * Persist relative S3 object key (order-po/...). API layers resolve to signed AWS URLs.
      */
     private function publicStorageUrl(string $relativePath): string
     {
-        $relativePath = ltrim(str_replace('\\', '/', $relativePath), '/');
-        $webPath = $this->publicStorageWebRelativePath($relativePath);
-        $base = rtrim((string) config('app.url'), '/');
+        $key = \App\Support\S3File::storageKey($relativePath);
 
-        return $base . '/' . $webPath;
+        return $key !== '' ? $key : ltrim(str_replace('\\', '/', $relativePath), '/');
+    }
+
+    /**
+     * Partner-safe document URL: APP_URL/storage/... (file on S3, served via /storage route).
+     */
+    private function publicStorageHttpUrl(string $relativePathOrUrl): string
+    {
+        return (string) (
+            \App\Support\S3File::appUrl($relativePathOrUrl)
+            ?: \App\Support\S3File::url($relativePathOrUrl)
+            ?: ''
+        );
     }
 
     /**
@@ -5360,31 +5358,24 @@ class BillingController extends Controller
             }
         }
         if ($relative !== '') {
-            return $this->publicStorageUrl($relative);
+            return $this->publicStorageHttpUrl($relative);
         }
 
-        return $url;
+        return \App\Support\S3File::url($url) ?: $url;
     }
 
     private function resolveStoredDocumentUrl(?string $storedUrl, string $relativePath): ?string
     {
         $relativePath = ltrim(str_replace('\\', '/', $relativePath), '/');
-        if ($relativePath !== '' && file_exists($this->webPublicStoragePath($relativePath))) {
-            return $this->publicStorageUrl($relativePath);
-        }
-        if ($relativePath !== '' && file_exists($this->storagePublicPath($relativePath))) {
-            return $this->publicStorageUrl($relativePath);
+        if ($relativePath !== '' && \App\Support\S3File::exists($relativePath)) {
+            return $this->publicStorageHttpUrl($relativePath);
         }
 
         if ($storedUrl !== null && $storedUrl !== '') {
-            if (str_starts_with($storedUrl, 'http')) {
-                return $this->normalizePublicStorageHttpUrl($storedUrl);
-            }
-
-            return url(ltrim($storedUrl, '/'));
+            return $this->publicStorageHttpUrl($storedUrl) ?: null;
         }
 
-        return null;
+        return $relativePath !== '' ? $this->publicStorageHttpUrl($relativePath) : null;
     }
 
     private function buildInvoiceData(int $id): ?array
@@ -8164,8 +8155,6 @@ class BillingController extends Controller
     private function sendOrderPlacedClientMail(int $orderId, bool $toPartner = false): bool
     {
         $email = '';
-        // Order mail goes only to the customer's partner, never to the end customer.
-        $toPartner = true;
 
         try {
             $order = $this->findOrder($orderId);
@@ -8182,7 +8171,31 @@ class BillingController extends Controller
                 return false;
             }
 
-            if ($toPartner) {
+            $isB2cOrder = strtolower(trim((string) ($order->order_type ?? 'b2c'))) === 'b2c';
+
+            if ($isB2cOrder) {
+                // B2C order mail goes ONLY to the logged-in/owning B2C user (never GST contact or partner).
+                $toPartner = false;
+                $b2cUser = !empty($order->user_id)
+                    ? $this->b2cuser->newQuery()->whereKey((int) $order->user_id)->first()
+                    : null;
+
+                if (!$b2cUser) {
+                    Log::warning('B2C order mail skipped: B2C user not found', [
+                        'order_id' => $orderId,
+                        'user_id' => $order->user_id ?? null,
+                    ]);
+
+                    return false;
+                }
+
+                $email = trim((string) ($b2cUser->email ?? ''));
+                $order = (object) array_merge((array) $order, [
+                    'customer_name' => trim((string) ($b2cUser->name ?? '')) ?: 'Customer',
+                ]);
+            } else {
+                // B2B order mail goes only to the customer's partner, never to the end customer.
+                $toPartner = true;
                 $partnerId = (int) ($order->partner_id ?? 0);
                 if ($partnerId <= 0) {
                     Log::warning('Partner order mail skipped: missing partner_id', ['order_id' => $orderId]);
@@ -8204,8 +8217,6 @@ class BillingController extends Controller
                 $order = (object) array_merge((array) $order, [
                     'customer_name' => (string) ($partner->name ?? $partner->company_name ?? 'Partner'),
                 ]);
-            } else {
-                $email = trim((string) ($order->customer_email ?? ''));
             }
 
             if ($email === '' || $email === '-' || !filter_var($email, FILTER_VALIDATE_EMAIL)) {
@@ -8220,37 +8231,40 @@ class BillingController extends Controller
 
             $attachments = [];
             try {
-                $poMode = strtolower(trim((string) ($order->po_mode ?? '')));
+                // No PO concept for B2C orders — attach PO only for non-B2C (B2B) orders.
+                if (!$isB2cOrder) {
+                    $poMode = strtolower(trim((string) ($order->po_mode ?? '')));
 
-                if ($poMode === 'generated') {
-                    // Rebuild generated PO for completed-order mail so the attachment
-                    // matches the latest order amounts instead of an older cached PDF.
-                    $poStored = $this->persistOrderPoPdfToStorage($orderId, false, true);
-                    $poPath = !empty($poStored['relative_path'])
-                        ? $this->resolveExistingPublicStorageFile((string) $poStored['relative_path'])
-                        : null;
-                    if ($poPath !== null) {
-                        $attachments[] = [
-                            'type' => 'path',
-                            'path' => $poPath,
-                            'name' => 'PO-Order-' . $orderId . '.pdf',
-                            'mime' => 'application/pdf',
-                        ];
-                    } else {
-                        $generatedPoAttachment = $this->buildGeneratedPoAttachment($orderId, $order);
-                        if ($generatedPoAttachment !== null) {
-                            $attachments[] = $generatedPoAttachment;
+                    if ($poMode === 'generated') {
+                        // Rebuild generated PO for completed-order mail so the attachment
+                        // matches the latest order amounts instead of an older cached PDF.
+                        $poStored = $this->persistOrderPoPdfToStorage($orderId, false, true);
+                        $poPath = !empty($poStored['relative_path'])
+                            ? $this->resolveExistingPublicStorageFile((string) $poStored['relative_path'])
+                            : null;
+                        if ($poPath !== null) {
+                            $attachments[] = [
+                                'type' => 'path',
+                                'path' => $poPath,
+                                'name' => 'PO-Order-' . $orderId . '.pdf',
+                                'mime' => 'application/pdf',
+                            ];
+                        } else {
+                            $generatedPoAttachment = $this->buildGeneratedPoAttachment($orderId, $order);
+                            if ($generatedPoAttachment !== null) {
+                                $attachments[] = $generatedPoAttachment;
+                            }
                         }
-                    }
-                } elseif (!empty($order->po_document_url)) {
-                    $poFilePath = $this->resolvePublicStoragePathFromUrl((string) $order->po_document_url);
-                    if ($poFilePath !== null && is_file($poFilePath)) {
-                        $attachments[] = [
-                            'type' => 'path',
-                            'path' => $poFilePath,
-                            'name' => 'PO-Order-' . $orderId . '.pdf',
-                            'mime' => 'application/pdf',
-                        ];
+                    } elseif (!empty($order->po_document_url)) {
+                        $poFilePath = $this->resolvePublicStoragePathFromUrl((string) $order->po_document_url);
+                        if ($poFilePath !== null && is_file($poFilePath)) {
+                            $attachments[] = [
+                                'type' => 'path',
+                                'path' => $poFilePath,
+                                'name' => 'PO-Order-' . $orderId . '.pdf',
+                                'mime' => 'application/pdf',
+                            ];
+                        }
                     }
                 }
 
@@ -8840,6 +8854,12 @@ class BillingController extends Controller
     public function persistOrderPoPdfToStorage(int $orderId, bool $seedPoRow = true, bool $forceRebuild = false): ?array
     {
         try {
+            $orderTypeCheck = $this->orders->newQuery()->where('id', $orderId)->value('order_type');
+            if ($orderTypeCheck !== null && strtolower(trim((string) $orderTypeCheck)) === 'b2c') {
+                // No PO concept for B2C orders.
+                return null;
+            }
+
             if (app(\App\Services\OrderPoDocumentService::class)->isUploadedPo($orderId)) {
                 $poRow = $this->orderPoDetails->newQuery()->where('order_id', $orderId)->first();
                 $url = trim((string) ($poRow->po_document_url ?? $poRow->final_po_link ?? ''));
@@ -8882,11 +8902,10 @@ class BillingController extends Controller
             $relativePath = 'order-po/' . $poNumber . '-order-' . $orderId . '.pdf';
             $existingPoFile = $this->resolveExistingPublicStorageFile($relativePath);
             if (!$forceRebuild && $existingPoFile !== null) {
-                $publicUrl = $this->publicStorageUrl($relativePath);
-
                 return [
                     'relative_path' => $relativePath,
-                    'public_url' => $publicUrl,
+                    'storage_key' => $relativePath,
+                    'public_url' => $this->publicStorageHttpUrl($relativePath),
                     'po_number' => (string) ($poRow->po_number ?? $poNumber),
                 ];
             }
@@ -8917,13 +8936,13 @@ class BillingController extends Controller
                 return null;
             }
 
-            $publicUrl = $this->publicStorageUrl($relativePath);
+            $publicUrl = $this->publicStorageHttpUrl($relativePath);
 
             if (true) {
                 $poCols = $this->orderPoDetailColumns();
                 $poUpdate = ['updated_at' => now()];
                 if (in_array('po_document_url', $poCols, true)) {
-                    $poUpdate['po_document_url'] = $publicUrl;
+                    $poUpdate['po_document_url'] = $relativePath;
                 }
                 if (in_array('journey_status', $poCols, true)) {
                     $existingJourney = strtolower(trim((string) ($poRow->journey_status ?? '')));
@@ -8949,13 +8968,14 @@ class BillingController extends Controller
 
             if (true) {
                 $this->orders->newQuery()->where('id', $orderId)->update([
-                    'po_document_url' => $publicUrl,
+                    'po_document_url' => $relativePath,
                     'updated_at' => now(),
                 ]);
             }
 
             return [
                 'relative_path' => $relativePath,
+                'storage_key' => $relativePath,
                 'public_url' => $publicUrl,
                 'po_number' => (string) ($poRow->po_number ?? $poNumber),
             ];
@@ -9516,6 +9536,39 @@ class BillingController extends Controller
     public function runDeferredActivationNotifications(int $orderId): void
     {
         $order = $this->orders->newQuery()->where('id', $orderId)->first();
+        if ($order && strtolower(trim((string) ($order->order_type ?? 'b2c'))) === 'b2c') {
+            $this->sendOrderPlacedClientMail($orderId, false);
+
+            try {
+                $b2cUser = !empty($order->user_id)
+                    ? $this->b2cuser->newQuery()->whereKey((int) $order->user_id)->first()
+                    : null;
+                $mobile = trim((string) ($b2cUser->mobile ?? ''));
+                if ($mobile !== '' && $mobile !== '-') {
+                    $amount = $this->resolveOrderGrandTotal($order);
+                    $orderNo = (string) ($order->order_no ?? $orderId);
+                    $txnId = trim((string) ($order->razorpay_payment_id ?? $orderNo));
+                    app(SmsService::class)->sendPaymentConfirmation($mobile, $amount, $orderNo, $txnId);
+                    Log::info('B2C order activation SMS sent', [
+                        'order_id' => $orderId,
+                        'mobile' => $mobile,
+                    ]);
+                } else {
+                    Log::warning('B2C order activation SMS skipped: missing mobile', [
+                        'order_id' => $orderId,
+                        'user_id' => $order->user_id ?? null,
+                    ]);
+                }
+            } catch (\Throwable $e) {
+                Log::warning('B2C order activation SMS failed', [
+                    'order_id' => $orderId,
+                    'error' => $e->getMessage(),
+                ]);
+            }
+
+            return;
+        }
+
         if ($order && $this->isRenewalOrderCategory($order)) {
             // SuperAdmin Active on processing renewal → renew SMS + WhatsApp + email
             try {
@@ -9557,6 +9610,7 @@ class BillingController extends Controller
     {
         dispatch(function () use ($orderId) {
             try {
+                @ignore_user_abort(true);
                 app(self::class)->runDeferredActivationSideEffects($orderId);
             } catch (\Throwable $e) {
                 Log::warning('Order activation: deferred side effects failed', [
@@ -9573,15 +9627,23 @@ class BillingController extends Controller
     public function runDeferredActivationSideEffects(int $orderId): void
     {
         try {
-            $this->finalizePartnerB2bOrderPostSave($orderId);
+            $orderRow = $this->orders->newQuery()->where('id', $orderId)->first();
+            $isB2cOrder = $orderRow !== null
+                && strtolower(trim((string) ($orderRow->order_type ?? 'b2c'))) === 'b2c';
+
+            if (!$isB2cOrder) {
+                $this->finalizePartnerB2bOrderPostSave($orderId);
+            }
             $this->markParentSubscriptionUpgradedIfNeeded($orderId);
-            if (!app(\App\Services\OrderPoDocumentService::class)->isUploadedPo($orderId)) {
+            if (!$isB2cOrder && !app(\App\Services\OrderPoDocumentService::class)->isUploadedPo($orderId)) {
                 $this->ensureGeneratedPoForOrder($orderId);
                 $this->persistOrderPoPdfToStorage($orderId);
             }
             $this->persistOrderInvoicePdfToStorage($orderId);
             $this->markInvoiceStatusPendingForOrder($orderId);
-            $this->syncOrderPoJourneyOnOrdersTable($orderId, 'placed');
+            if (!$isB2cOrder) {
+                $this->syncOrderPoJourneyOnOrdersTable($orderId, 'placed');
+            }
         } catch (\Throwable $e) {
             Log::warning('Order activation: PO/invoice persist failed', [
                 'order_id' => $orderId,
@@ -9746,12 +9808,13 @@ class BillingController extends Controller
 
             $existing = $this->resolveExistingPublicStorageFile($relativePath);
             if (!$force && $existing !== null) {
-                $publicUrl = $this->publicStorageUrl($relativePath);
-                Cache::put('order_credit_note_link_' . $orderId, $publicUrl, now()->addDays(365));
+                $publicUrl = $this->publicStorageHttpUrl($relativePath);
+                Cache::put('order_credit_note_link_' . $orderId, $relativePath, now()->addDays(365));
                 Cache::put('order_credit_note_no_' . $orderId, $creditNoteNo, now()->addDays(365));
 
                 return [
                     'relative_path' => $relativePath,
+                    'storage_key' => $relativePath,
                     'public_url' => $publicUrl,
                     'credit_note_no' => $creditNoteNo,
                 ];
@@ -9853,10 +9916,10 @@ class BillingController extends Controller
                 }
             }
 
-            $publicUrl = $this->publicStorageUrl($relativePath);
-            Cache::put('order_credit_note_link_' . $orderId, $publicUrl, now()->addDays(365));
+            $publicUrl = $this->publicStorageHttpUrl($relativePath);
+            Cache::put('order_credit_note_link_' . $orderId, $relativePath, now()->addDays(365));
             Cache::put('order_credit_note_no_' . $orderId, $creditNoteNo, now()->addDays(365));
-            Cache::put('credit_note_link_' . $creditNoteId, $publicUrl, now()->addDays(365));
+            Cache::put('credit_note_link_' . $creditNoteId, $relativePath, now()->addDays(365));
 
             $mstCols = Schema::connection($this->invoiceMst->getConnectionName())->hasTable('invoice_mst')
                 ? Schema::connection($this->invoiceMst->getConnectionName())->getColumnListing('invoice_mst')
@@ -9864,7 +9927,7 @@ class BillingController extends Controller
             if (in_array('document_url', $mstCols, true) || in_array('pdf_url', $mstCols, true)) {
                 $col = in_array('document_url', $mstCols, true) ? 'document_url' : 'pdf_url';
                 $this->invoiceMst->newQuery()->whereKey($creditNoteId)->update([
-                    $col => $publicUrl,
+                    $col => $relativePath,
                     'updated_at' => now(),
                 ]);
             }
@@ -10517,7 +10580,7 @@ class BillingController extends Controller
             && $this->resolveExistingPublicStorageFile('invoices/' . $quickNumber . '.pdf') !== null) {
             return [
                 'relative_path' => 'invoices/' . $quickNumber . '.pdf',
-                'public_url' => $this->publicStorageUrl('invoices/' . $quickNumber . '.pdf'),
+                'public_url' => $this->publicStorageHttpUrl('invoices/' . $quickNumber . '.pdf'),
                 'invoice_number' => (string) $invoiceMstRow->bill_no_full,
             ];
         }
@@ -10552,7 +10615,7 @@ class BillingController extends Controller
             if ($existingInvoiceFile !== null) {
                 return [
                     'relative_path' => $relativePath,
-                    'public_url' => $this->publicStorageUrl($relativePath),
+                    'public_url' => $this->publicStorageHttpUrl($relativePath),
                     'invoice_number' => (string) ($invoiceData['invoice_number'] ?? $invoiceNumber),
                 ];
             }
@@ -10579,11 +10642,14 @@ class BillingController extends Controller
             ]);
         }
 
-        $publicUrl = $this->publicStorageUrl($relativePath);
-        $publicUrl .= (str_contains($publicUrl, '?') ? '&' : '?') . 'v=' . time();
+        $publicUrl = $this->publicStorageHttpUrl($relativePath);
+        if ($publicUrl !== '') {
+            $publicUrl .= (str_contains($publicUrl, '?') ? '&' : '?') . 'v=' . time();
+        }
 
         return [
             'relative_path' => $relativePath,
+            'storage_key' => $relativePath,
             'public_url' => $publicUrl,
             'invoice_number' => (string) ($invoiceData['invoice_number'] ?? $invoiceNumber),
         ];
@@ -11538,6 +11604,7 @@ class BillingController extends Controller
         }
 
         $path = parse_url($url, PHP_URL_PATH);
+        $relativeKey = '';
         if (is_string($path) && $path !== '') {
             foreach (['/public/storage/', '/storage/'] as $marker) {
                 $idx = strpos($path, $marker);
@@ -11546,10 +11613,15 @@ class BillingController extends Controller
                 }
                 $relative = ltrim(substr($path, $idx + strlen($marker)), '/');
                 if ($relative !== '') {
+                    $relativeKey = $relative;
                     $paths[] = public_path('storage/' . $relative);
                     $paths[] = $this->webPublicStoragePath($relative);
                 }
                 break;
+            }
+            if ($relativeKey === '') {
+                // S3 object URL: https://bucket.s3.../order-po/foo.pdf
+                $relativeKey = ltrim(str_replace('\\', '/', $path), '/');
             }
         }
 
@@ -11560,6 +11632,18 @@ class BillingController extends Controller
             $raw = @file_get_contents($candidate);
             if ($raw !== false && $raw !== '' && str_starts_with($raw, '%PDF')) {
                 return $raw;
+            }
+        }
+
+        $s3Key = \App\Support\S3File::key($relativeKey !== '' ? $relativeKey : $url);
+        if ($s3Key !== '' && \App\Support\S3File::exists($s3Key)) {
+            try {
+                $raw = \App\Support\S3File::disk()->get($s3Key);
+                if (is_string($raw) && $raw !== '' && str_starts_with($raw, '%PDF')) {
+                    return $raw;
+                }
+            } catch (\Throwable) {
+                // fall through
             }
         }
 

@@ -726,7 +726,7 @@ class HomeController extends Controller
     // select-plan 
     public function select_plan($id)
     {
-        $data['plan'] = $this->plan->find($id);
+        $data['plan'] = $this->plan->findOrFail($id);
         return view('home.select-plan', $data);
     }
     public function createOrderB2B(Request $request)

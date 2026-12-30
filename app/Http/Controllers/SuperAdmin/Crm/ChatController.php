@@ -100,38 +100,26 @@ class ChatController extends Controller
             return response()->json(['success' => false, 'message' => 'Chat not found.', 'data' => null], 404);
         }
 
-        $scope = $this->normalizeDeleteScope($request->input('scope', $request->query('scope', 'me')));
-
         try {
-            $deleted = $this->deleteChatMessage($id, $messageId, $scope);
+            $deleted = $this->deleteChatMessage($id, $messageId, 'me');
         } catch (ValidationException $e) {
-            $status = str_contains(strtolower($e->getMessage()), 'own') ? 403 : 422;
-
             return response()->json([
                 'success' => false,
                 'message' => collect($e->errors())->flatten()->first() ?: $e->getMessage(),
                 'errors' => $e->errors(),
                 'data' => null,
-            ], $status);
+            ], 422);
         }
 
-        $broadcasted = (bool) ($deleted['broadcasted'] ?? false);
-        $broadcastError = $deleted['broadcast_error'] ?? null;
         unset($deleted['broadcasted'], $deleted['broadcast_error']);
 
         return response()->json([
             'success' => true,
-            'message' => ($deleted['scope'] ?? $scope) === 'everyone' ? 'Message deleted for everyone.' : 'Message deleted for you.',
+            'message' => 'Message deleted for you.',
             'data' => [
                 'message' => $deleted,
-                'scope' => $deleted['scope'] ?? $scope,
-                'broadcasted' => $broadcasted,
-                'broadcast' => [
-                    'channel' => 'private-crm.chat.' . $id,
-                    'event' => 'message.deleted',
-                    'ok' => $broadcasted,
-                    'error' => $broadcastError,
-                ],
+                'scope' => 'me',
+                'broadcasted' => false,
             ],
         ]);
     }
@@ -593,6 +581,87 @@ class ChatController extends Controller
                 'url' => route('crm.chat', ['chat' => $chat['id']]),
             ])
             ->all();
+    }
+
+    /**
+     * Unread incoming chat messages for the notification list / bell.
+     *
+     * @return array<int, array<string, mixed>>
+     */
+    public function unreadNotificationItems(int $limit = 30): array
+    {
+        $this->ensureTables();
+        $schema = Schema::connection('pgsql_crm');
+        if (!$schema->hasTable('crm_chats') || !$schema->hasTable('crm_chat_messages')) {
+            return [];
+        }
+
+        $actor = $this->actor();
+        $chats = $this->visibleQuery($actor)->orderByDesc('updated_at')->limit(100)->get();
+        if ($chats->isEmpty()) {
+            return [];
+        }
+
+        $leadIds = $chats->pluck('lead_id')->filter()->unique()->values();
+        $leads = $leadIds->isEmpty()
+            ? collect()
+            : Lead::query()->whereIn('id', $leadIds)->get(['id', 'name', 'company_name'])->keyBy('id');
+        $previews = $this->latestMessages($chats->pluck('id'), $actor);
+        $reads = $this->db()->table('crm_chat_reads')
+            ->where('reader_type', $actor['type'])
+            ->where('reader_id', $actor['id'])
+            ->whereIn('chat_id', $chats->pluck('id'))
+            ->get()
+            ->keyBy('chat_id');
+
+        $rows = [];
+        foreach ($chats as $chat) {
+            $preview = $previews->get($chat->id);
+            if (!$preview) {
+                continue;
+            }
+            $mine = $preview->sender_type === $actor['type']
+                && (int) $preview->sender_id === (int) $actor['id'];
+            $read = $reads->get($chat->id);
+            $unread = !$mine && (!$read || Carbon::parse($read->read_at)->lt(Carbon::parse($preview->created_at)));
+            if (!$unread) {
+                continue;
+            }
+
+            $text = trim((string) $preview->message);
+            if ($text === '') {
+                $text = (string) ($preview->attachment_name ?: 'Attachment');
+            }
+            $lead = $chat->lead_id ? $leads->get($chat->lead_id) : null;
+            $sender = (string) ($preview->sender_name ?: 'Someone');
+            $createdAt = Carbon::parse($preview->created_at);
+
+            $rows[] = [
+                'id' => (int) $chat->id,
+                'type' => 'chat_message',
+                'module_key' => 'chat',
+                'title' => 'New CRM Chat Message',
+                'message' => $sender . ': ' . Str::limit($text, 120),
+                'link' => route('crm.chat', ['chat' => $chat->id]),
+                'ref_type' => 'chat',
+                'ref_id' => (int) $chat->id,
+                'chat_id' => (int) $chat->id,
+                'message_id' => (int) $preview->id,
+                'sender_name' => $sender,
+                'chat_title' => $this->title($chat, $actor, $leads),
+                'lead_id' => $lead ? (int) $lead->id : null,
+                'lead_name' => $lead ? ($lead->name ?: null) : null,
+                'company_name' => $lead ? ($lead->company_name ?: null) : null,
+                'is_read' => false,
+                'read_at' => null,
+                'created_at' => $createdAt->toIso8601String(),
+                'time_ago' => $createdAt->diffForHumans(),
+            ];
+        }
+
+        usort($rows, static fn ($a, $b) => strcmp((string) $b['created_at'], (string) $a['created_at']));
+
+        return array_slice($rows, 0, max(1, $limit));
     }
 
     /**
@@ -1127,7 +1196,63 @@ class ChatController extends Controller
         // API/HTTP response for the sender keeps mine=true.
         $payload['mine'] = true;
 
+        $this->pushChatMobile($id, $actor, $message, $file['name'] ?? null);
+
         return $payload;
+    }
+
+    /** Mobile push to the other side of the chat (direct: other employee, lead chat: lead owner). */
+    protected function pushChatMobile(int $chatId, array $actor, string $message, ?string $attachmentName): void
+    {
+        try {
+            $chat = $this->db()->table('crm_chats')->where('id', $chatId)->first();
+            if (!$chat) {
+                return;
+            }
+
+            $push = app(\App\Services\CrmPushService::class);
+            $recipients = [];
+            $title = $actor['name'] ?: 'New message';
+
+            if ($chat->lead_id) {
+                $lead = Lead::query()->where('id', $chat->lead_id)->first(['id', 'name', 'company_name', 'assigned_to']);
+                if ($lead) {
+                    $recipients[] = $push->userIdFromAssignee($lead->assigned_to);
+                    $title = ($actor['name'] ?: 'Chat') . ' · ' . ($lead->company_name ?: ($lead->name ?: 'Lead'));
+                }
+            } else {
+                $recipients[] = (int) $this->otherEmployeeId($chat, $actor);
+            }
+
+            $selfId = $actor['type'] === 'employee' ? (int) $actor['id'] : 0;
+            $recipients = array_values(array_filter($recipients, fn ($uid) => (int) $uid > 0 && (int) $uid !== $selfId));
+
+            $text = Str::limit(trim($message) !== '' ? trim($message) : ($attachmentName ?: 'Attachment'), 120);
+            $data = [
+                'type' => 'chat_message',
+                'chat_id' => $chatId,
+                'link' => route('crm.chat', ['chat' => $chatId]),
+            ];
+
+            if ($recipients !== []) {
+                $push->sendToCrmUsers($recipients, $title, $text, $data);
+            }
+
+            // Super admin browsers: lead chats go to every admin, direct chats to the other person if admin.
+            $selfAdminId = $actor['type'] === 'admin' ? (int) $actor['id'] : 0;
+            if ($chat->lead_id) {
+                $push->sendToAdmins($title, $text, $data, $selfAdminId);
+            } else {
+                foreach (['a', 'b'] as $side) {
+                    $adminId = (int) $chat->{'user_' . $side . '_id'};
+                    if ($chat->{'user_' . $side . '_type'} === 'admin' && $adminId > 0 && $adminId !== $selfAdminId) {
+                        $push->sendToCrmUser($adminId, $title, $text, $data, 'admin');
+                    }
+                }
+            }
+        } catch (\Throwable $e) {
+            // push must never break sending a message
+        }
     }
 
     /**

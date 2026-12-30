@@ -764,9 +764,10 @@
                     <div class="decl-txt">{{ $declaration }}</div>
                 </td>
                 <td class="footer-right">
+                    @php $bank = \App\Http\Controllers\SuperAdmin\Crm\CrmSetting\CompanyProfileController::bankDetails(); @endphp
                     <div class="bank-lbl">Company's Bank Details</div>
-                    <div><span class="bk-key">Bank Name</span><span class="bk-val"> : ICICI BANK A/C NO. 026705002724</span><br><span class="bk-key">A/c No.</span><span class="bk-val"> : 026705002724</span>
-                        <br><span class="bk-key">Branch &amp; IFS Code</span><span class="bk-val"> : ICIC0000267</span></div>
+                    <div><span class="bk-key">Bank Name</span><span class="bk-val"> : {{ $bank['bank_name'] }}</span><br><span class="bk-key">A/c No.</span><span class="bk-val"> : {{ $bank['account_no'] }}</span>
+                        <br><span class="bk-key">Branch &amp; IFS Code</span><span class="bk-val"> : {{ $bank['branch'] }} &amp; {{ $bank['ifsc'] }}</span></div>
                 </td>
             </tr>
         </table>

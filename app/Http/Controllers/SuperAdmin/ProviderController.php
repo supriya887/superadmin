@@ -151,10 +151,10 @@ class ProviderController extends Controller
             if ($isUpdate) {
                 $existing = Provider::find($id);
                 if ($existing && $existing->logo) {
-                    Storage::disk('public')->delete($existing->logo);
+                    \App\Support\S3File::delete($existing->logo);
                 }
             }
-            $data['logo'] = $request->file('logo')->store('providers/logos', 'public');
+            $data['logo'] = \App\Support\S3File::putFile('providers/logos', $request->file('logo'));
         }
 
         if ($isUpdate) {

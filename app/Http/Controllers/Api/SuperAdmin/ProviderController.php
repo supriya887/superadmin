@@ -44,7 +44,7 @@ class ProviderController extends Controller
             : null;
 
         if ($request->hasFile('logo')) {
-            $data['logo'] = $request->file('logo')->store('providers/logos', 'public');
+            $data['logo'] = \App\Support\S3File::putFile('providers/logos', $request->file('logo'));
         }
 
         $provider = Provider::create($data);
@@ -79,9 +79,9 @@ class ProviderController extends Controller
 
         if ($request->hasFile('logo')) {
             if ($provider->logo) {
-                Storage::disk('public')->delete($provider->logo);
+                \App\Support\S3File::delete($provider->logo);
             }
-            $data['logo'] = $request->file('logo')->store('providers/logos', 'public');
+            $data['logo'] = \App\Support\S3File::putFile('providers/logos', $request->file('logo'));
         }
 
         $provider->update($data);
@@ -92,7 +92,7 @@ class ProviderController extends Controller
     public function destroy(Provider $provider)
     {
         if ($provider->logo) {
-            Storage::disk('public')->delete($provider->logo);
+            \App\Support\S3File::delete($provider->logo);
         }
 
         $provider->delete();

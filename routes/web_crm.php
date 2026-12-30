@@ -1,5 +1,6 @@
 <?php
 
+use App\Http\Controllers\SuperAdmin\Crm\Api\PushTokenController;
 use App\Http\Controllers\SuperAdmin\Crm\ChatController;
 use App\Http\Controllers\SuperAdmin\Crm\DashboardController;
 use App\Http\Controllers\SuperAdmin\Crm\EmployeeController;
@@ -28,9 +29,16 @@ use Illuminate\Support\Facades\Route;
 |
 */
 
+// Browser push service worker (must load without login).
+Route::get('/crm/firebase-messaging-sw.js', [PushTokenController::class, 'serviceWorker'])
+    ->name('crm.firebase-sw');
+
 Route::prefix('crm')
     ->middleware('adminLoggedIn')
     ->group(function () {
+
+        Route::post('/device-token', [PushTokenController::class, 'store'])->name('crm.device-token.store');
+        Route::post('/device-token/remove', [PushTokenController::class, 'destroy'])->name('crm.device-token.remove');
 
         Route::get('/search', GlobalSearchController::class)
             ->name('crm.search');
@@ -278,6 +286,11 @@ Route::prefix('crm')
         Route::post('/settings/company-profile/delete', [CompanyProfileController::class, 'destroy'])->name('crm.company-profile.destroy');
         Route::post('/settings/company-profile/logo', [CompanyProfileController::class, 'updateLogo'])->name('crm.company-profile.logo.update');
         Route::post('/settings/company-profile/logo/delete', [CompanyProfileController::class, 'destroyLogo'])->name('crm.company-profile.logo.destroy');
+        Route::post('/settings/company-profile/bank', [CompanyProfileController::class, 'updateBank'])->name('crm.company-profile.bank.update');
+
+        // CRM Settings - Quotation validity + invoice payment due days
+        Route::get('/settings/quotation', [QuotationController::class, 'settings'])->name('crm.quotation-settings.index');
+        Route::post('/settings/quotation', [QuotationController::class, 'updateSettings'])->name('crm.quotation-settings.update');
     });
 
 // Public company logo (no login) — mobile/RN Image + <img> cannot send CRM auth

@@ -27,6 +27,15 @@ class CompanyProfileController extends Controller
     /** Logo upload max in KB (2MB). */
     public const LOGO_MAX_KB = 2048;
 
+    /** Company bank details shown on every invoice. */
+    public const BANK_META_FILE = 'crm/company-bank.json';
+    public const BANK_DEFAULTS = [
+        'bank_name' => 'ICICI BANK',
+        'account_no' => '026705002724',
+        'branch' => 'Kandivali East',
+        'ifsc' => 'ICIC0000267',
+    ];
+
     public function index()
     {
         return view('superadmin.crm.crmsetting.company-profile.index', [
@@ -35,7 +44,66 @@ class CompanyProfileController extends Controller
             'logo' => static::logoPayload(),
             'maxMb' => (int) ceil(self::MAX_KB / 1024),
             'logoMaxMb' => (int) ceil(self::LOGO_MAX_KB / 1024),
+            'bank' => static::bankDetails(),
         ]);
+    }
+
+    public function updateBank(Request $request)
+    {
+        $data = $request->validate(static::bankRules());
+        static::saveBankDetails($data);
+
+        return redirect()
+            ->route('crm.company-profile.index')
+            ->with('success', 'Company bank details saved. They will appear on all invoices.');
+    }
+
+    /** Saved bank details, or the defaults when nothing is saved yet. */
+    public static function bankDetails(): array
+    {
+        $saved = [];
+        try {
+            if (Storage::disk('public')->exists(self::BANK_META_FILE)) {
+                $saved = json_decode((string) Storage::disk('public')->get(self::BANK_META_FILE), true) ?: [];
+            }
+        } catch (\Throwable $e) {
+            $saved = [];
+        }
+
+        $bank = [];
+        foreach (self::BANK_DEFAULTS as $key => $default) {
+            $value = trim((string) ($saved[$key] ?? ''));
+            $bank[$key] = $value !== '' ? $value : $default;
+        }
+        $bank['is_custom'] = $saved !== [];
+        $bank['updated_at'] = $saved['updated_at'] ?? null;
+
+        return $bank;
+    }
+
+    public static function bankRules(): array
+    {
+        return [
+            'bank_name' => 'required|string|max:120',
+            'account_no' => 'required|string|max:40',
+            'branch' => 'required|string|max:120',
+            'ifsc' => ['required', 'string', 'regex:/^[A-Za-z]{4}0[A-Za-z0-9]{6}$/'],
+        ];
+    }
+
+    public static function saveBankDetails(array $data): array
+    {
+        $bank = [];
+        foreach (array_keys(self::BANK_DEFAULTS) as $key) {
+            $bank[$key] = trim((string) ($data[$key] ?? ''));
+        }
+        $bank['ifsc'] = strtoupper($bank['ifsc']);
+        $bank['updated_at'] = now()->toDateTimeString();
+
+        Storage::disk('public')->makeDirectory(self::STORAGE_DIR);
+        Storage::disk('public')->put(self::BANK_META_FILE, json_encode($bank));
+
+        return static::bankDetails();
     }
 
     public function updateLogo(Request $request)

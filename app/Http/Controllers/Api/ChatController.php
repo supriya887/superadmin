@@ -186,7 +186,7 @@ class ChatController extends Controller
         foreach ((array) $request->file('attachments', []) as $file) {
             if ($file && $file->isValid()) {
                 $files[] = [
-                    'path' => $file->store('support-chats/' . $chatId, 'public'),
+                    'path' => \App\Support\S3File::putFile('support-chats/' . $chatId, $file),
                     'name' => $file->getClientOriginalName(),
                     'mime' => $file->getClientMimeType(),
                     'size' => $file->getSize(),

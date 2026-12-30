@@ -62,12 +62,12 @@ Route::prefix('tally')->middleware('tally.api')->group(function () {
 
 Route::prefix('v1')->group(function () {
 
-    // S3 smoke tests (upload / show / view / list)
-    Route::get('/test/s3-check', [S3TestController::class, 'check'])->name('api.v1.test.s3_check');
+    // S3 smoke tests — disabled (use App\Support\S3File in app code)
+    // Route::get('/test/s3-check', [S3TestController::class, 'check'])->name('api.v1.test.s3_check');
     Route::post('/test/s3-upload', [S3TestController::class, 'upload'])->name('api.v1.test.s3_upload');
-    Route::get('/test/s3-show', [S3TestController::class, 'show'])->name('api.v1.test.s3_show');
-    Route::get('/test/s3-view', [S3TestController::class, 'view'])->name('api.v1.test.s3_view');
-    Route::get('/test/s3-list', [S3TestController::class, 'list'])->name('api.v1.test.s3_list');
+    // Route::get('/test/s3-show', [S3TestController::class, 'show'])->name('api.v1.test.s3_show');
+    // Route::get('/test/s3-view', [S3TestController::class, 'view'])->name('api.v1.test.s3_view');
+    // Route::get('/test/s3-list', [S3TestController::class, 'list'])->name('api.v1.test.s3_list');
 
     // SMS smoke tests (remove after verifying)
     Route::match(['get', 'post'], '/test/sms-otp', [SmsDemoController::class, 'sendDemoSms'])
@@ -111,6 +111,7 @@ Route::prefix('v1')->group(function () {
         Route::post('/device-token', [ApiDeviceTokenController::class, 'store'])->name('api.partner.device_token.store');
         Route::post('/device-token/remove', [ApiDeviceTokenController::class, 'destroy'])->name('api.partner.device_token.remove');
         Route::post('/device-token/test-push', [ApiDeviceTokenController::class, 'testPush'])->name('api.partner.device_token.test_push');
+        Route::post('/providers-plans', [ApiPartnerAuthController::class, 'plans']);
 
         // --- PROTECTED PARTNER APIs ---
         Route::middleware(['auth:sanctum', \App\Http\Middleware\EnsurePartnerSingleSession::class])->group(function () {
@@ -156,7 +157,6 @@ Route::prefix('v1')->group(function () {
 
             Route::get('/providers', [ApiPartnerAuthController::class, 'index']);
             Route::post('/providers-variants', [ApiPartnerAuthController::class, 'variants']);
-            Route::post('/providers-plans', [ApiPartnerAuthController::class, 'plans']);
             
             Route::get('/dashboard-detail', [ApiPartnerAuthController::class, 'creditHistoryget']);
             Route::post('/dashboard-details', [ApiPartnerAuthController::class, 'creditHistory']);
@@ -314,11 +314,15 @@ Route::prefix('v1')->group(function () {
         Route::post('/verify-otp', [B2cAuthController::class, 'verifyOtp']);
         Route::post('/resend-otp', [B2cAuthController::class, 'resendOtp']);
         Route::post('/connect', [B2cAuthController::class, 'connectWithUs']);
+        Route::post('/providers-plans', [ApiPartnerAuthController::class, 'plans']); // public, no token
+        Route::get('/providers', [ApiPartnerAuthController::class, 'index']); // public, no token
+        Route::post('/providers-variants', [ApiPartnerAuthController::class, 'variants']); // public, no token
+        Route::post('/buy-now', [B2cAuthController::class, 'buyNow']);
+        Route::get('/cart', [B2cAuthController::class, 'getCart']);
+        Route::post('/cart-update', [B2cAuthController::class, 'calculateSummary']);
         Route::middleware('auth:sanctum')->group(function () {
             Route::post('/logout', [B2cAuthController::class, 'logout']);
-            Route::post('/buy-now', [B2cAuthController::class, 'buyNow']);
-            Route::get('/cart', [B2cAuthController::class, 'getCart']);
-            Route::post('/cart-update', [B2cAuthController::class, 'calculateSummary']);
+            Route::post('/check-domain', [B2cAuthController::class, 'checkDomain']);
             Route::get('/checkout', [B2cAuthController::class, 'getCheckout']);
             Route::post('/checkout/update', [B2cAuthController::class, 'updateCheckout']);
             Route::post('/checkout/calculate', [B2cAuthController::class, 'calculateSummary']);
@@ -328,6 +332,9 @@ Route::prefix('v1')->group(function () {
             Route::post('/checkout/initiate', [B2cAuthController::class, 'processB2cCheckout']);
             Route::post('/checkout/verify-payment', [B2cAuthController::class, 'verifyPayment']);
             Route::post('/checkout/payment-failed', [B2cAuthController::class, 'paymentFailed']);
+            Route::post('/profile-edit', [B2cAuthController::class, 'profileEdit']);
+            Route::get('/profile', [B2cAuthController::class, 'getProfile']);
+            Route::get('/my-orders', [B2cAuthController::class, 'myOrders']);
         });
     });
 });
@@ -341,7 +348,7 @@ Route::post('/save-order', [OrderController::class, 'saveOrder'])->name('save-or
 Route::post('/update-order', [OrderController::class, 'updateOrder'])->name('update-order');
 Route::get('/order/{id}', [OrderController::class, 'getOrder'])->name('get-order');
 Route::post('/order/{id}/assign-domain', [OrderController::class, 'assignDomain'])->name('assign-domain');
-Route::get('/check-domain', [DomainController::class, 'checkDomain']);
+Route::match(['GET', 'POST'], '/check-domain', [DomainController::class, 'checkDomain']);
 
 // Location Routes
 Route::get('/countries', [LocationController::class, 'getCountries']);

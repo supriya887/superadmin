@@ -25,7 +25,7 @@
                     if (str_starts_with($savedLogo, 'http://') || str_starts_with($savedLogo, 'https://')) {
                         $logoSrc = $savedLogo;
                     } elseif (str_starts_with($savedLogo, 'settings/') || str_starts_with($savedLogo, 'providers/')) {
-                        $logoSrc = asset('storage/app/public/' . ltrim($savedLogo, '/'));
+                        $logoSrc = \App\Support\S3File::url($savedLogo);
                     } else {
                         $logoSrc = asset('public/' . ltrim($savedLogo, '/'));
                     }

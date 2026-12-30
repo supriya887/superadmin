@@ -38,6 +38,7 @@ class CrmPermissions
                 'discount_approval' => 'Discount Approval (Sidebar)',
                 'send_invoice' => 'Send Invoice',
                 'update_status_of_invoice_and_quotation' => 'Update Status of Invoice and Quotation',
+                'quotation_validity' => 'Change Quotation Validity',
             ]],
             'deals' => ['label' => 'CRM Deals', 'items' => [
                 'crm_deals' => 'CRM Deals',
@@ -225,6 +226,7 @@ class CrmPermissions
             'discount_approval' => 'Sidebar → Discount Approval (approve / reject)',
             'send_invoice' => 'Send invoice emails',
             'update_status_of_invoice_and_quotation' => 'Change invoice / quotation status',
+            'quotation_validity' => 'Edit validity days / expiry date on a quotation',
             'crm_deals' => 'Deals & order status',
             'reports' => 'Sales reports',
             'employees' => 'View employee list',
@@ -339,6 +341,7 @@ class CrmPermissions
                 'quotations' => [
                     'quotations',
                     'update_status_of_invoice_and_quotation',
+                    'quotation_validity',
                 ],
                 'deals' => ['crm_deals'],
                 'reports' => ['reports'],
@@ -736,7 +739,7 @@ class CrmPermissions
                         $changed = true;
                     }
 
-                    foreach (['send_invoice', 'discount_status', 'discount_approval', 'update_status_of_invoice_and_quotation'] as $itemKey) {
+                    foreach (['send_invoice', 'discount_status', 'discount_approval', 'update_status_of_invoice_and_quotation', 'quotation_validity'] as $itemKey) {
                         if (!self::hasCatalogItem($existing, 'quotations', $itemKey)) {
                             $existing['quotations'][$itemKey] =
                                 $preset['quotations'][$itemKey]

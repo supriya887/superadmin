@@ -509,7 +509,7 @@ class TicketController extends Controller
                         if (!$file->isValid()) {
                             continue;
                         }
-                        $storedPath = $file->store('support-tickets/' . $ticket->id, 'public');
+                        $storedPath = \App\Support\S3File::putFile('support-tickets/' . $ticket->id, $file);
                         SupportAttachment::create([
                             'ticket_id'   => $ticket->id,
                             'activity_id' => $activity->id,
@@ -634,7 +634,7 @@ class TicketController extends Controller
                             if (!$file->isValid()) {
                                 continue;
                             }
-                            $storedPath = $file->store('support-tickets/' . $ticket->id, 'public');
+                            $storedPath = \App\Support\S3File::putFile('support-tickets/' . $ticket->id, $file);
                             $attachPayload = [
                                 'ticket_id' => $ticket->id,
                                 'activity_id' => $activityId,
@@ -1030,11 +1030,11 @@ class TicketController extends Controller
         try {
             $attachment = SupportAttachment::findOrFail($id);
 
-            if (!Storage::disk('public')->exists($attachment->file_path)) {
+            if (!\App\Support\S3File::exists($attachment->file_path)) {
                 return redirect()->back()->with('error', 'File not found!');
             }
 
-            return Storage::disk('public')->download($attachment->file_path, $attachment->filename);
+            return \App\Support\S3File::download($attachment->file_path, $attachment->filename);
         } catch (\Exception $e) {
             return redirect()->back()->with('error', 'Error downloading file: ' . $e->getMessage());
         }
@@ -1048,9 +1048,7 @@ class TicketController extends Controller
         try {
             $attachment = SupportAttachment::findOrFail($id);
 
-            if (Storage::disk('public')->exists($attachment->file_path)) {
-                Storage::disk('public')->delete($attachment->file_path);
-            }
+            \App\Support\S3File::delete($attachment->file_path);
 
             $attachment->delete();
 

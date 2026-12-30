@@ -5,10 +5,10 @@ namespace App\Services;
 use App\Models\Order;
 use App\Models\OrderPoDetail;
 use App\Support\OrderDomainHelper;
+use App\Support\S3File;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Schema;
-use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 
 /**
@@ -57,17 +57,18 @@ class OrderPoDocumentService
             return ['ok' => false, 'error' => 'Could not store PO document on disk.'];
         }
 
-        $publicUrl = $this->publicStorageUrl($relativePath);
+        // Cache durable S3 key; return fresh AWS signed URL to callers.
         app(PartnerCartService::class)->saveCartPoMeta(
             $cartId,
-            $publicUrl,
+            $relativePath,
             $resolvedNumber,
             self::MODE_UPLOADED
         );
 
         return [
             'ok' => true,
-            'public_url' => $publicUrl,
+            'public_url' => $this->publicStorageHttpUrl($relativePath),
+            'storage_key' => $relativePath,
             'po_number' => $resolvedNumber,
             'po_mode' => self::MODE_UPLOADED,
         ];
@@ -162,7 +163,6 @@ class OrderPoDocumentService
                 return ['ok' => false, 'error' => 'Could not store PO document on disk.'];
             }
 
-            $publicUrl = $this->publicStorageUrl($relativePath);
             $resolvedNumber = trim((string) ($poNumber ?? ''));
             if ($resolvedNumber === '') {
                 $resolvedNumber = 'EXT-' . $orderId . '-' . now()->format('Ymd');
@@ -177,7 +177,7 @@ class OrderPoDocumentService
             return $this->persistUploadedPoRow(
                 $order,
                 $orderId,
-                $publicUrl,
+                $relativePath,
                 $resolvedNumber,
                 $resolvedDate,
                 $amount,
@@ -237,6 +237,10 @@ class OrderPoDocumentService
         float $amount,
         bool $aadhaarCompleted
     ): array {
+        // Persist durable S3 key; expose fresh AWS signed URL to API callers.
+        $storageKey = S3File::storageKey($publicUrl) ?: ltrim(str_replace('\\', '/', $publicUrl), '/');
+        $signedUrl = $this->publicStorageHttpUrl($storageKey) ?: $storageKey;
+
         $poCols = Schema::connection((new OrderPoDetail())->getConnectionName())->getColumnListing('order_po_details');
         $payload = [
             'order_id' => $orderId,
@@ -255,10 +259,10 @@ class OrderPoDocumentService
             $payload['po_amount'] = $amount;
         }
         if (in_array('po_document_url', $poCols, true)) {
-            $payload['po_document_url'] = $publicUrl;
+            $payload['po_document_url'] = $storageKey;
         }
         if (in_array('final_po_link', $poCols, true)) {
-            $payload['final_po_link'] = $publicUrl;
+            $payload['final_po_link'] = $storageKey;
         }
         if (in_array('journey_status', $poCols, true)) {
             // PO uploaded; eSign still required → po_done. Otherwise placed.
@@ -287,7 +291,7 @@ class OrderPoDocumentService
         $orderCols = Schema::connection((new Order())->getConnectionName())->getColumnListing('orders');
         $orderUpdate = ['updated_at' => now()];
         if (in_array('po_document_url', $orderCols, true)) {
-            $orderUpdate['po_document_url'] = $publicUrl;
+            $orderUpdate['po_document_url'] = $storageKey;
         }
         Order::query()->whereKey($orderId)->update($orderUpdate);
 
@@ -300,91 +304,36 @@ class OrderPoDocumentService
 
         Log::info('order_po_upload_saved', [
             'order_id' => $orderId,
-            'public_url' => $publicUrl,
+            'storage_key' => $storageKey,
+            'public_url' => $signedUrl,
             'aadhaar_completed' => $aadhaarCompleted,
         ]);
 
         return [
             'ok' => true,
-            'public_url' => $publicUrl,
+            'public_url' => $signedUrl,
+            'storage_key' => $storageKey,
             'po_number' => $resolvedNumber,
             'po_mode' => self::MODE_UPLOADED,
             'journey_status' => $aadhaarCompleted ? 'placed' : 'po_done',
         ];
     }
 
-    /**
-     * Write under storage/app/public and mirror to public/storage (shared hosting may lack symlink).
-     */
     private function writePublicStorageFile(string $relativePath, string $binary): bool
     {
-        if ($binary === '') {
-            return false;
-        }
-
-        $relativePath = ltrim(str_replace('\\', '/', $relativePath), '/');
-        $storageFile = $this->storagePublicPath($relativePath);
-        $publicFile = $this->webPublicStoragePath($relativePath);
-
-        foreach ([dirname($storageFile), dirname($publicFile)] as $directory) {
-            if (is_dir($directory)) {
-                continue;
-            }
-            if (!@mkdir($directory, 0755, true) && !is_dir($directory)) {
-                Log::error('order_po_upload: cannot create directory', [
-                    'directory' => $directory,
-                    'relative' => $relativePath,
-                ]);
-            }
-        }
-
-        $storageOk = @file_put_contents($storageFile, $binary) !== false;
-        $publicOk = @file_put_contents($publicFile, $binary) !== false;
-
-        if ($storageOk && !$publicOk && is_file($storageFile)) {
-            $publicOk = @copy($storageFile, $publicFile);
-        }
-
-        if (!$storageOk) {
-            try {
-                Storage::disk('public')->makeDirectory(dirname($relativePath) === '.' ? '' : dirname($relativePath));
-                $storageOk = (bool) Storage::disk('public')->put($relativePath, $binary);
-                if ($storageOk && is_file($storageFile) && !is_file($publicFile)) {
-                    $publicOk = @copy($storageFile, $publicFile);
-                }
-            } catch (\Throwable $e) {
-                Log::warning('order_po_upload: Storage disk fallback failed', [
-                    'path' => $relativePath,
-                    'error' => $e->getMessage(),
-                ]);
-            }
-        }
-
-        return (is_file($storageFile) && filesize($storageFile) > 0)
-            || (is_file($publicFile) && filesize($publicFile) > 0);
-    }
-
-    private function storagePublicPath(string $relativePath): string
-    {
-        $relativePath = ltrim(str_replace('\\', '/', $relativePath), '/');
-
-        return storage_path('app/public/' . $relativePath);
-    }
-
-    private function webPublicStoragePath(string $relativePath): string
-    {
-        $relativePath = ltrim(str_replace('\\', '/', $relativePath), '/');
-
-        return public_path('storage/' . $relativePath);
+        return $binary !== '' && S3File::put($relativePath, $binary);
     }
 
     private function publicStorageUrl(string $relativePath): string
     {
-        $relativePath = ltrim(str_replace('\\', '/', $relativePath), '/');
-        $prefix = trim((string) env('PUBLIC_STORAGE_URL_PREFIX', 'storage'), '/');
-        $base = rtrim((string) config('app.url'), '/');
+        $key = S3File::storageKey($relativePath);
 
-        return $base . '/' . $prefix . '/' . $relativePath;
+        return $key !== '' ? $key : ltrim(str_replace('\\', '/', $relativePath), '/');
+    }
+
+    private function publicStorageHttpUrl(string $relativePathOrUrl): string
+    {
+        return S3File::appUrl($relativePathOrUrl) ?: (S3File::url($relativePathOrUrl) ?: '');
     }
 
     public function isUploadedPo(int $orderId): bool

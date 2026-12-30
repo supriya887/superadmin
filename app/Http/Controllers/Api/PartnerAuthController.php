@@ -4387,6 +4387,32 @@ class PartnerAuthController extends Controller
             ], 404);
         }
 
+        // Login OTP only for verified partners (registration OTP has separate APIs)
+        if (
+            !$isPlayStoreReviewer
+            && $partner
+            && !$partnerUser
+            && !(bool) ($partner->email_verified ?? false)
+        ) {
+            PartnerLoginLog::create([
+                'partner_id' => $partner->id,
+                'identifier' => $identifier,
+                'action' => 'login_failed',
+                'ip_address' => $request->ip(),
+                'user_agent' => $request->userAgent(),
+                'payload' => 'Email not verified.',
+                'created_at' => now(),
+            ]);
+
+            return response()->json([
+                'success' => false,
+                'message' => 'Email not verified. Please verify your email before login.',
+                'data' => [
+                    'email_verified' => false,
+                ],
+            ], 403);
+        }
+
         // Active login already exists (live token that verify-otp would revoke)
         $isPartnerUser = $loginAs === 'partner_user' && $partnerUser;
         $deviceId = trim((string) $request->input('device_id', $request->input('deviceId', '')));
@@ -5245,7 +5271,7 @@ class PartnerAuthController extends Controller
             |--------------------------------------------------------------------------
             */
             $plans = $query
-                ->with(['category:id,name,status'])
+                ->with(['category:id,name,status', 'apps'])
                 ->orderBy('sr_no', 'ASC')
                 ->get();
 
@@ -5328,6 +5354,12 @@ class PartnerAuthController extends Controller
                     'provider_in_cart' => $cartProviderIds,
                     'plan_is_in_cart'  => $plan_is_in_cart,
                     'features'         => $featuresArray,
+                    'popular_apps'     => $plan->apps->where('status', 'active')->map(static fn ($app) => [
+                        'id'         => $app->id,
+                        'name'       => $app->name,
+                        'image'      => $app->image_url,
+                        'image_path' => $app->imageRelativePath(),
+                    ])->values(),
                     'created_at'       => $plan->created_at,
                     'updated_at'       => $plan->updated_at,
                     'enquiry'          => $enquiry,
@@ -27106,7 +27138,7 @@ class PartnerAuthController extends Controller
                             continue;
                         }
 
-                        $storedPath = $file->store('support-tickets/' . $ticket->id, 'public');
+                        $storedPath = \App\Support\S3File::putFile('support-tickets/' . $ticket->id, $file);
                         SupportAttachment::create([
                             'ticket_id' => $ticket->id,
                             'activity_id' => $activity->id,

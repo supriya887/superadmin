@@ -106,13 +106,10 @@
             <div>
                 <h3>TEAM PERFORMANCE</h3>
             </div>
-            <div class="sales-filter">
-                <button type="button" class="{{ ($teamPeriod ?? '7d') === 'today' ? 'active' : '' }}"
-                    onclick="window.location='{{ route('crm.dashboard', array_filter(['period' => 'today', 'from' => $summaryFromDate ?? null, 'to' => $summaryToDate ?? null])) }}'">Today</button>
-                <button type="button" class="{{ ($teamPeriod ?? '7d') === '7d' ? 'active' : '' }}"
-                    onclick="window.location='{{ route('crm.dashboard', array_filter(['period' => '7d', 'from' => $summaryFromDate ?? null, 'to' => $summaryToDate ?? null])) }}'">Last 7 days</button>
-                <button type="button" class="{{ ($teamPeriod ?? '7d') === 'month' ? 'active' : '' }}"
-                    onclick="window.location='{{ route('crm.dashboard', array_filter(['period' => 'month', 'from' => $summaryFromDate ?? null, 'to' => $summaryToDate ?? null])) }}'">Last Month</button>
+            <div class="sales-filter" id="teamPeriodFilter">
+                <button type="button" data-period="today" class="{{ ($teamPeriod ?? '7d') === 'today' ? 'active' : '' }}">Today</button>
+                <button type="button" data-period="7d" class="{{ ($teamPeriod ?? '7d') === '7d' ? 'active' : '' }}">Last 7 days</button>
+                <button type="button" data-period="month" class="{{ ($teamPeriod ?? '7d') === 'month' ? 'active' : '' }}">Last Month</button>
             </div>
         </div>
         <div class="team-pre-table">
@@ -228,3 +225,43 @@
 
 </main>
 @endsection
+
+@push('scripts')
+<script>
+(function () {
+    var filter = document.getElementById('teamPeriodFilter');
+    var body = document.querySelector('.team-pre-table .table-body');
+    if (!filter || !body) return;
+
+    var activeButton = filter.querySelector('button.active');
+    var loaded = activeButton ? activeButton.getAttribute('data-period') : '7d';
+
+    filter.addEventListener('click', function (event) {
+        var button = event.target.closest('button[data-period]');
+        if (!button) return;
+
+        var period = button.getAttribute('data-period');
+        if (period === loaded) return;
+
+        var url = new URL(window.location.href);
+        url.searchParams.set('period', period);
+
+        fetch(url.toString(), { headers: { 'X-Requested-With': 'XMLHttpRequest' } })
+            .then(function (response) { return response.text(); })
+            .then(function (html) {
+                var next = new DOMParser().parseFromString(html, 'text/html')
+                    .querySelector('.team-pre-table .table-body');
+                if (!next) return;
+                body.innerHTML = next.innerHTML;
+                loaded = period;
+                filter.querySelectorAll('button').forEach(function (item) {
+                    item.classList.toggle('active', item === button);
+                });
+                var hidden = document.querySelector('#summaryDateFilter input[name="period"]');
+                if (hidden) hidden.value = period;
+                history.replaceState(null, '', url.toString());
+            });
+    });
+})();
+</script>
+@endpush

@@ -1,86 +1,93 @@
 @extends('superadmin.layouts.app')
 
 @section('content')
-<div class="row g-3 mb-4">
-    <div class="col-12">
-        <br>
-        <div class="page-title-box d-flex align-items-center justify-content-between">
-            <h4 class="mb-0">{{ $title ?? 'Role' }}</h4>
-            <div class="page-title-right">
-                <ol class="breadcrumb m-0">
-                    <li class="breadcrumb-item"><a href="{{ url('superadmin/dashboard') }}">Admin</a></li>
-                    <li class="breadcrumb-item active">{{ $title ?? 'Role' }}</li>
-                </ol>
+    <div class="page-header">
+        <div class="">
+            <div class="breadcrumb welcome-text">
+                <p><a href="{{ url('superadmin/dashboard') }}">Dashboard</a><span>/</span> <span>{{ $title ?? 'Role' }}</span></p>
             </div>
+            <h2>{{ $title ?? 'Role' }}</h2>
         </div>
     </div>
 
-    <div class="col-12">
-        <div class="card">
-            <div class="card-header d-flex justify-content-between align-items-center">
-                <h5 class="card-title mb-0">Roles</h5>
-                <a href="{{ url('superadmin/add-authority') }}" class="btn btn-primary btn-sm">
-                    <i class="ti ti-plus me-1"></i> Add Role
+    <section class="common-table-section">
+        <div class="common-table-card">
+
+            <div class="common-table-header">
+                <div>
+                    <h3>Roles ({{ count($result) }})</h3>
+                </div>
+
+                <a href="{{ url('superadmin/add-authority') }}" class="add-credit-btn">
+                    <i data-lucide="plus"></i>
+                    Add Role
                 </a>
             </div>
-            <div class="card-body">
-                <div class="table-responsive">
-                    <table class="table table-bordered table-striped align-middle" id="authorityTable">
-                        <thead>
-                            <tr>
-                                <th style="width: 80px">Sr. No.</th>
-                                <th>Role Name</th>
-                                <th class="text-center" style="width: 140px">Action</th>
+
+            <div class="user-table">
+                <table id="authorityTable">
+                    <thead>
+                        <tr class="table-head" style="grid-template-columns: 120px 1fr 160px;">
+                            <td>SR. NO.</td>
+                            <td>Role Name</td>
+                            <td class="status-col">Action</td>
+                        </tr>
+                    </thead>
+
+                    <tbody class="table-body">
+                        @php
+                            $avatarColors = ['purple', 'blue', 'yellow'];
+                        @endphp
+                        @forelse ($result as $index => $item)
+                            @php
+                                $row = (object) $item;
+                                $roleName = $row->role_name ?? ($row->rolevalue ?? '-');
+                                $avatarColor = $avatarColors[$index % count($avatarColors)];
+                                $avatarInitial = strtoupper(mb_substr(trim((string) $roleName), 0, 1)) ?: 'R';
+                            @endphp
+                            <tr class="user-row table-row" id="row-{{ $row->id }}" style="grid-template-columns: 120px 1fr 160px;">
+                                <td class="order-id">
+                                    <span class="user-code">{{ $index + 1 }}</span>
+                                </td>
+
+                                <td class="customer">
+                                    <div class="avatar {{ $avatarColor }}">{{ $avatarInitial }}</div>
+                                    <div>
+                                        <h5>{{ $roleName }}</h5>
+                                    </div>
+                                </td>
+
+                                <td class="actions">
+                                    <a href="{{ url('superadmin/add-authority/' . $row->id) }}"
+                                       class="action-btn"
+                                       title="Edit">
+                                        <i data-lucide="square-pen"></i>
+                                    </a>
+                                    <a href="javascript:void(0);"
+                                       class="action-btn delete-authority"
+                                       data-id="{{ $row->id }}"
+                                       title="Delete">
+                                        <i data-lucide="trash-2"></i>
+                                    </a>
+                                </td>
                             </tr>
-                        </thead>
-                        <tbody>
-                            @forelse ($result as $index => $item)
-                                @php $row = (object) $item; @endphp
-                                <tr id="row-{{ $row->id }}">
-                                    <td>{{ $index + 1 }}</td>
-                                    <td>{{ $row->role_name ?? ($row->rolevalue ?? '-') }}</td>
-                                    <td class="text-center">
-                                        <div class="d-inline-flex align-items-center justify-content-center gap-1">
-                                            <a href="{{ url('superadmin/add-authority/' . $row->id) }}"
-                                               class="btn btn-light btn-icon btn-sm rounded-circle"
-                                               title="Edit"
-                                               data-bs-toggle="tooltip">
-                                                <i class="ti ti-pencil fs-lg"></i>
-                                            </a>
-                                            <button type="button"
-                                                    class="btn btn-light btn-icon btn-sm rounded-circle delete-authority"
-                                                    data-id="{{ $row->id }}"
-                                                    title="Delete"
-                                                    data-bs-toggle="tooltip">
-                                                <i class="ti ti-trash fs-lg"></i>
-                                            </button>
-                                        </div>
-                                    </td>
-                                </tr>
-                            @empty
-                                <tr>
-                                    <td colspan="3" class="text-center text-muted">No roles found.</td>
-                                </tr>
-                            @endforelse
-                        </tbody>
-                    </table>
-                </div>
+                        @empty
+                            <tr class="user-row table-row">
+                                <td colspan="3" style="grid-column: 1 / -1; text-align: center; padding: 24px; color: #6b7280;">No roles found.</td>
+                            </tr>
+                        @endforelse
+                    </tbody>
+                </table>
             </div>
+
         </div>
-    </div>
-</div>
-@csrf
+    </section>
+    @csrf
 @endsection
 
 @push('scripts')
 <script>
     $(document).ready(function () {
-        if ($('#authorityTable').length) {
-            $('#authorityTable').DataTable({
-                order: [[0, 'asc']]
-            });
-        }
-
         $(document).on('click', '.delete-authority', function () {
             var id = $(this).data('id');
             var row = $('#row-' + id);

@@ -1,131 +1,140 @@
 @extends('superadmin.layouts.app')
 
 @section('content')
-<div class="row g-3 mb-4">
-    <div class="col-12">
-        <br>
-        <div class="page-title-box d-flex align-items-center justify-content-between">
-            <h4 class="mb-0">{{ $title }}</h4>
-            <div class="page-title-right">
-                <ol class="breadcrumb m-0">
-                    <li class="breadcrumb-item"><a href="{{ url('superadmin/dashboard') }}">Admin</a></li>
-                    <li class="breadcrumb-item active">{{ $title }}</li>
-                </ol>
+    <div class="page-header">
+        <div class="">
+            <div class="breadcrumb welcome-text">
+                <p><a href="{{ url('superadmin/dashboard') }}">Dashboard</a><span>/</span> <span>User Management</span></p>
             </div>
+            <h2>User</h2>
         </div>
     </div>
 
-    <div class="col-12">
-        <div class="card">
-            <div class="card-header d-flex justify-content-between align-items-center">
-                <h5 class="card-title mb-0">Users</h5>
-                <a href="{{ url('superadmin/add-user-creation') }}" class="btn btn-primary btn-sm">
-                    <i class="ti ti-plus me-1"></i> Add User
+    <section class="common-table-section">
+        <div class="common-table-card">
+
+            <div class="common-table-header">
+                <div>
+                    <h3>User List ({{ count($users) }})</h3>
+                </div>
+
+                <a href="{{ url('superadmin/add-user-creation') }}" class="add-credit-btn">
+                    <i data-lucide="plus"></i>
+                    Add User
                 </a>
             </div>
-            <div class="card-body">
-                <div class="table-responsive">
-                    <table class="table table-bordered table-striped align-middle" id="userTable">
-                        <thead>
-                            <tr>
-                                <th style="width: 80px">Sr. No.</th>
-                                <th>User Name</th>
-                                <th>Status</th>
-                                <th>Role</th>
-                                <th class="text-center" style="width: 140px">Actions</th>
+
+            <!-- Table Start -->
+            <div class="user-table">
+                <table id="userTable">
+                    <thead>
+                        <tr class="table-head">
+                            <td>SR. NO.</td>
+                            <td>User Name</td>
+                            <td class="status-col">Status</td>
+                            <td class="status-col">Action</td>
+                        </tr>
+                    </thead>
+
+                    <tbody class="table-body">
+                        @php
+                            $avatarColors = ['purple', 'blue', 'yellow'];
+                        @endphp
+                        @forelse ($users as $index => $row)
+                            @php
+                                $role = DB::connection('pgsql_admin')
+                                    ->table('admin_user_role')
+                                    ->where('id', $row->role)
+                                    ->first();
+                                $avatarColor = $avatarColors[$index % count($avatarColors)];
+                                $avatarInitial = strtoupper(mb_substr(trim((string) $row->user_name), 0, 1)) ?: 'U';
+                            @endphp
+                            <tr class="user-row table-row" id="row-{{ $row->id }}">
+                                <td class="order-id">
+                                    <span class="user-code">{{ $index + 1 }}</span>
+                                </td>
+
+                                <td class="customer">
+                                    <div class="avatar {{ $avatarColor }}">{{ $avatarInitial }}</div>
+                                    <div>
+                                        <h5>{{ $row->user_name }}</h5>
+                                        <p>{{ $role->role_name ?? '' }}</p>
+                                    </div>
+                                </td>
+
+                                <td class="status-col">
+                                    @if ((int) $row->status === 1)
+                                        <span class="badge approved">Active</span>
+                                    @else
+                                        <span class="badge inactive">Inactive</span>
+                                    @endif
+                                </td>
+
+                                <td class="actions">
+                                    <a href="{{ url('superadmin/user-details/' . $row->id) }}" class="action-btn"
+                                        title="View Details">
+                                        <i data-lucide="eye"></i>
+                                    </a>
+                                    <a href="{{ url('superadmin/add-user-creation/' . $row->id) }}" class="action-btn"
+                                        title="Edit User">
+                                        <i data-lucide="square-pen"></i>
+                                    </a>
+                                    <a href="javascript:void(0);" class="action-btn delete" id="{{ $row->id }}"
+                                        title="Delete User">
+                                        <i data-lucide="trash-2"></i>
+                                    </a>
+                                </td>
                             </tr>
-                        </thead>
-                        <tbody>
-                            @forelse ($users as $index => $row)
-                                <tr id="row-{{ $row->id }}">
-                                    <td>{{ $index + 1 }}</td>
-                                    <td>{{ $row->user_name }}</td>
-                                    <td>
-                                        @if ((int) $row->status === 1)
-                                            <span class="badge bg-success">Active</span>
-                                        @else
-                                            <span class="badge bg-danger">Inactive</span>
-                                        @endif
-                                    </td>
-                                    <td>
-                                        @php
-                                            $role = DB::connection('pgsql_admin')
-                                                ->table('admin_user_role')
-                                                ->where('id', $row->role)
-                                                ->first();
-                                        @endphp 
-                                        {{ $role->role_name }}
-                                    </td>
-                                    <td class="text-center">
-                                        <div class="d-inline-flex align-items-center justify-content-center gap-1">
-                                            <a href="{{ url('superadmin/add-user-creation/' . $row->id) }}"
-                                               class="btn btn-light btn-icon btn-sm rounded-circle"
-                                               title="Edit User"
-                                               data-bs-toggle="tooltip">
-                                                <i class="ti ti-pencil fs-lg"></i>
-                                            </a>
-                                            <button type="button"
-                                                    class="btn btn-light btn-icon btn-sm rounded-circle delete"
-                                                    id="{{ $row->id }}"
-                                                    title="Delete User"
-                                                    data-bs-toggle="tooltip">
-                                                <i class="ti ti-trash fs-lg"></i>
-                                            </button>
-                                        </div>
-                                    </td>
-                                </tr>
-                            @empty
-                                <tr>
-                                    <td colspan="5" class="text-center text-muted">No users found.</td>
-                                </tr>
-                            @endforelse
-                        </tbody>
-                    </table>
-                </div>
+                        @empty
+                            <tr class="user-row table-row">
+                                <td colspan="4"
+                                    style="grid-column: 1 / -1; text-align: center; padding: 24px; color: #6b7280;">No users
+                                    found.</td>
+                            </tr>
+                        @endforelse
+                    </tbody>
+                </table>
             </div>
+
         </div>
-    </div>
-</div>
-@csrf
+    </section>
+    @csrf
 @endsection
 
 @push('scripts')
-<script>
-    $(document).ready(function () {
-        if ($('#userTable').length) {
-            $('#userTable').DataTable({
-                order: [[0, 'asc']]
+    <script>
+        $(document).ready(function() {
+            $(document).on('click', '.delete', function() {
+                var id = $(this).attr('id');
+                var row = $('#row-' + id);
+                var token = $('input[name="_token"]').val();
+
+                alertify.confirm('Confirm Deletion', 'Are you sure you want to delete this user?',
+                    function() {
+                        $.ajax({
+                            url: "{{ url('superadmin/delete-usercreation') }}",
+                            type: 'POST',
+                            data: {
+                                _token: token,
+                                id: id
+                            },
+                            success: function() {
+                                alertify.success('User deleted successfully.');
+                                row.fadeOut(300, function() {
+                                    $(this).remove();
+                                });
+                            },
+                            error: function() {
+                                alertify.error('Unable to delete user.');
+                            }
+                        });
+                    },
+                    function() {}
+                ).set('labels', {
+                    ok: 'Yes',
+                    cancel: 'No'
+                });
             });
-        }
-
-        $(document).on('click', '.delete', function () {
-            var id = $(this).attr('id');
-            var row = $('#row-' + id);
-            var token = $('input[name="_token"]').val();
-
-            alertify.confirm('Confirm Deletion', 'Are you sure you want to delete this user?',
-                function () {
-                    $.ajax({
-                        url: "{{ url('superadmin/delete-usercreation') }}",
-                        type: 'POST',
-                        data: {
-                            _token: token,
-                            id: id
-                        },
-                        success: function () {
-                            alertify.success('User deleted successfully.');
-                            row.fadeOut(300, function () {
-                                $(this).remove();
-                            });
-                        },
-                        error: function () {
-                            alertify.error('Unable to delete user.');
-                        }
-                    });
-                },
-                function () {}
-            ).set('labels', { ok: 'Yes', cancel: 'No' });
         });
-    });
-</script>
+    </script>
 @endpush

@@ -32,151 +32,154 @@
 @endphp
 
 @section('content')
-    <div class="container-fluid px-0">
-        <div class="row">
-            <div class="col-12">
-                <div class="page-title-box d-flex align-items-center justify-content-between">
-                    <h4 class="mb-0">{{ $pageTitle }}</h4>
-                    <ol class="breadcrumb m-0 py-0">
-                        <li class="breadcrumb-item"><a href="{{ route('superadmin.dashboard') }}">Dashboard</a></li>
-                        <li class="breadcrumb-item"><a href="{{ route('superadmin.support.index') }}">Support</a></li>
-                        <li class="breadcrumb-item active">{{ $pageTitle }}</li>
-                    </ol>
-                </div>
+    <div class="page-header">
+        <div>
+            <div class="breadcrumb welcome-text">
+                <p>
+                    <a href="{{ route('superadmin.dashboard') }}">Dashboard</a>
+                    <span>/</span>
+                    <a href="{{ route('superadmin.support.index') }}">Support</a>
+                    <span>/</span>
+                    <span>{{ $pageTitle }}</span>
+                </p>
             </div>
+            <h2>{{ $pageTitle }}</h2>
         </div>
 
-        <div class="row justify-content-center">
-            <div class="col-xl-8">
-                <div class="card border-0 shadow-sm">
-                    <form id="ticketForm" action="{{ $formAction }}" method="POST" enctype="multipart/form-data" autocomplete="off">
-                        @csrf
-                        @if($isEdit)
-                            @method('PUT')
-                        @endif
-                        <div class="card-body py-4 px-4">
-
-                            @if(!$isEdit)
-                                <div class="form-group mb-3">
-                                    <label for="partner_id" class="form-label">Partner <span class="text-danger">*</span></label>
-                                    <select name="partner_id" id="partner_id" class="form-select">
-                                        <option value="">— Select partner —</option>
-                                        @foreach ($partners as $partner)
-                                            <option value="{{ $partner->id }}"
-                                                data-name="{{ $partner->name }}"
-                                                data-email="{{ $partner->email }}"
-                                                {{ old('partner_id') == $partner->id ? 'selected' : '' }}>
-                                                {{ $partner->name }} ({{ $partner->email }})
-                                            </option>
-                                        @endforeach
-                                    </select>
-                                    <span class="text-danger fs-xs" id="error-partner_id" style="display:none;"></span>
-                                </div>
-                            @else
-                                <div class="form-group mb-3">
-                                    <label class="form-label">Partner</label>
-                                    <input type="text" class="form-control" value="{{ $partnerName ?? ('#' . ($ticket->partner_id ?? 'N/A')) }}" disabled>
-                                    <small class="text-muted">Partner cannot be changed after ticket creation</small>
-                                </div>
-                            @endif
-
-                            <div class="form-group mb-3">
-                                <label for="requester" class="form-label">Requester Name <span class="text-danger">*</span></label>
-                                <input type="text" name="requester" id="requester" class="form-control"
-                                    placeholder="Enter requester name"
-                                    value="{{ old('requester', $isEdit ? $ticket->requester : '') }}">
-                                <span class="text-danger fs-xs" id="error-requester" style="display:none;"></span>
-                            </div>
-
-                            <div class="form-group mb-3">
-                                <label for="email" class="form-label">Email Address <span class="text-danger">*</span></label>
-                                <input type="email" name="email" id="email" class="form-control"
-                                    placeholder="you&#64;example.com"
-                                    value="{{ old('email', $isEdit ? $ticket->email : '') }}">
-                                <span class="text-danger fs-xs" id="error-email" style="display:none;"></span>
-                            </div>
-
-                            <div class="form-group mb-3">
-                                <label for="subject" class="form-label">Ticket Subject <span class="text-danger">*</span></label>
-                                <input type="text" name="subject" id="subject" class="form-control"
-                                    placeholder="Brief summary of the issue"
-                                    value="{{ old('subject', $isEdit ? $ticket->subject : '') }}">
-                                <span class="text-danger fs-xs" id="error-subject" style="display:none;"></span>
-                            </div>
-
-                            <div class="row mb-3">
-                                <div class="col-md-6">
-                                    <label for="priority" class="form-label">Priority <span class="text-danger">*</span></label>
-                                    <select name="priority" id="priority" class="form-select">
-                                        <option value="" disabled @selected(!old('priority', $isEdit ? $ticket->priority : null))>Choose...</option>
-                                        @foreach (['Low', 'Medium', 'High', 'Urgent'] as $priority)
-                                            <option value="{{ $priority }}"
-                                                @selected(old('priority', $isEdit ? $ticket->priority : null) === $priority)>
-                                                {{ $priority }}
-                                            </option>
-                                        @endforeach
-                                    </select>
-                                    <span class="text-danger fs-xs" id="error-priority" style="display:none;"></span>
-                                </div>
-                                <div class="col-md-6">
-                                    <label for="tickit_status" class="form-label">Status <span class="text-danger">*</span></label>
-                                    <select name="tickit_status" id="tickit_status" class="form-select">
-                                        <option value="" disabled @selected(!old('tickit_status', $currentStatus))>Choose...</option>
-                                        @foreach ($workflowStatuses as $status)
-                                            <option value="{{ $status }}"
-                                                @selected(old('tickit_status', $currentStatus) === $status)>
-                                                {{ $status }}
-                                            </option>
-                                        @endforeach
-                                    </select>
-                                    <span class="text-danger fs-xs" id="error-tickit_status" style="display:none;"></span>
-                                </div>
-                            </div>
-
-                            <div class="form-group mb-3">
-                                <label for="tags" class="form-label">Tags (comma-separated)</label>
-                                <input type="text" name="tags" id="tags" class="form-control"
-                                    placeholder="e.g. login, error, payment"
-                                    value="{{ old('tags', $tagsValue) }}">
-                                <span class="text-danger fs-xs" id="error-tags" style="display:none;"></span>
-                            </div>
-
-                            <div class="form-group mb-3">
-                                <label for="description" class="form-label">
-                                    Description
-                                    @if(!$isEdit)
-                                        <span class="text-danger">*</span>
-                                    @endif
-                                </label>
-                                <textarea name="description" id="description" class="form-control" rows="5"
-                                    placeholder="Describe the issue in detail...">{{ old('description', $descriptionText) }}</textarea>
-                                <span class="text-danger fs-xs" id="error-description" style="display:none;"></span>
-                            </div>
-
-                            @if(!$isEdit)
-                                <div class="form-group mb-4">
-                                    <label for="attachments" class="form-label">Attachments</label>
-                                    <input type="file" name="attachments[]" id="attachments" class="form-control" multiple
-                                        accept=".jpg,.jpeg,.png,.gif,.pdf,.doc,.docx,.xls,.xlsx,.txt,.zip">
-                                    <span class="text-danger fs-xs" id="error-attachments" style="display:none;"></span>
-                                    <small class="text-muted">Up to 5 files, max 5 MB each.</small>
-                                    <div id="attachmentPreview" class="mt-3"></div>
-                                </div>
-                            @endif
-
-                            <div class="text-center">
-                                <button type="submit" id="submitBtn" class="btn btn-primary">
-                                    <span id="spinner" class="spinner-border spinner-border-sm me-1" style="display:none;" role="status"></span>
-                                    {{ $isEdit ? 'Update Ticket' : 'Submit Ticket' }}
-                                </button>
-                                <a href="{{ $cancelUrl }}" class="btn btn-outline-dark ms-2">Cancel</a>
-                            </div>
-                        </div>
-                    </form>
-                </div>
-            </div>
+        <div class="back">
+            <a href="{{ $cancelUrl }}" class="back-btn">
+                <i data-lucide="arrow-left"></i>
+                <span>Back</span>
+            </a>
         </div>
     </div>
+
+    <section class="common-form">
+        <h3>Ticket Details</h3>
+
+        <form id="ticketForm" action="{{ $formAction }}" method="POST" enctype="multipart/form-data" autocomplete="off">
+            @csrf
+            @if($isEdit)
+                @method('PUT')
+            @endif
+
+            <div class="form-grid">
+                @if(!$isEdit)
+                    <div class="form-group">
+                        <label for="partner_id">Partner <span>*</span></label>
+                        <select name="partner_id" id="partner_id" class="form-select">
+                            <option value="">— Select partner —</option>
+                            @foreach ($partners as $partner)
+                                <option value="{{ $partner->id }}"
+                                    data-name="{{ $partner->name }}"
+                                    data-email="{{ $partner->email }}"
+                                    {{ old('partner_id') == $partner->id ? 'selected' : '' }}>
+                                    {{ $partner->name }} ({{ $partner->email }})
+                                </option>
+                            @endforeach
+                        </select>
+                        <span class="text-danger fs-xs" id="error-partner_id" style="display:none; color:#dc2626; font-size:12px; margin-top:4px;"></span>
+                    </div>
+                @else
+                    <div class="form-group">
+                        <label>Partner</label>
+                        <input type="text" class="form-control" value="{{ $partnerName ?? ('#' . ($ticket->partner_id ?? 'N/A')) }}" disabled>
+                        <small style="color:#64748b; font-size:12px; margin-top:4px; display:block;">Partner cannot be changed after ticket creation</small>
+                    </div>
+                @endif
+
+                <div class="form-group">
+                    <label for="requester">Requester Name <span>*</span></label>
+                    <input type="text" name="requester" id="requester" class="form-control"
+                        placeholder="Enter requester name"
+                        value="{{ old('requester', $isEdit ? $ticket->requester : '') }}">
+                    <span class="text-danger fs-xs" id="error-requester" style="display:none; color:#dc2626; font-size:12px; margin-top:4px;"></span>
+                </div>
+
+                <div class="form-group">
+                    <label for="email">Email Address <span>*</span></label>
+                    <input type="email" name="email" id="email" class="form-control"
+                        placeholder="you&#64;example.com"
+                        value="{{ old('email', $isEdit ? $ticket->email : '') }}">
+                    <span class="text-danger fs-xs" id="error-email" style="display:none; color:#dc2626; font-size:12px; margin-top:4px;"></span>
+                </div>
+
+                <div class="form-group">
+                    <label for="subject">Ticket Subject <span>*</span></label>
+                    <input type="text" name="subject" id="subject" class="form-control"
+                        placeholder="Brief summary of the issue"
+                        value="{{ old('subject', $isEdit ? $ticket->subject : '') }}">
+                    <span class="text-danger fs-xs" id="error-subject" style="display:none; color:#dc2626; font-size:12px; margin-top:4px;"></span>
+                </div>
+
+                <div class="form-group">
+                    <label for="priority">Priority <span>*</span></label>
+                    <select name="priority" id="priority" class="form-select">
+                        <option value="" disabled @selected(!old('priority', $isEdit ? $ticket->priority : null))>Choose...</option>
+                        @foreach (['Low', 'Medium', 'High', 'Urgent'] as $priority)
+                            <option value="{{ $priority }}"
+                                @selected(old('priority', $isEdit ? $ticket->priority : null) === $priority)>
+                                {{ $priority }}
+                            </option>
+                        @endforeach
+                    </select>
+                    <span class="text-danger fs-xs" id="error-priority" style="display:none; color:#dc2626; font-size:12px; margin-top:4px;"></span>
+                </div>
+
+                <div class="form-group">
+                    <label for="tickit_status">Status <span>*</span></label>
+                    <select name="tickit_status" id="tickit_status" class="form-select">
+                        <option value="" disabled @selected(!old('tickit_status', $currentStatus))>Choose...</option>
+                        @foreach ($workflowStatuses as $status)
+                            <option value="{{ $status }}"
+                                @selected(old('tickit_status', $currentStatus) === $status)>
+                                {{ $status }}
+                            </option>
+                        @endforeach
+                    </select>
+                    <span class="text-danger fs-xs" id="error-tickit_status" style="display:none; color:#dc2626; font-size:12px; margin-top:4px;"></span>
+                </div>
+
+                <div class="form-group">
+                    <label for="tags">Tags (comma-separated)</label>
+                    <input type="text" name="tags" id="tags" class="form-control"
+                        placeholder="e.g. login, error, payment"
+                        value="{{ old('tags', $tagsValue) }}">
+                    <span class="text-danger fs-xs" id="error-tags" style="display:none; color:#dc2626; font-size:12px; margin-top:4px;"></span>
+                </div>
+
+                <div class="form-group refund-reason">
+                    <label for="description">
+                        Description
+                        @if(!$isEdit)
+                            <span>*</span>
+                        @endif
+                    </label>
+                    <textarea name="description" id="description" class="form-control" rows="5"
+                        placeholder="Describe the issue in detail...">{{ old('description', $descriptionText) }}</textarea>
+                    <span class="text-danger fs-xs" id="error-description" style="display:none; color:#dc2626; font-size:12px; margin-top:4px;"></span>
+                </div>
+
+                @if(!$isEdit)
+                    <div class="form-group refund-reason">
+                        <label for="attachments">Attachments</label>
+                        <input type="file" name="attachments[]" id="attachments" class="form-control" multiple
+                            accept=".jpg,.jpeg,.png,.gif,.pdf,.doc,.docx,.xls,.xlsx,.txt,.zip">
+                        <span class="text-danger fs-xs" id="error-attachments" style="display:none; color:#dc2626; font-size:12px; margin-top:4px;"></span>
+                        <small style="color:#64748b; font-size:12px; margin-top:4px; display:block;">Up to 5 files, max 5 MB each.</small>
+                        <div id="attachmentPreview" style="margin-top:10px;"></div>
+                    </div>
+                @endif
+            </div>
+
+            <div class="submit-wrap">
+                <button type="submit" id="submitBtn" class="submit-btn">
+                    <span id="spinner" style="display:none; margin-right:6px;">Submitting...</span>
+                    {{ $isEdit ? 'Update Ticket' : 'Submit Ticket' }}
+                </button>
+            </div>
+        </form>
+    </section>
 @endsection
 
 @push('scripts')

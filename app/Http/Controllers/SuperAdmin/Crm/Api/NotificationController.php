@@ -4,8 +4,11 @@ namespace App\Http\Controllers\SuperAdmin\Crm\Api;
 
 use App\Http\Controllers\Controller;
 use App\Models\CrmNotification;
+use App\Models\Lead;
+use App\Models\Quotation;
 use App\Support\CrmPermissions;
 use App\Traits\ScopesCrmOwnData;
+use App\Http\Controllers\SuperAdmin\Crm\ChatController as WebChatController;
 use App\Http\Controllers\SuperAdmin\Crm\FollowUpController as WebFollowUpController;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -26,29 +29,34 @@ class NotificationController extends Controller
     {
         $this->applyOwnDataFilter($request);
         $payload = $this->followupPayload($request);
-        $items = $this->applyDismissFilter($this->markReadFlags($this->formatItems($payload)));
-        $counts = $this->countsFromItems($items);
+        $followupItems = $this->applyDismissFilter($this->markReadFlags($this->formatItems($payload)));
+        $counts = $this->countsFromItems($followupItems);
         $notificationFeed = $this->crmNotificationFeed();
-        $unread = $this->unreadCount($items) + $notificationFeed['unread_count'];
+        $chatFeed = $this->chatNotificationFeed();
+        $item = $this->combinedItemList($followupItems, $notificationFeed['items'], $chatFeed['items']);
+        $crmUnread = $notificationFeed['unread_count'] + $chatFeed['unread_count'];
+        $unread = $this->unreadCount($followupItems) + $crmUnread;
 
         return response()->json([
             'success' => true,
             'message' => 'Notifications fetched.',
             'data' => [
                 'title' => 'Notifications',
-                'subtitle' => $notificationFeed['unread_count'] > 0
-                    ? $notificationFeed['unread_count'] . ' unread notification' . ($notificationFeed['unread_count'] === 1 ? '' : 's')
+                'subtitle' => $crmUnread > 0
+                    ? $crmUnread . ' unread notification' . ($crmUnread === 1 ? '' : 's')
                         . ($counts['due'] > 0 ? ' · ' . $counts['due'] . ' due follow-ups' : '')
                     : ($counts['due'] > 0
                         ? ($counts['due'] . ' due · ' . $counts['overdue'] . ' overdue')
                         : 'No new notifications'),
                 'badge_count' => $unread,
                 'counts' => $counts,
-                'items' => $items,
-                'item' => $items, // alias for older clients
+                'items' => $item,
+                'item' => $item,
                 'notifications' => $notificationFeed['items'],
                 'notifications_by_module' => $notificationFeed['by_module'],
                 'notification_count' => $notificationFeed['unread_count'],
+                'chat_notifications' => $chatFeed['items'],
+                'chat_notification_count' => $chatFeed['unread_count'],
                 'list_url' => $payload['list_url'] ?? null,
                 'overdue_url' => $payload['overdue_url'] ?? null,
                 'today_url' => $payload['today_url'] ?? null,
@@ -61,12 +69,28 @@ class NotificationController extends Controller
     {
         $this->applyOwnDataFilter($request);
         $payload = $this->followupPayload($request);
-        $items = $this->applyDismissFilter($this->markReadFlags($this->formatItems($payload)));
-        $counts = $this->countsFromItems($items);
+        $followupItems = $this->applyDismissFilter($this->markReadFlags($this->formatItems($payload)));
+        $counts = $this->countsFromItems($followupItems);
         $notificationFeed = $this->crmNotificationFeed();
-        $unread = $this->unreadCount($items) + $notificationFeed['unread_count'];
-        $firstUnread = collect($items)->first(fn ($row) => empty($row['is_read']));
-        $firstCrmUnread = collect($notificationFeed['items'])->first(fn ($row) => empty($row['is_read']));
+        $chatFeed = $this->chatNotificationFeed();
+        $item = array_slice(
+            $this->combinedItemList($followupItems, $notificationFeed['items'], $chatFeed['items']),
+            0,
+            20
+        );
+        $crmUnread = $notificationFeed['unread_count'] + $chatFeed['unread_count'];
+        $unread = $this->unreadCount($followupItems) + $crmUnread;
+        $firstUnread = collect($followupItems)->first(fn ($row) => empty($row['is_read']));
+        $firstCrmUnread = collect($notificationFeed['items'])
+            ->merge($chatFeed['items'])
+            ->first(fn ($row) => empty($row['is_read']));
+        // Approved / rejected / pending approval beats follow-up reminders.
+        $firstApproval = collect($notificationFeed['items'])
+            ->first(fn ($row) => empty($row['is_read']) && !empty($row['is_approval']));
+        if ($firstApproval) {
+            $firstUnread = null;
+            $firstCrmUnread = $firstApproval;
+        }
         $popup = $firstUnread ? [
             'title' => !empty($firstUnread['is_overdue']) ? 'Overdue Follow-up' : 'Follow-up Reminder',
             'message' => $firstUnread['title'] . ' — ' . $firstUnread['label']
@@ -78,13 +102,23 @@ class NotificationController extends Controller
             'link' => $firstUnread['url'],
             'type' => 'follow_up',
             'id' => $firstUnread['id'],
+            'lead_id' => $firstUnread['lead_id'] ?? null,
+            'lead_name' => $firstUnread['lead_name'] ?? null,
             'is_read' => false,
         ] : ($firstCrmUnread ? [
             'title' => $firstCrmUnread['title'],
             'message' => $firstCrmUnread['message'],
             'link' => $firstCrmUnread['link'],
             'type' => $firstCrmUnread['type'],
+            'is_approval' => (bool) ($firstCrmUnread['is_approval'] ?? false),
+            'status' => $firstCrmUnread['status'] ?? null,
+            'status_label' => $firstCrmUnread['status_label'] ?? null,
+            'ref_type' => $firstCrmUnread['ref_type'] ?? null,
+            'ref_id' => $firstCrmUnread['ref_id'] ?? null,
             'id' => $firstCrmUnread['id'],
+            'lead_id' => $firstCrmUnread['lead_id'] ?? null,
+            'lead_name' => $firstCrmUnread['lead_name'] ?? null,
+            'company_name' => $firstCrmUnread['company_name'] ?? null,
             'is_read' => false,
         ] : null);
 
@@ -93,8 +127,8 @@ class NotificationController extends Controller
             'message' => 'Notification popup fetched.',
             'data' => [
                 'title' => 'Notifications',
-                'subtitle' => $notificationFeed['unread_count'] > 0
-                    ? $notificationFeed['unread_count'] . ' unread notification' . ($notificationFeed['unread_count'] === 1 ? '' : 's')
+                'subtitle' => $crmUnread > 0
+                    ? $crmUnread . ' unread notification' . ($crmUnread === 1 ? '' : 's')
                         . ($counts['due'] > 0 ? ' · ' . $counts['due'] . ' due follow-ups' : '')
                     : ($counts['due'] > 0
                         ? ($counts['due'] . ' due · ' . $counts['overdue'] . ' overdue')
@@ -104,15 +138,102 @@ class NotificationController extends Controller
                 'notifications' => $notificationFeed['items'],
                 'notifications_by_module' => $notificationFeed['by_module'],
                 'notification_count' => $notificationFeed['unread_count'],
+                'chat_notifications' => $chatFeed['items'],
+                'chat_notification_count' => $chatFeed['unread_count'],
                 'popup' => $popup,
                 'show_popup' => $popup !== null,
-                'items' => array_slice($items, 0, 10),
-                'item' => array_slice($items, 0, 10), // alias for older clients
+                'items' => $item,
+                'item' => $item,
                 'list_url' => $payload['list_url'] ?? null,
                 'overdue_url' => $payload['overdue_url'] ?? null,
                 'today_url' => $payload['today_url'] ?? null,
             ],
         ]);
+    }
+
+    /**
+     * Build data.item / data.items: CRM notifications + follow-up reminders (whatever is showing).
+     */
+    protected function combinedItemList(array $followupItems, array $crmNotifications, array $chatNotifications = []): array
+    {
+        $crmRows = [];
+        foreach ($crmNotifications as $row) {
+            if (!is_array($row)) {
+                continue;
+            }
+            $crmRows[] = [
+                'id' => $row['id'] ?? null,
+                'type' => $row['type'] ?? 'general',
+                'module_key' => $row['module_key'] ?? null,
+                'is_approval' => (bool) ($row['is_approval'] ?? false),
+                'status' => $row['status'] ?? null,
+                'status_label' => $row['status_label'] ?? null,
+                'title' => $row['title'] ?? null,
+                'message' => $row['message'] ?? null,
+                'label' => $row['title'] ?? null,
+                'subtitle' => $row['message'] ?? null,
+                'meta' => $row['time_ago'] ?? null,
+                'link' => $row['link'] ?? null,
+                'url' => $row['link'] ?? null,
+                'ref_type' => $row['ref_type'] ?? null,
+                'ref_id' => $row['ref_id'] ?? null,
+                'lead_id' => $row['lead_id'] ?? null,
+                'lead_name' => $row['lead_name'] ?? null,
+                'company_name' => $row['company_name'] ?? null,
+                'is_read' => (bool) ($row['is_read'] ?? false),
+                'read_at' => $row['read_at'] ?? null,
+                'created_at' => $row['created_at'] ?? null,
+                'time_ago' => $row['time_ago'] ?? null,
+                'can_delete' => true,
+                'source' => 'crm',
+            ];
+        }
+
+        foreach ($chatNotifications as $row) {
+            if (!is_array($row)) {
+                continue;
+            }
+            $crmRows[] = [
+                'id' => $row['id'] ?? null,
+                'type' => 'chat_message',
+                'module_key' => 'chat',
+                'title' => $row['title'] ?? 'New CRM Chat Message',
+                'message' => $row['message'] ?? null,
+                'label' => $row['title'] ?? 'New CRM Chat Message',
+                'subtitle' => $row['message'] ?? null,
+                'meta' => $row['time_ago'] ?? null,
+                'link' => $row['link'] ?? null,
+                'url' => $row['link'] ?? null,
+                'ref_type' => 'chat',
+                'ref_id' => $row['chat_id'] ?? null,
+                'chat_id' => $row['chat_id'] ?? null,
+                'message_id' => $row['message_id'] ?? null,
+                'sender_name' => $row['sender_name'] ?? null,
+                'lead_id' => $row['lead_id'] ?? null,
+                'lead_name' => $row['lead_name'] ?? null,
+                'company_name' => $row['company_name'] ?? null,
+                'is_read' => false,
+                'read_at' => null,
+                'created_at' => $row['created_at'] ?? null,
+                'time_ago' => $row['time_ago'] ?? null,
+                'can_delete' => false,
+                'source' => 'chat',
+            ];
+        }
+
+        $fuRows = [];
+        foreach ($followupItems as $row) {
+            if (!is_array($row)) {
+                continue;
+            }
+            $row['source'] = 'follow_up';
+            $fuRows[] = $row;
+        }
+
+        // CRM + chat newest first (read or not), then follow-ups
+        usort($crmRows, static fn ($a, $b) => strcmp((string) ($b['created_at'] ?? ''), (string) ($a['created_at'] ?? '')));
+
+        return array_values(array_merge($crmRows, $fuRows));
     }
 
     /**
@@ -132,9 +253,25 @@ class NotificationController extends Controller
         }
 
         $notificationType = strtolower(trim((string) $request->input('notification_type', '')));
+        // source = "source" field of the item: crm | chat | follow_up
+        $source = strtolower(trim((string) $request->input('source', '')));
+        if ($source === 'chat') {
+            return $this->readChat($request);
+        }
+
         $notificationIds = $this->requestCrmNotificationIds($request);
+        if ($source === 'crm' && $notificationIds === []) {
+            $notificationIds = $this->idsFromRequest($request, 'id');
+        }
+        // No source sent: a bare id that is one of my CRM notifications means that notification.
+        if ($source === '' && $notificationIds === []) {
+            $notificationIds = $this->ownCrmNotificationIds($userId, $this->idsFromRequest($request, 'id'));
+            if ($notificationIds !== []) {
+                $source = 'crm';
+            }
+        }
         $crmUpdated = 0;
-        if ($notificationType === 'crm' || $notificationType === 'all' || $notificationIds !== []) {
+        if ($source === 'crm' || $notificationType === 'crm' || $notificationType === 'all' || $notificationIds !== []) {
             $crmUpdated = $this->markCrmNotificationsRead(
                 $userId,
                 $notificationIds,
@@ -143,7 +280,7 @@ class NotificationController extends Controller
         }
 
         $followupUpdated = 0;
-        if ($notificationType !== 'crm') {
+        if ($source !== 'crm' && $notificationType !== 'crm') {
             $this->applyOwnDataFilter($request);
             $payload = $this->followupPayload($request);
             $items = $this->formatItems($payload);
@@ -187,6 +324,62 @@ class NotificationController extends Controller
             'is_read' => true,
             'updated' => $crmUpdated + $followupUpdated,
         ]);
+    }
+
+    /** Mark chat(s) as read: chat_id / chat_ids / id. No id = all unread chats in the feed. */
+    protected function readChat(Request $request)
+    {
+        $chatIds = $this->idsFromRequest($request, 'chat_id', 'chat_ids', 'id');
+        if ($chatIds === []) {
+            $chatIds = collect($this->chatNotificationFeed()['items'])
+                ->pluck('chat_id')->map(fn ($id) => (int) $id)->filter()->unique()->values()->all();
+        }
+
+        $chat = app(WebChatController::class);
+        foreach ($chatIds as $chatId) {
+            $chat->markRead($chatId);
+        }
+
+        return response()->json([
+            'success' => true,
+            'message' => 'Notifications marked as read.',
+            'is_read' => true,
+            'updated' => count($chatIds),
+        ]);
+    }
+
+    /** Of these ids, the ones that are CRM notifications this user can see. */
+    protected function ownCrmNotificationIds(int $userId, array $ids): array
+    {
+        if ($ids === []) {
+            return [];
+        }
+
+        CrmNotification::ensureTable();
+        $query = CrmNotification::query()->whereIn('id', $ids);
+        if (!CrmPermissions::isAdminRole($this->crmUser()?->role)) {
+            $query->where('user_id', $userId);
+        }
+
+        return $query->pluck('id')->map(fn ($id) => (int) $id)->all();
+    }
+
+    /** First non-empty request key as a list of positive ints. */
+    protected function idsFromRequest(Request $request, string ...$keys): array
+    {
+        foreach ($keys as $key) {
+            $raw = $request->input($key);
+            if ($raw === null || $raw === '') {
+                continue;
+            }
+            if (!is_array($raw)) {
+                $raw = preg_split('/[\s,;]+/', (string) $raw) ?: [];
+            }
+
+            return array_values(array_unique(array_filter(array_map('intval', $raw), fn ($id) => $id > 0)));
+        }
+
+        return [];
     }
 
     /**
@@ -292,9 +485,7 @@ class NotificationController extends Controller
                 $query->where('user_id', $userId);
             }
 
-            $itemsQuery = (clone $query)
-                ->orderBy('is_read')
-                ->latest();
+            $itemsQuery = (clone $query)->latest();
             if (!$isAdmin) {
                 $itemsQuery->limit(50);
             }
@@ -302,6 +493,7 @@ class NotificationController extends Controller
                 ->get()
                 ->map(fn (CrmNotification $notification) => $notification->toApiArray())
                 ->all();
+            $items = $this->withLeadInfo($items);
 
             return [
                 'items' => $items,
@@ -319,6 +511,80 @@ class NotificationController extends Controller
 
             return ['items' => [], 'by_module' => [], 'unread_count' => 0];
         }
+    }
+
+    /** Unread CRM chat messages (same unread rule as the chat list). */
+    public function chatNotificationFeed(): array
+    {
+        try {
+            $items = app(WebChatController::class)->unreadNotificationItems(30);
+
+            return ['items' => $items, 'unread_count' => count($items)];
+        } catch (\Throwable $e) {
+            Log::warning('Could not load chat notifications for the API feed.', [
+                'user_id' => optional($this->crmUser())->id,
+                'error' => $e->getMessage(),
+            ]);
+
+            return ['items' => [], 'unread_count' => 0];
+        }
+    }
+
+    /** Add lead_id, lead_name, company_name to CRM notifications (lead / quotation / deal refs). */
+    public function withLeadInfo(array $items): array
+    {
+        $leadIds = [];
+        $quoteIds = [];
+        foreach ($items as $row) {
+            $refId = (int) ($row['ref_id'] ?? 0);
+            if ($refId <= 0) {
+                continue;
+            }
+            $refType = strtolower((string) ($row['ref_type'] ?? ''));
+            if ($refType === 'lead') {
+                $leadIds[] = $refId;
+            } elseif (in_array($refType, ['quotation', 'deal'], true)) {
+                $quoteIds[] = $refId;
+            }
+        }
+
+        $quotes = $quoteIds === []
+            ? collect()
+            : Quotation::query()->whereIn('id', array_unique($quoteIds))
+                ->get(['id', 'lead_id', 'name', 'company_name'])->keyBy('id');
+        $leadIds = array_merge($leadIds, $quotes->pluck('lead_id')->filter()->all());
+        $leads = $leadIds === []
+            ? collect()
+            : Lead::query()->whereIn('id', array_unique($leadIds))
+                ->get(['id', 'name', 'company_name'])->keyBy('id');
+
+        foreach ($items as &$row) {
+            $refId = (int) ($row['ref_id'] ?? 0);
+            $refType = strtolower((string) ($row['ref_type'] ?? ''));
+            $leadId = null;
+            $leadName = null;
+            $company = null;
+
+            if ($refType === 'lead' && $refId > 0) {
+                $lead = $leads->get($refId);
+                $leadId = $lead ? (int) $lead->id : $refId;
+                $leadName = $lead->name ?? null;
+                $company = $lead->company_name ?? null;
+            } elseif (in_array($refType, ['quotation', 'deal'], true) && $refId > 0) {
+                $quote = $quotes->get($refId);
+                $lead = $quote && $quote->lead_id ? $leads->get($quote->lead_id) : null;
+                $leadId = $quote && $quote->lead_id ? (int) $quote->lead_id : null;
+                $leadName = ($lead->name ?? null) ?: ($quote->name ?? null);
+                $company = ($lead->company_name ?? null) ?: ($quote->company_name ?? null);
+            }
+
+            $row['lead_id'] = $leadId;
+            $row['lead_name'] = $leadName ?: null;
+            $row['company_name'] = $company ?: null;
+        }
+        unset($row);
+
+        return $items;
     }
 
     protected function requestCrmNotificationIds(Request $request): array
@@ -402,6 +668,9 @@ class NotificationController extends Controller
             $rows[] = [
                 'id' => $id,
                 'type' => 'follow_up',
+                'lead_id' => $id,
+                'lead_name' => trim((string) ($item['name'] ?? '')) ?: null,
+                'company_name' => trim((string) ($item['company_name'] ?? '')) ?: null,
                 'title' => $title,
                 'label' => $label,
                 'lead_status' => $status !== '' ? $status : null,

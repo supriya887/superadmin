@@ -2507,10 +2507,7 @@ class PartnerCustomerController extends Controller
                     'days_left' => $daysLeft,
                     'expiry_status' => $expiryStatus,
                     'view_url' => route('superadmin.renewals.partner', ['partner_id' => Crypt::encrypt($partnerId)]),
-                    'renew_url' => route('superadmin.b2b_partners.customers.renew', [
-                        'partner_id' => Crypt::encrypt($partnerId),
-                        'customer_id' => Crypt::encrypt((int) $customer->id),
-                    ]),
+                    'renew_url' => route('superadmin.orders.details', $order->id),
                 ]);
             }
         }

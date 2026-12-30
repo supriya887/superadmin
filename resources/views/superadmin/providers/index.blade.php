@@ -1,98 +1,72 @@
 @extends('superadmin.layouts.app')
 
 @section('content')
-<style>
-    .mobile-plan-badge{
-        position: absolute;
-    right: 44%;
-    /* top: -9px; */
-    z-index: 6;
-    /* min-width: 52px; */
-    height: 24px;
-    border-radius: 24px;
-    padding: 0 8px;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    font-size: 11px;
-    font-weight: 600;
-    color: #fff;
-    background: #0b56b6;
-    }
-</style>
-    <div class="providers-page mt-4">
-        <div class="card providers-card">
-            <div class="card-header providers-card__header">
-                <h3 class="providers-card__title mb-0">{{ $pageTitle }}</h3>
-                <a href="{{ route('superadmin.providers.form') }}" class="btn btn-primary providers-card__add-btn">Add New
-                    Provider</a>
+    <div class="page-header">
+        <div class="">
+            <div class="breadcrumb welcome-text">
+                <p><a href="{{ route('superadmin.dashboard') }}">Dashboard</a><span>/</span> <span>Master</span></p>
             </div>
+            <h2>Provider</h2>
         </div>
-        {{-- <div class="card providers-card"> --}}
-            {{-- <div class="card-body providers-card__body"> --}}
-                <div class="row g-3 providers-grid mt-1">
-                    @foreach ($providers as $provider)
-                        @php
-                            if ($provider->has_variant == 'yes') {
-                                $url = url('superadmin/providers-variants', $provider->id);
-                            } else {
-                                $url = url('superadmin/plans/' . $provider->id . '/0');
-                            }
+        <a href="{{ route('superadmin.providers.form') }}" class="add-credit-btn">
+            <i data-lucide="plus"></i>
+            Add New Provider
+        </a>
+    </div>
 
-                            $logoFile = basename(str_replace('\\', '/', trim((string) ($provider->logo ?? ''))));
-                            $logoUrl = $logoFile !== ''
-                                ? route('superadmin.providers.logo', ['filename' => $logoFile])
-                                : '';
-                        @endphp
-                        <div class="col-12 col-sm-6 col-lg-4">
-                            <div class="provider-card" data-provider-id="{{ $provider->id }}"
-                                onclick="window.location.href='{{ $url }}'">
-                                <div class="action-dropdown dropdown" onclick="event.stopPropagation();">
-                                    <button class="btn dropdown-toggle" type="button"
-                                        id="dropdownMenuButton{{ $provider->id }}" data-bs-toggle="dropdown"
-                                        aria-expanded="false">
-                                        <i class="ti ti-dots-vertical"></i>
-                                    </button>
-                                    <ul class="dropdown-menu dropdown-menu-end"
-                                        aria-labelledby="dropdownMenuButton{{ $provider->id }}">
-                                        <li><a class="dropdown-item"
-                                                href="{{ url('superadmin/providers', $provider->id) }}">Edit Provider</a>
-                                        </li>
-                                        {{-- <li><a class="dropdown-item" href="{{ url('superadmin/providers-variants', $provider->id) }}">Variants</a></li> --}}
-                                        {{-- <li><a class="dropdown-item" href="{{ $url }}">Plans</a></li> --}}
-                                    </ul>
-                                </div>
-                                @if($logoUrl !== '')
-                                    <img src="{{ $logoUrl }}" alt="{{ $provider->name }} Logo">
-                                @endif
-                                <h3>{{ $provider->name }}</h3>
+    <section class="provider-section">
+        <div class="provider-grid">
+            @foreach ($providers as $provider)
+                @php
+                    $viewPlanUrl =
+                        $provider->has_variant == 'yes'
+                            ? url('superadmin/providers-variants', $provider->id)
+                            : url('superadmin/plans/' . $provider->id . '/0');
 
-                                @php
-                                    $statusRaw = $provider->status;
-                                    $isActive = in_array($statusRaw, [1, '1', 'active', 'Active', 'enabled', 'Enabled'], true);
-                                @endphp
-                                
+                    $editProviderUrl = url('superadmin/providers', $provider->id);
 
-                                <p class="provider-card__description text-muted mb-0 mt-3 ">
-                                    {{ \Illuminate\Support\Str::limit((string) ($provider->description ?? '-'), 90) }}
-                                </p>
-                                <div class="mt-3">
-                                    <span class="mobile-plan-badge">
-                                        {{ $isActive ? 'Active' : 'Inactive' }}
-                                    </span>
-                                </div>
-                            </div>
-                        </div>
-                    @endforeach
+                    $logoFile = basename(str_replace('\\', '/', trim((string) ($provider->logo ?? ''))));
+                    if ($logoFile !== '') {
+                        $logoUrl = route('superadmin.providers.logo', ['filename' => $logoFile]);
+                    } else {
+                        $slug = strtolower(trim((string) ($provider->slug ?? '')));
+                        $logoUrl = match (true) {
+                            str_contains($slug, 'google') => asset('superadmin/images/new/google.png'),
+                            str_contains($slug, 'microsoft') => asset('superadmin/images/new/microsoft-solutions.png'),
+                            default => asset('superadmin/images/new/tizzy-mail.png'),
+                        };
+                    }
+
+                    $statusRaw = $provider->status;
+                    $isActive = in_array($statusRaw, [1, '1', 'active', 'Active', 'enabled', 'Enabled'], true);
+                @endphp
+
+                <div class="provider-card" data-provider-id="{{ $provider->id }}">
+                    <span class="provider-status {{ $isActive ? '' : 'inactive' }}">
+                        {{ $isActive ? 'Active' : 'Inactive' }}
+                    </span>
+
+                    <div class="provider-logo">
+                        <img src="{{ $logoUrl }}" alt="{{ $provider->name }}">
+                    </div>
+
+                    <h3>{{ $provider->name }}</h3>
+
+                    <p>
+                        {{ \Illuminate\Support\Str::limit((string) ($provider->description ?? '-'), 90) }}
+                    </p>
+
+                    <div class="provider-actions">
+                        <a href="{{ $editProviderUrl }}" class="edit-provider-btn">
+                            Edit Provider
+                        </a>
+
+                        <a href="{{ $viewPlanUrl }}" class="view-plan-btn">
+                            View Plan
+                        </a>
+                    </div>
                 </div>
-            </div>
+            @endforeach
         </div>
-    </div>
-
-    <div class="loading-overlay" id="loadingOverlay">
-        <div class="spinner"></div>
-    </div>
-    </div>
-
-    <script></script>
-@endsection 
+    </section>
+@endsection

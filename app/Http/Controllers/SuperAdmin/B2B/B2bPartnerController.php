@@ -310,191 +310,139 @@ class B2bPartnerController extends Controller
     }
 
     public function partner_validation(Request $request)
-    {
-        $partnerId = $request->input('id');
+{
+    $partnerId = $request->input('id');
 
-        if ($partnerId) {
-            $rules = [
-                'name' => 'required|string|max:255',
-                'email' => 'required|string|email|max:255|unique:pgsql_auth.partners,email,' . $partnerId,
-                'mobile' => 'required|digits:10',
-                'aadhaar_mandatory' => 'required|in:yes,no',
-                'partner_discount_type' => 'nullable|in:market_value,distributor',
-                'credit_limit' => 'nullable|numeric|min:0',
-            ];
-        } else {
-            $rules = [
-                'name' => 'required|string|max:255',
-                'email' => 'required|string|email|max:255|unique:pgsql_auth.partners,email',
-                'mobile' => 'required|digits:10',
-                'gstin' => 'required|string|max:15|unique:pgsql_auth.partners,gstin',
-                'company_name' => 'required|string|max:255',
-                'company_address' => 'required|string|max:500',
-                'country' => 'required|string|max:255',
-                'state' => 'required|string|max:255',
-                'city' => 'nullable|string|max:255',
-                'postcode' => 'required|string|max:10',
-                'pan_no' => 'nullable|string|max:20',
-                'legal_name' => 'nullable|string|max:255',
-                'trade_name' => 'nullable|string|max:255',
-                'address' => 'nullable|string|max:1000',
-                'pincode' => 'nullable|string|max:20',
-                'gst_status' => 'nullable|string|max:100',
-                'last_updated' => 'nullable|date',
-                'constitution' => 'nullable|string|max:255',
-                'registration_date' => 'nullable|date',
-                'nature_of_business' => 'nullable|string|max:2000',
-                'credit_limit' => 'required|numeric|min:0',
-                'status2' => 'nullable|in:0,1',
-                'aadhaar_mandatory' => 'required|in:yes,no',
-                'partner_discount_type' => 'required|in:market_value,distributor',
-            ];
-        }
-
-        $validator = Validator::make($request->all(), $rules);
-
-        if ($validator->fails()) {
-            return response()->json(['error' => true, 'messages' => $validator->errors()->toArray()]);
-        }
-
-        DB::beginTransaction();
-        try {
-            if ($partnerId) {
-                $partner = Partner::find($partnerId);
-                if (!$partner) {
-                    return response()->json(['error' => true, 'message' => 'Partner not found!'], 404);
-                }
-
-                $newCreditLimit = round((float) $request->input('credit_limit'), 2);
-                $used = $this->creditUsedForPartner((int) $partner->id);
-                if ($newCreditLimit + 0.005 < $used) {
-                    return response()->json([
-                        'error' => true,
-                        'messages' => [
-                            'credit_limit' => [
-                                'Credit allocation cannot be less than consumed amount (₹' . number_format($used, 2) . ').',
-                            ],
-                        ],
-                    ]);
-                }
-
-                $partner->name = format_display_name($request->name, '');
-                $partner->email = strtolower(trim((string) $request->email));
-                $partner->mobile = $request->mobile;
-                $partner->aadhaar_mandatory = $request->aadhaar_mandatory === 'yes' ? 'yes' : 'no';
-                $partnerSchema = \Illuminate\Support\Facades\Schema::connection($partner->getConnectionName());
-                if ($partnerSchema->hasColumn('partners', 'partner_discount_type')) {
-                    $partner->partner_discount_type = \App\Support\PartnerDiscountType::normalize($request->input('partner_discount_type'));
-                }
-                if ($partnerSchema->hasColumn('partners', 'credit_limit')) {
-                    $oldLimit = round((float) ($partner->credit_limit ?? 0), 2);
-                    $partner->credit_limit = $newCreditLimit;
-                    $partner->save();
-                    if (abs($newCreditLimit - $oldLimit) >= 0.01) {
-                        try {
-                            PartnerCreditService::recordCreditLimitLedgerDelta(
-                                (int) $partner->id,
-                                $oldLimit,
-                                $newCreditLimit,
-                                'Credit allocation updated from partner edit'
-                            );
-                        } catch (\Throwable $e) {
-                            Log::warning('partner_edit_credit_limit_ledger_failed', [
-                                'partner_id' => (int) $partner->id,
-                                'error' => $e->getMessage(),
-                            ]);
-                        }
-                    }
-                } else {
-                    $partner->save();
-                }
-
-                $this->syncPartnerOrderPoSignRequired((int) $partner->id, $partner->aadhaar_mandatory);
-
-                $message = 'Partner updated successfully!';
-            } else {
-                // Partners added by super admin should be auto-approved.
-                $partnerStatus = 'approved';
-
-                $normalizeDate = function ($value) {
-                    $value = trim((string) $value);
-                    if ($value === '') {
-                        return null;
-                    }
-                    try {
-                        return \Carbon\Carbon::parse($value)->format('Y-m-d');
-                    } catch (\Throwable $e) {
-                        return null;
-                    }
-                };
-
-                $natureOfBusiness = $request->nature_of_business;
-                if (is_array($natureOfBusiness)) {
-                    $natureOfBusiness = implode(', ', array_filter($natureOfBusiness));
-                }
-
-                $creditAllocation = round((float) $request->input('credit_limit'), 2);
-
-                $createPayload = [
-                    'name' => format_display_name($request->name, ''),
-                    'email' => strtolower(trim((string) $request->email)),
-                    'mobile' => $request->mobile,
-                    'password' => Hash::make(Str::random(32)),
-                    'gstin' => strtoupper((string) $request->gstin),
-                    'pan_no' => strtoupper((string) $request->pan_no),
-                    'company_name' => format_display_name($request->company_name, ''),
-                    'company_address' => format_display_name($request->company_address, ''),
-                    'country' => format_display_name($request->country, ''),
-                    'state' => format_display_name($request->state, ''),
-                    'city' => format_display_name($request->city, ''),
-                    'postcode' => $request->postcode,
-                    // Save GST-derived fields with sensible fallbacks.
-                    'legal_name' => format_display_name($request->legal_name ?: $request->company_name, ''),
-                    'trade_name' => format_display_name($request->trade_name ?: $request->company_name, ''),
-                    'address' => format_display_name($request->address ?: $request->company_address, ''),
-                    'pincode' => $request->pincode ?: $request->postcode,
-                    'gst_status' => $request->gst_status,
-                    'last_updated' => $normalizeDate($request->last_updated),
-                    'constitution' => $request->constitution,
-                    'registration_date' => $normalizeDate($request->registration_date),
-                    'nature_of_business' => $natureOfBusiness,
-                    'credit_limit' => $creditAllocation,
-                    'wallet_balance' => 0,
-                    'status' => $partnerStatus,
-                    'aadhaar_mandatory' => $request->aadhaar_mandatory === 'yes' ? 'yes' : 'no',
-                    'partner_discount_type' => \App\Support\PartnerDiscountType::normalize($request->input('partner_discount_type')),
-                ];
-
-                $createPayload['approveby'] = session('userId');
-                $createPayload['approve_datetime'] = now();
-
-                $partner = Partner::create($createPayload);
-
-                try {
-                    if ($creditAllocation > 0.005) {
-                        PartnerCreditService::recordCreditLimitLedgerDelta(
-                            (int) $partner->id,
-                            0.0,
-                            $creditAllocation,
-                            'Initial credit allocation on partner create'
-                        );
-                    }
-                } catch (\Throwable $e) {
-                    Log::warning('partner_create_credit_limit_ledger_failed', [
-                        'partner_id' => (int) $partner->id,
-                        'error' => $e->getMessage(),
-                    ]);
-                }
-
-                $message = 'Partner created successfully!';
-            }
-            DB::commit();
-            return response()->json(['success' => $message, 'redirect' => url('superadmin/b2b-partners-list')]);
-        } catch (\Exception $e) {
-            DB::rollBack();
-            return response()->json(['error' => true, 'message' => 'Failed to process partner: ' . $e->getMessage()], 500);
-        }
+    if ($partnerId) {
+        $rules = [
+            'name' => 'required|string|max:255',
+            'email' => 'required|string|email|max:255|unique:pgsql_auth.partners,email,' . $partnerId,
+            'mobile' => 'required|digits:10',
+            'aadhaar_mandatory' => 'required|in:yes,no',
+            'partner_discount_type' => 'nullable|in:market_value,distributor',
+        ];
+    } else {
+        $rules = [
+            'name' => 'required|string|max:255',
+            'email' => 'required|string|email|max:255|unique:pgsql_auth.partners,email',
+            'mobile' => 'required|digits:10',
+            'gstin' => 'required|string|max:15|unique:pgsql_auth.partners,gstin',
+            'company_name' => 'required|string|max:255',
+            'company_address' => 'required|string|max:500',
+            'country' => 'required|string|max:255',
+            'state' => 'required|string|max:255',
+            'city' => 'nullable|string|max:255',
+            'postcode' => 'required|string|max:10',
+            'pan_no' => 'nullable|string|max:20',
+            'legal_name' => 'nullable|string|max:255',
+            'trade_name' => 'nullable|string|max:255',
+            'address' => 'nullable|string|max:1000',
+            'pincode' => 'nullable|string|max:20',
+            'gst_status' => 'nullable|string|max:100',
+            'last_updated' => 'nullable|date',
+            'constitution' => 'nullable|string|max:255',
+            'registration_date' => 'nullable|date',
+            'nature_of_business' => 'nullable|string|max:2000',
+            'status2' => 'nullable|in:0,1',
+            'aadhaar_mandatory' => 'required|in:yes,no',
+            'partner_discount_type' => 'required|in:market_value,distributor',
+        ];
     }
+
+    $validator = Validator::make($request->all(), $rules);
+
+    if ($validator->fails()) {
+        return response()->json(['error' => true, 'messages' => $validator->errors()->toArray()]);
+    }
+
+    DB::beginTransaction();
+    try {
+        if ($partnerId) {
+            $partner = Partner::find($partnerId);
+            if (!$partner) {
+                return response()->json(['error' => true, 'message' => 'Partner not found!'], 404);
+            }
+
+            $partner->name = format_display_name($request->name, '');
+            $partner->email = strtolower(trim((string) $request->email));
+            $partner->mobile = $request->mobile;
+            $partner->aadhaar_mandatory = $request->aadhaar_mandatory === 'yes' ? 'yes' : 'no';
+
+            $partnerSchema = \Illuminate\Support\Facades\Schema::connection($partner->getConnectionName());
+            if ($partnerSchema->hasColumn('partners', 'partner_discount_type')) {
+                $partner->partner_discount_type = \App\Support\PartnerDiscountType::normalize($request->input('partner_discount_type'));
+            }
+
+            $partner->save();
+
+            $this->syncPartnerOrderPoSignRequired((int) $partner->id, $partner->aadhaar_mandatory);
+
+            $message = 'Partner updated successfully!';
+        } else {
+            // Partners added by super admin should be auto-approved.
+            $partnerStatus = 'approved';
+
+            $normalizeDate = function ($value) {
+                $value = trim((string) $value);
+                if ($value === '') {
+                    return null;
+                }
+                try {
+                    return \Carbon\Carbon::parse($value)->format('Y-m-d');
+                } catch (\Throwable $e) {
+                    return null;
+                }
+            };
+
+            $natureOfBusiness = $request->nature_of_business;
+            if (is_array($natureOfBusiness)) {
+                $natureOfBusiness = implode(', ', array_filter($natureOfBusiness));
+            }
+
+            $createPayload = [
+                'name' => format_display_name($request->name, ''),
+                'email' => strtolower(trim((string) $request->email)),
+                'mobile' => $request->mobile,
+                'password' => Hash::make(Str::random(32)),
+                'gstin' => strtoupper((string) $request->gstin),
+                'pan_no' => strtoupper((string) $request->pan_no),
+                'company_name' => format_display_name($request->company_name, ''),
+                'company_address' => format_display_name($request->company_address, ''),
+                'country' => format_display_name($request->country, ''),
+                'state' => format_display_name($request->state, ''),
+                'city' => format_display_name($request->city, ''),
+                'postcode' => $request->postcode,
+                // Save GST-derived fields with sensible fallbacks.
+                'legal_name' => format_display_name($request->legal_name ?: $request->company_name, ''),
+                'trade_name' => format_display_name($request->trade_name ?: $request->company_name, ''),
+                'address' => format_display_name($request->address ?: $request->company_address, ''),
+                'pincode' => $request->pincode ?: $request->postcode,
+                'gst_status' => $request->gst_status,
+                'last_updated' => $normalizeDate($request->last_updated),
+                'constitution' => $request->constitution,
+                'registration_date' => $normalizeDate($request->registration_date),
+                'nature_of_business' => $natureOfBusiness,
+                'wallet_balance' => 0,
+                'status' => $partnerStatus,
+                'aadhaar_mandatory' => $request->aadhaar_mandatory === 'yes' ? 'yes' : 'no',
+                'partner_discount_type' => \App\Support\PartnerDiscountType::normalize($request->input('partner_discount_type')),
+            ];
+
+            $createPayload['approveby'] = session('userId');
+            $createPayload['approve_datetime'] = now();
+
+            $partner = Partner::create($createPayload);
+
+            $message = 'Partner created successfully!';
+        }
+        DB::commit();
+        return response()->json(['success' => $message, 'redirect' => url('superadmin/b2b-partners-list')]);
+    } catch (\Exception $e) {
+        DB::rollBack();
+        return response()->json(['error' => true, 'message' => 'Failed to process partner: ' . $e->getMessage()], 500);
+    }
+}
+
 
     public function walletStatement(Request $request, int $id)
     {

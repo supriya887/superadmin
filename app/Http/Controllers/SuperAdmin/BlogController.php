@@ -95,10 +95,10 @@ class BlogController extends Controller
         }
 
         if ($request->hasFile('featured_image')) {
-            if ($blog->featured_image && Storage::disk('public')->exists($blog->featured_image)) {
-                Storage::disk('public')->delete($blog->featured_image);
+            if ($blog->featured_image) {
+                \App\Support\S3File::delete($blog->featured_image);
             }
-            $blog->featured_image = $request->file('featured_image')->store('blogs', 'public');
+            $blog->featured_image = \App\Support\S3File::putFile('blogs', $request->file('featured_image'));
         }
 
         $blog->save();
@@ -117,8 +117,8 @@ class BlogController extends Controller
     {
         $blog = Blog::findOrFail($id);
 
-        if ($blog->featured_image && Storage::disk('public')->exists($blog->featured_image)) {
-            Storage::disk('public')->delete($blog->featured_image);
+        if ($blog->featured_image) {
+            \App\Support\S3File::delete($blog->featured_image);
         }
 
         $blog->delete();

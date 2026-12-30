@@ -27,9 +27,9 @@ class RenewalController extends WebRenewalController
         ]);
     }
 
-    public function show(string $type, int $id)
+    public function show(int $id)
     {
-        $data = parent::show($type, $id)->getData();
+        $data = parent::show($id)->getData();
 
         return response()->json([
             'success' => true,

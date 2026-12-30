@@ -35,10 +35,12 @@ class LoginController extends Controller
         if ($validator->fails()) {
             $error = $validator->errors();
             return response()->json([
-                'success' => false,
-                'error'   => true,
-                'message' => $error->first(),
-                'data'    => null,
+                'success'  => false,
+                'error'    => true,
+                'username' => $error->first('username'),
+                'password' => $error->first('password'),
+                'message'  => $error->first(),
+                'data'     => null,
             ]);
         }
 

@@ -50,11 +50,11 @@
     style="background: #ffffff; border: 1px solid #edf2f7; border-radius: 14px; padding: 22px 24px; box-shadow: 0 1px 4px rgba(0,0,0,0.02);">
     <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 18px;">
         <p style="margin: 0; font-size: 13px; color: #475569;">
-            Showing <strong>{{ count($items) > 0 ? '1 - ' . count($items) : '0' }}</strong> from <strong>{{ $totalSourcesCount }}</strong> Sources
+            Showing <strong data-search-range>{{ count($items) > 0 ? '1 - ' . count($items) : '0' }}</strong> from <strong data-search-total>{{ $totalSourcesCount }}</strong> Sources
         </p>
         <form method="GET" action="{{ route('crm.lead-sources.index') }}" style="margin: 0;">
             <div style="position: relative; width: 230px;">
-                <input type="text" name="search" value="{{ request('search') }}" placeholder="Search sources"
+                <input type="text" name="search" value="{{ request('search') }}" placeholder="Search sources" data-crm-settings-search
                     style="width: 100%; border: 1px solid #e2e8f0; border-radius: 20px; padding: 7px 36px 7px 16px; font-size: 12.5px; outline: none; box-sizing: border-box; color: #1e293b;">
                 <i data-lucide="search"
                     style="position: absolute; right: 12px; top: 50%; transform: translateY(-50%); width: 15px; height: 15px; color: #94a3b8; pointer-events: none;"></i>
@@ -129,7 +129,7 @@
                     </td>
                 </tr>
             @empty
-                <tr>
+                <tr data-search-empty-row>
                     <td colspan="5" style="text-align: center; padding: 36px; color: #94a3b8; font-size: 13px;">
                         No lead sources found. Click "Add Leads Sources" to create one.
                     </td>

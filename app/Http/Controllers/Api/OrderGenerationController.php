@@ -305,7 +305,9 @@ class OrderGenerationController extends Controller
             $draftPo = $this->orderPoDetails->newQuery()->where('order_id', $existingDraftId)->first();
 
             $existingPoLink = $draftPo?->po_document_url ?? null;
-            $existingPoMasked = $draftPo?->po_document_url_for_user ?? $draftPo?->po_masked_document_url ?? ($existingPoLink ? str_replace('.pdf', '-masked.pdf', $existingPoLink) : null);
+            $existingPoMasked = $draftPo?->po_document_url_for_user
+                ?? $draftPo?->po_masked_document_url
+                ?? ($existingPoLink ? \App\Support\S3File::maskedPoKey($existingPoLink) : null);
             $existingPoNumber = $this->cleanPoNumberDisplay((string) ($draftPo?->po_number ?? ''));
 
             return response()->json([
@@ -611,7 +613,9 @@ class OrderGenerationController extends Controller
         }
 
         if (empty($poLinkForUser) && !empty($poLink)) {
-            $poLinkForUser = str_replace('.pdf', '-masked.pdf', $poLink);
+            $poLinkForUser = $this->normalizePartnerPoUrl(
+                \App\Support\S3File::maskedPoKey($poLink)
+            );
         }
 
         $resolvedDomain = $this->resolveDomainNameForOrder($order, $cartId) ?: (string) ($domainName ?? '');
@@ -3117,14 +3121,23 @@ class OrderGenerationController extends Controller
                 return ['ok' => false, 'error' => 'Could not generate PO PDF. Check dompdf/GD extensions and storage permissions.'];
             }
 
-            $publicUrl = (string) $stored['public_url'];
+            $storageKey = (string) ($stored['relative_path'] ?? $stored['storage_key'] ?? '');
+            if ($storageKey === '') {
+                $storageKey = \App\Support\S3File::storageKey((string) ($stored['public_url'] ?? '')) ?: '';
+            }
+            $publicUrl = (string) ($stored['public_url'] ?? $this->normalizePartnerPoUrl($storageKey) ?? '');
             $poNumber = trim((string) ($stored['po_number'] ?? $poNumber));
 
             // Generate masked PO PDF for user sharing (sensitive details masked with 'XXXX')
             $storedMasked = $billing->saveOrderPoPdfDocument($orderId, true);
+            $maskedKey = (string) ($storedMasked['relative_path'] ?? $storedMasked['storage_key'] ?? '');
             $poLinkForUser = !empty($storedMasked['public_url'])
                 ? (string) $storedMasked['public_url']
-                : str_replace('.pdf', '-masked.pdf', $publicUrl);
+                : ($this->normalizePartnerPoUrl(
+                    $maskedKey !== ''
+                        ? $maskedKey
+                        : ($storageKey !== '' ? \App\Support\S3File::maskedPoKey($storageKey) : '')
+                ) ?? '');
 
             // PDF ready = PO step done. No Aadhaar needed → journey complete (placed).
             if ($aadhaarVerified || !$signRequired) {
@@ -3135,16 +3148,17 @@ class OrderGenerationController extends Controller
 
             $poUpdate = [
                 'po_number' => $poNumber,
-                'po_document_url' => $publicUrl,
-                'po_document_url_for_user' => $poLinkForUser,
-                'po_masked_document_url' => $poLinkForUser,
+                // Durable S3 object keys in DB; APIs resolve to signed AWS URLs on read.
+                'po_document_url' => $storageKey !== '' ? $storageKey : $publicUrl,
+                'po_document_url_for_user' => $maskedKey !== '' ? $maskedKey : $poLinkForUser,
+                'po_masked_document_url' => $maskedKey !== '' ? $maskedKey : $poLinkForUser,
                 'journey_status' => $journeyStatus,
                 'po_mode' => 'generated',
                 'updated_at' => now(),
             ];
             if ($aadhaarVerified || !$signRequired) {
                 $poUpdate['status'] = 'active';
-                $poUpdate['final_po_link'] = $publicUrl;
+                $poUpdate['final_po_link'] = $storageKey !== '' ? $storageKey : $publicUrl;
                 $poUpdate['sign_required'] = $signRequired ? 'yes' : 'no';
             } else {
                 $poUpdate['status'] = 'processing';
@@ -3168,7 +3182,7 @@ class OrderGenerationController extends Controller
             }
 
             $this->orders->newQuery()->whereKey($orderId)->update([
-                'po_document_url' => $publicUrl,
+                'po_document_url' => $storageKey !== '' ? $storageKey : $publicUrl,
             ]);
 
             // Stamp multi-plan lines onto order_po_details.po_items / items.
@@ -4933,6 +4947,20 @@ class OrderGenerationController extends Controller
     }
 
     /**
+     * Partner portal only allows APP_URL/storage/... (rejects amazonaws.com).
+     * S3 still stores the PDF; /storage/{path} streams it.
+     */
+    protected function normalizePartnerPoUrl(null|string $url): ?string
+    {
+        $url = trim((string) $url);
+        if ($url === '') {
+            return null;
+        }
+
+        return \App\Support\S3File::appUrl($url) ?: \App\Support\S3File::url($url) ?: $url;
+    }
+
+    /**
      * @param  array<string, mixed>  $summary
      */
     protected function persistUpgradeOrderItem(
@@ -5356,17 +5384,19 @@ class OrderGenerationController extends Controller
             $requestedPoMode = app(\App\Services\OrderPoDocumentService::class)
                 ->normalizeMode((string) ($extra['po_mode'] ?? 'generated'));
             $poResult = $this->createCartPoWithoutOrder($cartId, true, $requestedPoMode);
-            $poLink = $poResult['po_link'] ?? null;
-            $poLinkForUser = $poResult['po_link_for_user'] ?? null;
+            $poLink = $this->normalizePartnerPoUrl($poResult['po_link'] ?? null);
+            $poLinkForUser = $this->normalizePartnerPoUrl($poResult['po_link_for_user'] ?? null);
             $poNumber = $poResult['po_number'] ?? null;
             $poError = $poResult['error'] ?? null;
 
             if (empty($poLinkForUser)) {
                 $meta = app(PartnerCartService::class)->getCartPoMeta($cartId);
-                $poLinkForUser = $meta['po_masked_document_url'] ?? null;
+                $poLinkForUser = $this->normalizePartnerPoUrl($meta['po_masked_document_url'] ?? null);
             }
             if (empty($poLinkForUser) && !empty($poLink)) {
-                $poLinkForUser = str_replace('.pdf', '-masked.pdf', $poLink);
+                $poLinkForUser = $this->normalizePartnerPoUrl(
+                    \App\Support\S3File::maskedPoKey($poLink)
+                );
             }
 
             $cartRow = $this->carts->newQuery()->whereKey($cartId)->first();
@@ -5600,9 +5630,10 @@ class OrderGenerationController extends Controller
         ) {
             return [
                 'ok' => true,
-                'po_link' => (string) $existing['po_link'],
-
-                'po_link_for_user' => (string) ($existing['po_masked_document_url'] ?? $existing['po_link']),
+                'po_link' => $this->normalizePartnerPoUrl((string) $existing['po_link']),
+                'po_link_for_user' => $this->normalizePartnerPoUrl(
+                    (string) ($existing['po_masked_document_url'] ?? $existing['po_link'])
+                ),
                 'po_number' => (string) ($existing['po_number'] ?? ''),
                 'error' => null,
             ];
@@ -5619,12 +5650,13 @@ class OrderGenerationController extends Controller
         ) {
             $existingMasked = !empty($existing['po_masked_document_url'])
                 ? (string) $existing['po_masked_document_url']
-                : (Cache::get('cart_po_masked_link_' . $cartId) ?: str_replace('.pdf', '-masked.pdf', (string) $existing['po_link']));
+                : (Cache::get('cart_po_masked_link_' . $cartId)
+                    ?: \App\Support\S3File::maskedPoKey((string) $existing['po_link']));
 
             return [
                 'ok' => true,
-                'po_link' => (string) $existing['po_link'],
-                'po_link_for_user' => $existingMasked,
+                'po_link' => $this->normalizePartnerPoUrl((string) $existing['po_link']),
+                'po_link_for_user' => $this->normalizePartnerPoUrl($existingMasked),
                 'po_number' => (string) ($existing['po_number'] ?? ''),
                 'error' => null,
             ];
@@ -5643,21 +5675,36 @@ class OrderGenerationController extends Controller
                 ];
             }
 
-            $poLink = (string) $stored['public_url'];
+            $storageKey = (string) ($stored['relative_path'] ?? $stored['storage_key'] ?? '');
+            $poLink = $this->normalizePartnerPoUrl(
+                $storageKey !== '' ? $storageKey : (string) ($stored['public_url'] ?? '')
+            ) ?? '';
             $poNumber = (string) ($stored['po_number'] ?? '');
 
             // Masked PO generation
             $storedMasked = $billing->saveCartPoPdfDocument($cartId, true);
-            $poLinkForUser = !empty($storedMasked['public_url'])
-                ? (string) $storedMasked['public_url']
-                : str_replace('.pdf', '-masked.pdf', $poLink);
+            $maskedKey = (string) ($storedMasked['relative_path'] ?? $storedMasked['storage_key'] ?? '');
+            $poLinkForUser = $this->normalizePartnerPoUrl(
+                $maskedKey !== ''
+                    ? $maskedKey
+                    : (!empty($storedMasked['public_url'])
+                        ? (string) $storedMasked['public_url']
+                        : ($storageKey !== '' ? \App\Support\S3File::maskedPoKey($storageKey) : ''))
+            ) ?? '';
 
-            $cartService->saveCartPoMeta($cartId, $poLink, $poNumber, 'generated', $poLinkForUser);
+            // Cache durable S3 keys (not signed URLs).
+            $cartService->saveCartPoMeta(
+                $cartId,
+                $storageKey !== '' ? $storageKey : $poLink,
+                $poNumber,
+                'generated',
+                $maskedKey !== '' ? $maskedKey : $poLinkForUser
+            );
 
             return [
                 'ok' => true,
-                'po_link' => $poLink,
-                'po_link_for_user' => $poLinkForUser,
+                'po_link' => $poLink !== '' ? $poLink : null,
+                'po_link_for_user' => $poLinkForUser !== '' ? $poLinkForUser : null,
                 'po_number' => $poNumber,
                 'error' => null,
             ];
@@ -6296,17 +6343,19 @@ class OrderGenerationController extends Controller
         $poRow = $this->orderPoDetails->newQuery()
             ->where('order_id', $orderId)
             ->first();
-        $finalPoLink = $poRow?->final_po_link
+        $finalPoLink = $this->normalizePartnerPoUrl(
+            $poRow?->final_po_link
             ?? $poRow?->po_document_url
             ?? $order->po_document_url
-            ?? null;
+            ?? null
+        );
         $poNumberClean = $this->cleanPoNumberDisplay((string) ($poRow?->po_number ?? ''));
         $poDetails = [
             'po_status' => (string) ($poRow?->status ?? $order->status ?? ''),
             'po_number' => $poNumberClean,
             'final_po_link' => $finalPoLink,
-            'po_link' => $poRow?->po_document_url ?? $finalPoLink,
-            'po_masked_document_url' => $poRow->po_masked_document_url
+            'po_link' => $this->normalizePartnerPoUrl($poRow?->po_document_url ?? $finalPoLink),
+            'po_masked_document_url' => $this->normalizePartnerPoUrl($poRow->po_masked_document_url ?? null),
         ];
 
         $rootSubscriptionId = $this->normalizeSubscriptionIdDisplay(

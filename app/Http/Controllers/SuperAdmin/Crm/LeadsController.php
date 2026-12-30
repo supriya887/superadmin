@@ -105,13 +105,33 @@ class LeadsController extends Controller
     protected function applyLeadListFilters($query, Request $request, bool $includeStatus = true)
     {
         if ($request->filled('search')) {
-            $search = $request->search;
-            $query->where(function ($q) use ($search) {
-                $q->where('name', 'ilike', "%{$search}%")
-                    ->orWhere('company_name', 'ilike', "%{$search}%")
-                    ->orWhere('email', 'ilike', "%{$search}%")
-                    ->orWhere('mobile', 'ilike', "%{$search}%")
-                    ->orWhere('gstin', 'ilike', "%{$search}%");
+            $search = trim(preg_replace('/\s+/', ' ', (string) $request->search));
+            $like = '%' . $search . '%';
+            $query->where(function ($q) use ($search, $like) {
+                $q->where('name', 'ilike', $like)
+                    ->orWhere('company_name', 'ilike', $like)
+                    ->orWhere('email', 'ilike', $like)
+                    ->orWhere('mobile', 'ilike', $like)
+                    ->orWhere('gstin', 'ilike', $like)
+                    ->orWhereRaw(
+                        "TRIM(CONCAT(CASE WHEN COALESCE(salutation, '') = '' THEN '' ELSE RTRIM(salutation, '.') || '. ' END, COALESCE(name, ''))) ILIKE ?",
+                        [$like]
+                    )
+                    ->orWhereRaw(
+                        "TRIM(CONCAT(COALESCE(RTRIM(salutation, '.'), ''), ' ', COALESCE(name, ''))) ILIKE ?",
+                        [$like]
+                    );
+
+                if (preg_match('/^(mrs|mr|ms)\.?(?:\s+(.*))?$/i', $search, $match)) {
+                    $title = strtolower($match[1]);
+                    $rest = trim($match[2] ?? '');
+                    $q->orWhere(function ($person) use ($title, $rest) {
+                        $person->whereRaw("LOWER(RTRIM(COALESCE(salutation, ''), '.')) = ?", [$title]);
+                        if ($rest !== '') {
+                            $person->where('name', 'ilike', '%' . $rest . '%');
+                        }
+                    });
+                }
             });
         }
 
@@ -1138,10 +1158,11 @@ class LeadsController extends Controller
         $providerPlans = $this->providerPlansFor($providers);
 
         $history = $this->buildLeadTimeline($lead)
-            ->map(fn ($row) => [
-                'at' => isset($row['at']) ? \Carbon\Carbon::parse($row['at']) : null,
-                'text' => $row['text'] ?? '',
-            ])
+            ->map(function ($row) {
+                $row['at'] = isset($row['at']) ? \Carbon\Carbon::parse($row['at']) : null;
+                $row['text'] = $row['text'] ?? '';
+                return $row;
+            })
             ->values();
 
         $assignees = $this->crmAssigneeNames($lead->assigned_to);

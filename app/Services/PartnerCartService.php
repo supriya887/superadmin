@@ -1380,6 +1380,20 @@ class PartnerCartService
             return null;
         }
 
+        // Partner app allowlists APP_URL/storage only (not raw S3 hosts).
+        if ($poLink !== '') {
+            $normalized = \App\Support\S3File::appUrl($poLink) ?: \App\Support\S3File::url($poLink);
+            if ($normalized) {
+                $poLink = $normalized;
+            }
+        }
+        if ($poMaskedLink !== '') {
+            $normalizedMasked = \App\Support\S3File::appUrl($poMaskedLink) ?: \App\Support\S3File::url($poMaskedLink);
+            if ($normalizedMasked) {
+                $poMaskedLink = $normalizedMasked;
+            }
+        }
+
         return [
             'po_link' => $poLink,
             'po_masked_document_url' => $poMaskedLink !== '' ? $poMaskedLink : null,

@@ -13,6 +13,7 @@ use App\Models\Quotation;
 use App\Traits\ScopesCrmOwnData;
 use Carbon\Carbon;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Mail;
@@ -25,6 +26,8 @@ use Illuminate\Validation\ValidationException;
 class QuotationController extends Controller
 {
     use ScopesCrmOwnData;
+
+    protected static ?array $quotationColumns = null;
 
     public function index(Request $request)
     {
@@ -125,16 +128,58 @@ class QuotationController extends Controller
         $accountDealsActiveOnly = $this->crmAccountTeamSeesActiveDealsOnly();
 
         if ($request->filled('search')) {
-            $search = trim((string) $request->search);
-            $query->where(function ($q) use ($search) {
-                $q->where('company_name', 'ilike', "%{$search}%")
-                    ->orWhere('name', 'ilike', "%{$search}%")
-                    ->orWhere('quotation_no', 'ilike', "%{$search}%")
-                    ->orWhere('email', 'ilike', "%{$search}%")
-                    ->orWhere('crm_order_no', 'ilike', "%{$search}%")
-                    ->orWhere('assigned_to', 'ilike', "%{$search}%")
-                    ->orWhere('plan_name', 'ilike', "%{$search}%")
-                    ->orWhere('domain_name', 'ilike', "%{$search}%");
+            $search = trim(preg_replace('/\s+/', ' ', (string) $request->search));
+            $like = '%' . $search . '%';
+            $fullName = "TRIM(CONCAT(CASE WHEN COALESCE(salutation, '') = '' THEN '' ELSE RTRIM(salutation, '.') || '. ' END, COALESCE(name, '')))";
+            $query->where(function ($q) use ($search, $like, $fullName) {
+                $q->where('company_name', 'ilike', $like)
+                    ->orWhere('name', 'ilike', $like)
+                    ->orWhere('salutation', 'ilike', $like)
+                    ->orWhereRaw($fullName . ' ILIKE ?', [$like])
+                    ->orWhere('quotation_no', 'ilike', $like)
+                    ->orWhere('email', 'ilike', $like)
+                    ->orWhere('crm_order_no', 'ilike', $like)
+                    ->orWhere('assigned_to', 'ilike', $like)
+                    ->orWhere('plan_name', 'ilike', $like)
+                    ->orWhere('domain_name', 'ilike', $like)
+                    ->orWhere(function ($fallback) use ($like, $fullName) {
+                        $fallback->where(function ($missing) {
+                            $missing->whereNull('name')->orWhere('name', '')
+                                ->orWhereNull('salutation')->orWhere('salutation', '');
+                        })->whereHas('lead', function ($lead) use ($like, $fullName) {
+                            $lead->where('salutation', 'ilike', $like)
+                                ->orWhereRaw($fullName . ' ILIKE ?', [$like]);
+                        });
+                    });
+
+                if (preg_match('/^(mrs|mr|ms)\.?(?:\s+(.*))?$/i', $search, $match)) {
+                    $title = strtolower($match[1]);
+                    $rest = trim($match[2] ?? '');
+                    $q->orWhere(function ($person) use ($title, $rest) {
+                        $person->where(function ($titleMatch) use ($title) {
+                            $titleMatch->whereRaw("LOWER(RTRIM(COALESCE(salutation, ''), '.')) = ?", [$title])
+                                ->orWhere(function ($fromLead) use ($title) {
+                                    $fromLead->where(function ($empty) {
+                                        $empty->whereNull('salutation')->orWhere('salutation', '');
+                                    })->whereHas('lead', function ($lead) use ($title) {
+                                        $lead->whereRaw("LOWER(RTRIM(COALESCE(salutation, ''), '.')) = ?", [$title]);
+                                    });
+                                });
+                        });
+                        if ($rest !== '') {
+                            $person->where(function ($named) use ($rest) {
+                                $named->where('name', 'ilike', '%' . $rest . '%')
+                                    ->orWhere(function ($fromLead) use ($rest) {
+                                        $fromLead->where(function ($empty) {
+                                            $empty->whereNull('name')->orWhere('name', '');
+                                        })->whereHas('lead', function ($lead) use ($rest) {
+                                            $lead->where('name', 'ilike', '%' . $rest . '%');
+                                        });
+                                    });
+                            });
+                        }
+                    });
+                }
             });
         }
 
@@ -708,6 +753,26 @@ class QuotationController extends Controller
         DB::connection('pgsql_crm')->table('crm_orders')->where('id', $orderId)->update($update);
     }
 
+    /** Refunded deal → mark linked CRM order cancelled (drops from SE monthly target). */
+    protected function cancelCrmOrderForRefund(Quotation $quotation): void
+    {
+        $this->ensureCrmOrdersTable();
+        $orderId = (int) ($quotation->order_id ?? 0);
+        $query = DB::connection('pgsql_crm')->table('crm_orders');
+        if ($orderId > 0) {
+            $query->where(function ($q) use ($orderId, $quotation) {
+                $q->where('id', $orderId)->orWhere('quotation_id', (int) $quotation->id);
+            });
+        } else {
+            $query->where('quotation_id', (int) $quotation->id);
+        }
+
+        $query->update([
+            'status' => 'cancelled',
+            'updated_at' => now(),
+        ]);
+    }
+
     public function dealPoPdf(Quotation $quotation)
     {
         $this->ensureDealPoColumns();
@@ -747,6 +812,29 @@ class QuotationController extends Controller
         return view('superadmin.crm.quotations.create', $this->quotationFormState($request));
     }
 
+    /** CRM Settings → Quotation & Invoice (default validity + payment due days). */
+    public function settings()
+    {
+        return view('superadmin.crm.crmsetting.quotation-settings.index', [
+            'pageTitle' => 'Quotation & Invoice',
+            'quotationSettings' => Quotation::validitySettings(),
+        ]);
+    }
+
+    public function updateSettings(Request $request)
+    {
+        $data = $request->validate(Quotation::validitySettingsRules(), [], [
+            'quotation_validity_days' => 'quotation validity',
+            'invoice_payment_due_days' => 'payment due days',
+        ]);
+
+        Quotation::saveValiditySettings((int) $data['quotation_validity_days'], (int) $data['invoice_payment_due_days']);
+
+        return redirect()
+            ->route('crm.quotation-settings.index')
+            ->with('success', 'Quotation & invoice settings saved.');
+    }
+
     public function edit(Quotation $quotation)
     {
         if ($quotation->isLocked()) {
@@ -774,6 +862,48 @@ class QuotationController extends Controller
             ->whereIn('provider_id', $providers->pluck('id'))
             ->orderBy('name')
             ->get(['id', 'provider_id', 'name', 'title', 'slug', 'actual_price', 'price', 'billing_cycle']);
+        $plansById = $plans->keyBy('id');
+        $providerIdsByName = $providers->mapWithKeys(function ($provider) {
+            return [strtolower(trim($provider->name)) => (int) $provider->id];
+        });
+        $quotationPlans = is_array($quotation->plans) ? $quotation->plans : [];
+        foreach ($quotationPlans as &$quotationPlan) {
+            if (!is_array($quotationPlan)) {
+                continue;
+            }
+
+            $planId = (int) ($quotationPlan['plan_id'] ?? $quotationPlan['id'] ?? 0);
+            $providerId = (int) ($quotationPlan['provider_id'] ?? 0);
+            $providerName = strtolower(trim((string) ($quotationPlan['provider_name'] ?? '')));
+            $namedProviderId = $providerName !== '' ? (int) ($providerIdsByName[$providerName] ?? 0) : 0;
+            if ($namedProviderId) {
+                $providerId = $namedProviderId;
+            }
+
+            $planName = trim((string) ($quotationPlan['plan_name'] ?? ''));
+            if ($planName === '') {
+                $planName = trim((string) ($quotationPlan['name'] ?? ''));
+            }
+            $plan = $planId ? $plansById->get($planId) : null;
+            if (!$plan && $planName !== '' && $providerId) {
+                $plan = $plans->first(function ($candidate) use ($planName, $providerId) {
+                    $candidateName = trim((string) ($candidate->name ?: $candidate->title));
+                    return (int) $candidate->provider_id === $providerId
+                        && strtolower($candidateName) === strtolower($planName);
+                });
+            }
+
+            if ($plan) {
+                $quotationPlan['plan_id'] = (int) $plan->id;
+                $quotationPlan['provider_id'] = (int) $plan->provider_id;
+                $quotationPlan['plan_name'] = $quotationPlan['plan_name'] ?? ($plan->name ?: $plan->title);
+            } elseif ($providerId) {
+                $quotationPlan['provider_id'] = $providerId;
+            }
+        }
+        unset($quotationPlan);
+        $quotation->plans = $quotationPlans;
+
         $providerPlans = $plans
             ->groupBy('provider_id')
             ->map(function ($group) {
@@ -795,7 +925,9 @@ class QuotationController extends Controller
         $domainPlans = $this->domainPlanUsage($lead);
         $activeOrderDomains = $this->activeOrderDomains();
 
-        return view('superadmin.crm.quotations.create', compact('leads', 'lead', 'services', 'providers', 'providerPlans', 'quotation', 'currentServices', 'orderServices', 'domainPlans', 'activeOrderDomains'));
+        $validity = $this->quotationValidityFormState($quotation);
+
+        return view('superadmin.crm.quotations.create', compact('leads', 'lead', 'services', 'providers', 'providerPlans', 'quotation', 'currentServices', 'orderServices', 'domainPlans', 'activeOrderDomains', 'validity'));
     }
 
     public function store(Request $request)
@@ -1536,7 +1668,7 @@ protected function quotationList(Request $request): array
         $plans = Plan::query()
             ->whereIn('provider_id', $providers->pluck('id'))
             ->orderBy('name')
-            ->get(['id', 'provider_id', 'name', 'title', 'slug', 'actual_price', 'price']);
+            ->get(['id', 'provider_id', 'name', 'title', 'slug', 'actual_price', 'price', 'billing_cycle']);
 
         $providerPlans = $plans
             ->groupBy('provider_id')
@@ -1568,7 +1700,9 @@ protected function quotationList(Request $request): array
         $domainPlans = $this->domainPlanUsage($lead);
         $activeOrderDomains = $this->activeOrderDomains();
 
-        return compact('leads', 'lead', 'services', 'providers', 'providerPlans', 'quotation', 'currentServices', 'orderServices', 'domainPlans', 'activeOrderDomains');
+        $validity = $this->quotationValidityFormState();
+
+        return compact('leads', 'lead', 'services', 'providers', 'providerPlans', 'quotation', 'currentServices', 'orderServices', 'domainPlans', 'activeOrderDomains', 'validity');
     }
 
     protected function currentServicesFor(?Lead $lead)
@@ -2022,10 +2156,10 @@ protected function quotationList(Request $request): array
         $this->rejectSamePlanOnDomain($request, $lead);
         $payload = $this->quotationPayload($request, $lead);
         $plans = $payload['plans'];
+        $validity = $this->quotationValidityFromRequest($request, Carbon::today());
 
-        $quotation = Quotation::create($payload + [
+        $quotation = Quotation::create($payload + $validity + [
             'quotation_no' => 'TMP',
-            'valid_date' => Carbon::now()->addDays(15)->toDateString(),
             'discount_status' => 'within_limit',
             'invoice_status' => 'pending',
         ]);
@@ -2056,6 +2190,103 @@ protected function quotationList(Request $request): array
         }
 
         return $quotation;
+    }
+
+    /**
+     * Validity days + expiry date for save.
+     * Allowed users may send validity_days and/or valid_date (expiry_date alias); validity_days wins.
+     * Others get the Settings default (new quote) or keep the current values (edit).
+     */
+    protected function quotationValidityFromRequest(Request $request, Carbon $baseDate, ?Quotation $existing = null): array
+    {
+        $this->ensureQuotationColumn('validity_days', 'integer NULL');
+
+        $canEdit = $this->canEditQuotationValidity();
+        $expiry = trim((string) ($request->input('valid_date') ?: $request->input('expiry_date', '')));
+        $days = trim((string) $request->input('validity_days', ''));
+
+        if ($canEdit && $days !== '') {
+            $max = Quotation::MAX_VALIDITY_DAYS;
+            if (!ctype_digit($days) || (int) $days < 1 || (int) $days > $max) {
+                throw ValidationException::withMessages([
+                    'validity_days' => "Validity must be between 1 and {$max} days.",
+                ]);
+            }
+
+            return [
+                'validity_days' => (int) $days,
+                'valid_date' => $baseDate->copy()->addDays((int) $days)->toDateString(),
+            ];
+        }
+
+        if ($canEdit && $expiry !== '') {
+            try {
+                $expiryDate = Carbon::parse($expiry)->startOfDay();
+            } catch (\Throwable $e) {
+                throw ValidationException::withMessages(['valid_date' => 'Enter a valid expiry date.']);
+            }
+            if ($expiryDate->lt($baseDate)) {
+                throw ValidationException::withMessages([
+                    'valid_date' => 'Expiry date cannot be before the quotation date (' . $baseDate->format('d-m-Y') . ').',
+                ]);
+            }
+
+            return [
+                'validity_days' => (int) $baseDate->diffInDays($expiryDate),
+                'valid_date' => $expiryDate->toDateString(),
+            ];
+        }
+
+        if ($existing && $existing->valid_date) {
+            return [];
+        }
+
+        $default = Quotation::defaultValidityDays();
+
+        return [
+            'validity_days' => $default,
+            'valid_date' => $baseDate->copy()->addDays($default)->toDateString(),
+        ];
+    }
+
+    /** Defaults for the quotation form / create API. */
+    protected function quotationValidityFormState(?Quotation $quotation = null): array
+    {
+        $default = Quotation::defaultValidityDays();
+        // Editing a shared quote saves a new version dated today.
+        $inPlace = $quotation && $quotation->created_at && !$this->quotationWasShared($quotation);
+        $baseDate = $inPlace ? $quotation->created_at->copy()->startOfDay() : Carbon::today();
+        $days = $quotation ? ($quotation->validityDays() ?: $default) : $default;
+        $expiry = $inPlace && $quotation->valid_date
+            ? $quotation->valid_date->copy()
+            : $baseDate->copy()->addDays($days);
+
+        return [
+            'default_validity_days' => $default,
+            'validity_days' => $days,
+            'valid_date' => $expiry->toDateString(),
+            'quotation_date' => $baseDate->toDateString(),
+            'can_edit_validity' => $this->canEditQuotationValidity(),
+        ];
+    }
+
+    /** Admin / Super Admin, or role granted "Change Quotation Validity". */
+    protected function canEditQuotationValidity(): bool
+    {
+        if (\App\Support\CrmPermissions::isPanelSuperAdmin()) {
+            return true;
+        }
+
+        $user = $this->currentCrmUser();
+        if (!$user) {
+            return false;
+        }
+        if (\App\Support\CrmPermissions::isAdminRole($user->role ?? null)) {
+            return true;
+        }
+
+        return \App\Support\CrmPermissions::allows($user, 'quotation_validity', 'add')
+            || \App\Support\CrmPermissions::allows($user, 'quotation_validity', 'edit');
     }
 
     protected function normalizeQuotationRequest(Request $request): void
@@ -2196,7 +2427,7 @@ protected function quotationList(Request $request): array
             // Keep previous version's assignee (do not stamp current lead owner)
             $prevAssignee = trim((string) ($quotation->assigned_to ?? ''));
             $payload['quotation_no'] = 'TMP-' . uniqid();
-            $payload['valid_date'] = Carbon::now()->addDays(15)->toDateString();
+            $payload = $this->quotationValidityFromRequest($request, Carbon::today()) + $payload;
             $payload['discount_status'] = 'within_limit';
             $payload['invoice_status'] = 'pending';
             $payload['quotation_status'] = 'not_shared';
@@ -2217,6 +2448,8 @@ protected function quotationList(Request $request): array
 
         $this->assertDiscountAllowed($request, $quotation);
         $payload['discount_status'] = $this->discountStatusForSave($request, $quotation);
+        $quoteDate = Carbon::parse($quotation->created_at ?: now())->startOfDay();
+        $payload = $this->quotationValidityFromRequest($request, $quoteDate, $quotation) + $payload;
         // Never move quote ownership on edit / lead reassignment
         unset($payload['assigned_to']);
         $quotation->update($payload);
@@ -2248,9 +2481,12 @@ protected function quotationList(Request $request): array
             ->unique('id')
             ->values();
 
-        if ($approvedRows->isNotEmpty()) {
-            $opened = $approvedRows->first(fn ($row) => (int) $row->id === (int) $quotation->id);
-            $displayQuotes = collect([$opened ?: $approvedRows->sortByDesc('id')->first()]);
+        // Always keep the URL / API target quote — never swap in a different sibling
+        // (old bug: opening #136 with approved sibling #131 showed TCCPLQ00131A instead).
+        if ($approvedRows->contains(fn ($row) => (int) $row->id === (int) $quotation->id)) {
+            $displayQuotes = collect([
+                $approvedRows->first(fn ($row) => (int) $row->id === (int) $quotation->id),
+            ]);
         } else {
             $displayQuotes = $sentSiblings->isNotEmpty()
                 ? $sentSiblings->sortByDesc('id')->values()
@@ -2701,6 +2937,31 @@ protected function quotationList(Request $request): array
             return ['error' => 'Enter at least one valid email address.'];
         }
 
+        if ($this->canDeliverAfterResponse()) {
+            $senderEmail = $this->currentSenderEmail($quotation);
+            $label = ($invoiceType === 'proforma' ? 'Proforma invoice' : 'Tax invoice') . ' for ' . ($quotation->quotation_no ?: '#' . $quotation->id);
+            app()->terminating(function () use ($quotation, $emails, $ccEmails, $invoiceType, $paymentStatus, $senderEmail, $label) {
+                ignore_user_abort(true);
+                try {
+                    $result = $this->deliverInvoiceMail($quotation, $emails, $ccEmails, $invoiceType, $paymentStatus);
+                } catch (\Throwable $e) {
+                    Log::error('Invoice background send failed', ['quotation_id' => $quotation->id, 'error' => $e->getMessage()]);
+                    $result = ['error' => 'Could not send invoice email. ' . $e->getMessage()];
+                }
+                $this->notifySenderOfDelivery($senderEmail, $label, $result, $quotation);
+            });
+
+            return ['message' => $label . ' is being sent to ' . $emails->count() . ' address' . ($emails->count() === 1 ? '' : 'es')
+                . ($ccEmails->isNotEmpty() ? ' (CC ' . $ccEmails->count() . ')' : '')
+                . '. You will get a notification once it is delivered.', 'queued' => true];
+        }
+
+        return $this->deliverInvoiceMail($quotation, $emails, $ccEmails, $invoiceType, $paymentStatus);
+    }
+
+    /** Build invoice PDF + send over SMTP + mark sent. */
+    protected function deliverInvoiceMail(Quotation $quotation, $emails, $ccEmails, string $invoiceType, string $paymentStatus): array
+    {
         try {
             $viewData = $this->invoiceViewData($quotation, true, [
                 'type' => $invoiceType,
@@ -2989,6 +3250,8 @@ protected function quotationList(Request $request): array
         $docTitle = $invoiceType === 'proforma' ? 'Proforma Invoice' : 'Tax Invoice';
         $prefix = $invoiceType === 'proforma' ? 'PI-' : 'INV-';
         $invoiceNo = $prefix . ($quotation->quotation_no ?: $quotation->id);
+        $paymentDueDays = Quotation::paymentDueDays();
+        $paymentDueDate = now()->addDays($paymentDueDays)->format('d-m-Y');
 
         return [
             'quotation' => $quotation,
@@ -2999,6 +3262,8 @@ protected function quotationList(Request $request): array
             'paymentStatusLabel' => $this->paymentStatusLabel($paymentStatus),
             'invoiceNo' => $invoiceNo,
             'invoiceDate' => now()->format('d-m-Y'),
+            'paymentDueDays' => $paymentDueDays,
+            'paymentDueDate' => $paymentDueDate,
             'forPdf' => $forPdf,
             'logoSrc' => $logoSrc,
             'discountAmount' => $discountAmount,
@@ -3010,6 +3275,8 @@ protected function quotationList(Request $request): array
             'amtWords' => $amtWords,
             'data' => [
                 'invoiceDate' => now()->format('d-m-Y'),
+                'paymentDueDays' => $paymentDueDays,
+                'paymentDueDate' => $paymentDueDate,
                 'grandTotal' => $grandTotal,
                 'docTitle' => $docTitle,
                 'paymentStatus' => $paymentStatus,
@@ -3060,6 +3327,44 @@ protected function quotationList(Request $request): array
         }
         $quotation->load('lead');
 
+        $emails = $this->parseMailAddresses($request->emails);
+        $ccEmails = $this->parseMailAddresses($request->cc)
+            ->reject(fn ($email) => $emails->contains($email))
+            ->values();
+
+        if ($emails->isEmpty()) {
+            Log::warning('Quotation mail aborted: no valid emails', [
+                'quotation_id' => $quotation->id,
+                'emails_raw' => $request->emails,
+            ]);
+            return ['error' => 'Enter at least one valid email address, one per line.'];
+        }
+
+        if ($this->canDeliverAfterResponse()) {
+            $senderEmail = $this->currentSenderEmail($quotation);
+            $ref = $quotation->quotation_no ?: ('#' . $quotation->id);
+            app()->terminating(function () use ($quotation, $emails, $ccEmails, $senderEmail, $ref) {
+                ignore_user_abort(true);
+                try {
+                    $result = $this->deliverQuotationMail($quotation, $emails, $ccEmails);
+                } catch (\Throwable $e) {
+                    Log::error('Quotation background send failed', ['quotation_id' => $quotation->id, 'error' => $e->getMessage()]);
+                    $result = ['error' => 'Could not send quotation email. ' . $e->getMessage()];
+                }
+                $this->notifySenderOfDelivery($senderEmail, 'Quotation ' . $ref, $result, $quotation);
+            });
+
+            return ['message' => 'Quotation ' . $ref . ' is being sent to ' . $emails->count() . ' address' . ($emails->count() === 1 ? '' : 'es')
+                . ($ccEmails->isNotEmpty() ? ' (CC ' . $ccEmails->count() . ')' : '')
+                . '. You will get a notification once it is delivered.', 'queued' => true];
+        }
+
+        return $this->deliverQuotationMail($quotation, $emails, $ccEmails);
+    }
+
+    /** Build PDF + send over SMTP + save sent status. */
+    protected function deliverQuotationMail(Quotation $quotation, $emails, $ccEmails): array
+    {
         $sheets = $this->buildSheets($quotation);
         $pdfName = preg_replace('/[^A-Za-z0-9\-]+/', '-', $quotation->quotation_no ?: 'quotation-' . $quotation->id) . '.pdf';
         $pdfBinary = null;
@@ -3077,19 +3382,6 @@ protected function quotationList(Request $request): array
                 'quotation_id' => $quotation->id,
                 'error' => $e->getMessage(),
             ]);
-        }
-
-        $emails = $this->parseMailAddresses($request->emails);
-        $ccEmails = $this->parseMailAddresses($request->cc)
-            ->reject(fn ($email) => $emails->contains($email))
-            ->values();
-
-        if ($emails->isEmpty()) {
-            Log::warning('Quotation mail aborted: no valid emails', [
-                'quotation_id' => $quotation->id,
-                'emails_raw' => $request->emails,
-            ]);
-            return ['error' => 'Enter at least one valid email address, one per line.'];
         }
 
         $profilePath = $this->brochurePath();
@@ -3198,20 +3490,38 @@ protected function quotationList(Request $request): array
         $sentOk = [];
         $ccAttached = false;
         $profileAttached = false;
+        $brochureUrl = $this->brochurePublicUrl();
+        $subject = 'Quotation ' . ($quotation->quotation_no ?: '#' . $quotation->id);
 
-        foreach ($emails as $email) {
+        $designatedEmail = $this->designatedClientEmail($quotation);
+        $clientEmail = $designatedEmail && $emails->contains($designatedEmail) ? $designatedEmail : null;
+        $infoTo = $emails->reject(fn ($email) => $email === $clientEmail)->values()->all();
+        $jobs = [];
+        if ($clientEmail) {
+            $jobs[] = ['to' => [$clientEmail], 'cc' => [], 'client' => $clientEmail, 'sent' => [$clientEmail]];
+        }
+        if ($infoTo !== [] || $ccEmails->isNotEmpty()) {
+            $jobs[] = [
+                'to' => $infoTo,
+                'cc' => $ccEmails->all(),
+                'client' => null,
+                'sent' => $infoTo,
+            ];
+        }
+
+        foreach ($jobs as $job) {
+            $email = $job['client'];
             try {
-                $approveUrl = URL::signedRoute('crm.quotations.respond', [
+                $approveUrl = $email ? URL::signedRoute('crm.quotations.respond', [
                     'quotation' => $quotation->id,
                     'action' => 'approve',
                     'email' => $email,
-                ]);
-                $rejectUrl = URL::signedRoute('crm.quotations.respond', [
+                ]) : null;
+                $rejectUrl = $email ? URL::signedRoute('crm.quotations.respond', [
                     'quotation' => $quotation->id,
                     'action' => 'reject',
                     'email' => $email,
-                ]);
-                $attachCc = !$ccAttached && $ccEmails->isNotEmpty();
+                ]) : null;
                 $mailStarted = microtime(true);
                 $didAttachProfile = false;
                 Mail::mailer('smtp')->send('superadmin.crm.quotations.mail', [
@@ -3219,27 +3529,32 @@ protected function quotationList(Request $request): array
                     'sheets' => $sheets,
                     'approveUrl' => $approveUrl,
                     'rejectUrl' => $rejectUrl,
-                    'brochureUrl' => $this->brochurePublicUrl(),
-                ], function ($message) use ($email, $quotation, $pdfBinary, $pdfName, $attachCc, $ccEmails, &$didAttachProfile) {
-                    $message->to($email)->subject('Quotation ' . ($quotation->quotation_no ?: '#' . $quotation->id));
-                    if ($attachCc) {
-                        $message->cc($ccEmails->all());
+                    'brochureUrl' => $brochureUrl,
+                ], function ($message) use ($job, $subject, $pdfBinary, $pdfName, &$didAttachProfile) {
+                    if ($job['to'] !== []) {
+                        $message->to($job['to']);
                     }
+                    if ($job['cc'] !== []) {
+                        $message->cc($job['cc']);
+                    }
+                    $message->subject($subject);
                     if ($pdfBinary) {
                         $message->attachData($pdfBinary, $pdfName, ['mime' => 'application/pdf']);
                     }
                     $didAttachProfile = $this->attachCompanyProfile($message);
                 });
-                $sentOk[] = $email;
+                $sentOk = array_merge($sentOk, $job['sent']);
+                if ($job['cc'] !== []) {
+                    $ccAttached = true;
+                }
                 if ($didAttachProfile) {
                     $profileAttached = true;
                 }
-                if ($attachCc) {
-                    $ccAttached = true;
-                }
                 Log::info('Quotation mail sent', [
                     'quotation_id' => $quotation->id,
-                    'email' => $email,
+                    'to' => $job['to'],
+                    'cc' => $job['cc'],
+                    'cc_copy' => $email === null,
                     'company_profile' => $didAttachProfile,
                     'ms' => (int) ((microtime(true) - $mailStarted) * 1000),
                 ]);
@@ -3247,12 +3562,16 @@ protected function quotationList(Request $request): array
                 $lastError = $e->getMessage();
                 Log::error('Quotation email failed', [
                     'quotation_id' => $quotation->id,
-                    'email' => $email,
+                    'to' => $job['to'],
                     'host' => config('mail.mailers.smtp.host'),
                     'port' => config('mail.mailers.smtp.port'),
                     'error' => $lastError,
                 ]);
-                $failed[] = $email;
+                if ($email) {
+                    $failed[] = $email;
+                } else {
+                    $failed = array_merge($failed, $job['sent']);
+                }
             }
         }
 
@@ -3276,7 +3595,7 @@ protected function quotationList(Request $request): array
     /**
      * @param  \Illuminate\Support\Collection<int, string>  $emails
      * @param  \Illuminate\Support\Collection<int, string>  $ccEmails
-     * @return array{sent_ok: list<string>, failed: list<string>, last_error: ?string, cc_attached: bool, profile_attached: bool}
+     * @return array{sent_ok: list<string>, failed: list<string>, last_error: ?string, cc_attached: bool, cc_failed: bool, profile_attached: bool}
      */
     protected function dispatchInvoiceMails(
         Quotation $quotation,
@@ -3294,20 +3613,37 @@ protected function quotationList(Request $request): array
         $sentOk = [];
         $ccAttached = false;
         $profileAttached = false;
+        $brochureUrl = $this->brochurePublicUrl();
 
-        foreach ($emails as $email) {
+        $designatedEmail = $this->designatedClientEmail($quotation);
+        $clientEmail = $designatedEmail && $emails->contains($designatedEmail) ? $designatedEmail : null;
+        $infoTo = $emails->reject(fn ($email) => $email === $clientEmail)->values()->all();
+        $jobs = [];
+        if ($clientEmail) {
+            $jobs[] = ['to' => [$clientEmail], 'cc' => [], 'client' => $clientEmail, 'sent' => [$clientEmail]];
+        }
+        if ($infoTo !== [] || $ccEmails->isNotEmpty()) {
+            $jobs[] = [
+                'to' => $infoTo,
+                'cc' => $ccEmails->all(),
+                'client' => null,
+                'sent' => $infoTo,
+            ];
+        }
+
+        foreach ($jobs as $job) {
+            $email = $job['client'];
             try {
-                $approveUrl = URL::signedRoute('crm.quotations.invoice.respond', [
+                $approveUrl = $email ? URL::signedRoute('crm.quotations.invoice.respond', [
                     'quotation' => $quotation->id,
                     'action' => 'approve',
                     'email' => $email,
-                ]);
-                $rejectUrl = URL::signedRoute('crm.quotations.invoice.respond', [
+                ]) : null;
+                $rejectUrl = $email ? URL::signedRoute('crm.quotations.invoice.respond', [
                     'quotation' => $quotation->id,
                     'action' => 'reject',
                     'email' => $email,
-                ]);
-                $attachCc = !$ccAttached && $ccEmails->isNotEmpty();
+                ]) : null;
                 $didAttachProfile = false;
                 Mail::mailer('smtp')->send('superadmin.crm.quotations.invoice_mail', [
                     'quotation' => $quotation,
@@ -3317,30 +3653,38 @@ protected function quotationList(Request $request): array
                     'data' => $mailData,
                     'approveUrl' => $approveUrl,
                     'rejectUrl' => $rejectUrl,
-                    'brochureUrl' => $this->brochurePublicUrl(),
-                ], function ($message) use ($email, $invoiceNo, $docTitle, $pdfBinary, $pdfName, $attachCc, $ccEmails, &$didAttachProfile) {
-                    $message->to($email)->subject($docTitle . ' ' . $invoiceNo);
-                    if ($attachCc) {
-                        $message->cc($ccEmails->all());
+                    'brochureUrl' => $brochureUrl,
+                ], function ($message) use ($job, $invoiceNo, $docTitle, $pdfBinary, $pdfName, &$didAttachProfile) {
+                    if ($job['to'] !== []) {
+                        $message->to($job['to']);
                     }
+                    if ($job['cc'] !== []) {
+                        $message->cc($job['cc']);
+                    }
+                    $message->subject($docTitle . ' ' . $invoiceNo);
                     if ($pdfBinary) {
                         $message->attachData($pdfBinary, $pdfName, ['mime' => 'application/pdf']);
                     }
                     $didAttachProfile = $this->attachCompanyProfile($message);
                 });
-                $sentOk[] = $email;
+                $sentOk = array_merge($sentOk, $job['sent']);
+                if ($job['cc'] !== []) {
+                    $ccAttached = true;
+                }
                 if ($didAttachProfile) {
                     $profileAttached = true;
                 }
-                if ($attachCc) {
-                    $ccAttached = true;
-                }
             } catch (\Throwable $e) {
                 $lastError = $e->getMessage();
-                $failed[] = $email;
+                if ($email) {
+                    $failed[] = $email;
+                } else {
+                    $failed = array_merge($failed, $job['sent']);
+                }
                 Log::error('Invoice email failed', [
                     'quotation_id' => $quotation->id,
-                    'email' => $email,
+                    'to' => $job['to'],
+                    'cc' => $job['cc'],
                     'error' => $lastError,
                     'smtp_host' => config('mail.mailers.smtp.host'),
                     'smtp_port' => config('mail.mailers.smtp.port'),
@@ -3392,6 +3736,9 @@ protected function quotationList(Request $request): array
         }
         try {
             $quotation->update($payload);
+            if ($this->normalizeInvoicePaymentStatus($paymentStatus) === 'refunded') {
+                $this->cancelCrmOrderForRefund($quotation);
+            }
             $quotation->refresh();
             $this->notifyDealAssignee(
                 $quotation,
@@ -3456,6 +3803,9 @@ protected function quotationList(Request $request): array
         bool $apply
     ) {
         $email = strtolower(trim((string) $request->query('email', '')));
+        $designatedEmail = $this->designatedClientEmail($quotation);
+        abort_unless($designatedEmail !== null && hash_equals($designatedEmail, $email), 403);
+
         $current = $this->currentEmailDecision($quotation, $kind);
         $alreadyProcessed = in_array($current, ['approved', 'rejected'], true);
         $status = $action === 'approve' ? 'approved' : 'rejected';
@@ -3493,6 +3843,13 @@ protected function quotationList(Request $request): array
             'applyUrl',
             'kind'
         ));
+    }
+
+    protected function designatedClientEmail(Quotation $quotation): ?string
+    {
+        $email = strtolower(trim((string) $quotation->email));
+
+        return filter_var($email, FILTER_VALIDATE_EMAIL) ? $email : null;
     }
 
     protected function currentEmailDecision(Quotation $quotation, string $kind): string
@@ -3657,7 +4014,7 @@ protected function quotationList(Request $request): array
         $this->pushCrmNoticeByEmail(
             $to,
             $label . ' ' . ($decision === 'approved' ? 'Approved' : 'Rejected'),
-            $label . ' ' . $ref . ' was ' . $decision . ' by ' . ($byEmail ?: 'customer') . '.',
+            $label . ' ' . $decision . ' by ' . ($byEmail ?: 'customer') . ' — ' . $this->approvalNoticeDetails($quotation),
             $kind === 'invoice' ? 'invoice_decision' : 'quotation_decision',
             route('crm.quotations.show', $quotation),
             'quotation',
@@ -3714,6 +4071,27 @@ protected function quotationList(Request $request): array
                 'error' => $e->getMessage(),
             ]);
         }
+    }
+
+    /** php-fpm can close the response first and send mail after (fast confirmation for the user). */
+    protected function canDeliverAfterResponse(): bool
+    {
+        return function_exists('fastcgi_finish_request') && !app()->runningInConsole();
+    }
+
+    /** Tell the sender (CRM notification + popup) how the background send went. */
+    protected function notifySenderOfDelivery(?string $senderEmail, string $label, array $result, Quotation $quotation): void
+    {
+        $failed = !empty($result['error']);
+        $this->pushCrmNoticeByEmail(
+            $senderEmail,
+            $label . ($failed ? ' — Not Sent' : ' — Sent'),
+            $failed ? (string) $result['error'] : (string) ($result['message'] ?? 'Email sent.'),
+            $failed ? 'document_send_failed' : 'document_sent',
+            route('crm.quotations.show', $quotation),
+            'quotation',
+            (int) $quotation->id
+        );
     }
 
     /** In-app CRM notification for a user found by email. */
@@ -4475,12 +4853,38 @@ protected function quotationList(Request $request): array
 
     protected function htmlToPdf(string $html): ?string
     {
+        // Same HTML = same PDF, so resends / downloads skip Dompdf.
+        $cacheKey = 'crm_pdf_' . md5($html);
+        try {
+            $cached = Cache::get($cacheKey);
+            if (is_string($cached) && $cached !== '') {
+                return $cached;
+            }
+        } catch (\Throwable $e) {
+            // cache unavailable, render below
+        }
+
+        $pdf = $this->renderPdf($html);
+        if ($pdf) {
+            try {
+                Cache::put($cacheKey, $pdf, now()->addHours(12));
+            } catch (\Throwable $e) {
+                // ignore
+            }
+        }
+
+        return $pdf;
+    }
+
+    protected function renderPdf(string $html): ?string
+    {
         // Remote fetches (isRemoteEnabled) hang Dompdf and cause 504s — logo is already data-URI
         $options = [
             'defaultFont' => 'DejaVu Sans',
             'isRemoteEnabled' => false,
             'isHtml5ParserEnabled' => true,
             'isPhpEnabled' => false,
+            'isFontSubsettingEnabled' => true,
             'chroot' => public_path(),
         ];
 
@@ -5086,7 +5490,7 @@ protected function quotationList(Request $request): array
             $this->pushCrmNoticeByEmail(
                 $email,
                 'Discount Approval Needed',
-                ($employee->name ?: 'Employee') . ' requested ' . $this->percentLabel($percent) . '% on ' . $ref . '.',
+                'Pending — ' . ($employee->name ?: 'Employee') . ' requested ' . $this->percentLabel($percent) . '% discount on ' . $this->approvalNoticeDetails($quotation) . '.',
                 'discount_approval',
                 $this->discountNotificationLink($quotation),
                 'quotation',
@@ -5137,7 +5541,8 @@ protected function quotationList(Request $request): array
 
         if ($employee && (int) $employee->id > 0) {
             $reason = trim((string) $quotation->discount_rejection_reason);
-            $message = 'Discount for ' . $ref . ' was ' . $status . ' by ' . ($byEmail ?: 'approver') . '.';
+            $message = 'Discount ' . $status . ' by ' . ($byEmail ?: 'approver') . ' — ' . $this->approvalNoticeDetails($quotation)
+                . ' · Discount ' . $this->percentLabel((float) ($quotation->discount ?? 0)) . '%.';
             if ($status === 'rejected' && $reason !== '') {
                 $message .= ' Reason: ' . $reason;
             }
@@ -5153,6 +5558,21 @@ protected function quotationList(Request $request): array
         }
 
         return $emailSent;
+    }
+
+    /** "TCCPLQ00136A · Acme Pvt Ltd · ₹ 12,000.00" for approval notifications. */
+    protected function approvalNoticeDetails(Quotation $quotation): string
+    {
+        $parts = [
+            $quotation->quotation_no ?: ('#' . $quotation->id),
+            trim((string) ($quotation->company_name ?: $quotation->name)),
+        ];
+        $total = (float) ($quotation->total_amount ?? 0);
+        if ($total > 0) {
+            $parts[] = '₹ ' . number_format($total, 2);
+        }
+
+        return implode(' · ', array_filter($parts));
     }
 
     protected function discountNotificationLink(Quotation $quotation): ?string
@@ -5201,10 +5621,15 @@ protected function quotationList(Request $request): array
     protected function ensureQuotationColumn(string $column, string $type): void
     {
         try {
-            if (!Schema::connection('pgsql_crm')->hasColumn('quotations', $column)) {
+            // One column lookup per request instead of one DB call per column.
+            if (self::$quotationColumns === null) {
+                self::$quotationColumns = array_flip(Schema::connection('pgsql_crm')->getColumnListing('quotations'));
+            }
+            if (!isset(self::$quotationColumns[$column])) {
                 DB::connection('pgsql_crm')->statement(
                     'ALTER TABLE quotations ADD COLUMN IF NOT EXISTS ' . $column . ' ' . $type
                 );
+                self::$quotationColumns[$column] = true;
             }
         } catch (\Throwable $e) {
             // ignore

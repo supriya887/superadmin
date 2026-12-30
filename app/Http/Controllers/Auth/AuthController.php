@@ -882,23 +882,23 @@ class AuthController extends Controller
      */
     private function sandboxGstCredentials(): array
     {
-        $mode = strtolower((string) env('SANDBOX_MODE', 'test'));
+        $env = $this->sandboxEnvValues();
+        $mode = strtolower((string) (config('services.sandbox.mode') ?: ($env['SANDBOX_MODE'] ?? 'test')));
         $isLive = $mode === 'live';
+        $creds = (array) config($isLive ? 'services.sandbox.live' : 'services.sandbox.test', []);
+        $suffix = $isLive ? 'LIVE' : 'TEST';
 
-        $apiKey = $isLive
-            ? (string) env('SANDBOX_API_KEY_LIVE', env('SANDBOX_API_KEY', ''))
-            : (string) env('SANDBOX_API_KEY_TEST', env('SANDBOX_API_KEY', ''));
-        $apiSecret = $isLive
-            ? (string) env('SANDBOX_API_SECRET_LIVE', env('SANDBOX_SECRET', ''))
-            : (string) env('SANDBOX_API_SECRET_TEST', env('SANDBOX_SECRET', ''));
-        $baseUrl = rtrim($isLive
-            ? (string) env('SANDBOX_BASE_URL_LIVE', 'https://api.sandbox.co.in')
-            : (string) env('SANDBOX_BASE_URL_TEST', 'https://test-api.sandbox.co.in'), '/');
+        $apiKey = (string) (($creds['api_key'] ?? '') ?: ($env['SANDBOX_API_KEY_' . $suffix] ?? '') ?: ($env['SANDBOX_API_KEY'] ?? ''));
+        $apiSecret = (string) (($creds['api_secret'] ?? '') ?: ($env['SANDBOX_API_SECRET_' . $suffix] ?? '') ?: ($env['SANDBOX_SECRET'] ?? ''));
+
+        $liveUrl = (string) (config('services.sandbox.live.base_url') ?: ($env['SANDBOX_BASE_URL_LIVE'] ?? '') ?: 'https://api.sandbox.co.in');
+        $testUrl = (string) (config('services.sandbox.test.base_url') ?: ($env['SANDBOX_BASE_URL_TEST'] ?? '') ?: 'https://test-api.sandbox.co.in');
+        $baseUrl = rtrim($isLive ? $liveUrl : $testUrl, '/');
 
         if (str_starts_with($apiKey, 'key_live')) {
-            $baseUrl = rtrim((string) env('SANDBOX_BASE_URL_LIVE', 'https://api.sandbox.co.in'), '/');
+            $baseUrl = rtrim($liveUrl, '/');
         } elseif (str_starts_with($apiKey, 'key_test')) {
-            $baseUrl = rtrim((string) env('SANDBOX_BASE_URL_TEST', 'https://test-api.sandbox.co.in'), '/');
+            $baseUrl = rtrim($testUrl, '/');
         }
 
         return [
@@ -907,5 +907,24 @@ class AuthController extends Controller
             'base_url' => $baseUrl,
             'mode' => $isLive ? 'live' : 'test',
         ];
+    }
+
+    /**
+     * Raw .env values; env() returns null when config is cached.
+     *
+     * @return array<string, string>
+     */
+    private function sandboxEnvValues(): array
+    {
+        $path = base_path('.env');
+        if (!is_file($path)) {
+            return [];
+        }
+
+        try {
+            return \Dotenv\Dotenv::parse((string) file_get_contents($path));
+        } catch (\Throwable $e) {
+            return [];
+        }
     }
 }

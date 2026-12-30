@@ -101,7 +101,7 @@
                         </div>
 
                         <div class="profile-menu">
-                            @if(permission(27, 'View'))
+                            @if(permission(27, 'Setting Handle') || permission(27, 'View'))
                             <a href="{{ route('superadmin.settings.index') }}">
                                 <i data-lucide="settings"></i>
                                 <span>Settings</span>
@@ -318,6 +318,7 @@
 <script src="{{ asset('superadmin/js/pages/datatables-export-data.js') }}"></script>
 <script src="https://cdn.jsdelivr.net/npm/sweetalert2@11.10.6/dist/sweetalert2.min.js"></script>
 <script src="{{ asset('superadmin/new/script.js') }}"></script>
+<script src="{{ asset('superadmin/new/table-export.js') }}"></script>
 
 <script>
     (function () {

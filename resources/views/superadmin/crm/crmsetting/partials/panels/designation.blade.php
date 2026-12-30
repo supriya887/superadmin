@@ -48,12 +48,12 @@
     style="background: #ffffff; border: 1px solid #edf2f7; border-radius: 12px; padding: 22px 24px;">
     <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 18px;">
         <p style="margin: 0; font-size: 13px; color: #475569;">
-            Showing <strong>{{ count($items) > 0 ? '1 - ' . count($items) : '0' }}</strong> from <strong>{{ $totalCount }}</strong> Designations
+            Showing <strong data-search-range>{{ count($items) > 0 ? '1 - ' . count($items) : '0' }}</strong> from <strong data-search-total>{{ $totalCount }}</strong> Designations
         </p>
 
         <form method="GET" action="{{ route('crm.designation.index') }}" style="margin: 0;">
             <div style="position: relative; width: 230px;">
-                <input type="text" name="search" value="{{ request('search') }}" placeholder="Search designations"
+                <input type="text" name="search" value="{{ request('search') }}" placeholder="Search designations" data-crm-settings-search
                     style="width: 100%; border: 1px solid #e2e8f0; border-radius: 20px; padding: 7px 36px 7px 16px; font-size: 12.5px; outline: none; box-sizing: border-box; color: #1e293b;">
                 <i data-lucide="search"
                     style="position: absolute; right: 12px; top: 50%; transform: translateY(-50%); width: 15px; height: 15px; color: #94a3b8; pointer-events: none;"></i>
@@ -74,7 +74,8 @@
         </thead>
         <tbody>
             @forelse ($items as $item)
-                <tr style="background: #ffffff; box-shadow: 0 1px 3px rgba(0,0,0,0.02); border: 1px solid #edf2f7;">
+                <tr data-search-text="{{ $item->department ?? '' }} {{ $item->description ?? '' }}"
+                    style="background: #ffffff; box-shadow: 0 1px 3px rgba(0,0,0,0.02); border: 1px solid #edf2f7;">
                     <td style="padding: 14px 18px; border-top: 1px solid #edf2f7; border-bottom: 1px solid #edf2f7; border-left: 1px solid #edf2f7; border-top-left-radius: 8px; border-bottom-left-radius: 8px;">
                         <span style="background: #f1f5f9; color: #475569; padding: 4px 10px; border-radius: 6px; font-size: 11.5px; font-weight: 600; letter-spacing: 0.5px;">
                             DES{{ str_pad($item->id, 3, '0', STR_PAD_LEFT) }}
@@ -114,7 +115,7 @@
                     </td>
                 </tr>
             @empty
-                <tr>
+                <tr data-search-empty-row>
                     <td colspan="6" style="text-align: center; padding: 36px; color: #94a3b8; font-size: 13px;">
                         No designation found. Click "Add Designation" to create one.
                     </td>

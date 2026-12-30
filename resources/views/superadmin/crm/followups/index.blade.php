@@ -27,11 +27,12 @@
     }
 </style>
 
-<div class="crm-page">
+
+<div class="crm-page crm-followups-page">
     <div class="page-header">
         <div class="">
             <div class="breadcrumb welcome-text">
-                <p><a href="{{ route('crm.dashboard') }}">Dashboard</a><span>/</span> </p>
+                <p><a href="{{ route('crm.dashboard') }}">Dashboard</a><span>/</span> Follow-Ups</p>
             </div>
             <h2>Follow-Ups </h2>
         </div>
@@ -124,18 +125,65 @@
                         Follow-Ups
                     </p>
 
-                    <span class="header-divider"></span>
 
-                    <label class="items-selected">
 
-                        <input type="checkbox" id="selectAll">
 
-                        <div>
-                            <span id="selectedLeadCount">0</span>
-                            /{{ $leads->count() }} Items Selected
-                        </div>
 
-                    </label>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
                 </div>
 
@@ -284,13 +332,6 @@
 
                     <tr class="table-head">
 
-                        <td class="select-col">
-
-                            <input type="checkbox"
-                                id="selectAllTable">
-
-                        </td>
-
                         <td>
                             Customer Name
                         </td>
@@ -422,18 +463,6 @@
                         class="crm-fu-row table-row"
                         data-href="{{ route('crm.followups.show', $lead->id) }}"
                         style="cursor:pointer;">
-
-                        {{-- Checkbox --}}
-                        <td class="select-col"
-                            data-label="">
-
-                            <input
-                                type="checkbox"
-                                name="selected_leads[]"
-                                value="{{ $lead->id }}">
-
-                        </td>
-
 
                         {{-- Customer --}}
                         <td class="customer"
@@ -589,7 +618,7 @@
                     @empty
 
                     <tr class="crm-fu-row table-row crm-empty-row">
-                        <td class="crm-empty-msg" colspan="6">No follow-ups found.</td>
+                        <td class="crm-empty-msg" colspan="5">No follow-ups found.</td>
                     </tr>
 
                     @endforelse
@@ -759,6 +788,10 @@
                         lucide.createIcons();
                     }
                     bindRowClicks();
+                    var bulkBar = document.getElementById('bulkActionBar');
+                    if (bulkBar) {
+                        bulkBar.classList.remove('show');
+                    }
                 })
                 .catch(function(err) {
                     if (err.name !== 'AbortError' && tbody) {

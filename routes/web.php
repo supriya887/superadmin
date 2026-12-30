@@ -48,6 +48,7 @@ use App\Http\Controllers\SuperAdmin\BlogController;
 
 /**
  * Serve public-disk files when symlink/mirror is missing.
+ * Falls back to S3 for private-bucket objects (order-po, invoices, etc.).
  * Also accepts legacy URLs: /storage/app/public/apps/icons/x.png → apps/icons/x.png
  */
 Route::get('/storage/{path}', function (string $path) {
@@ -76,11 +77,13 @@ Route::get('/storage/{path}', function (string $path) {
         $serve = $storageFile;
     }
 
-    if ($serve === null) {
-        abort(404);
+    if ($serve !== null) {
+        return new BinaryFileResponse($serve);
     }
 
-    return new BinaryFileResponse($serve);
+    // Private S3 objects (post-migration) — stream via app host so partner
+    // clients that only allow APP_URL/storage/... keep working.
+    return \App\Support\S3File::respond($path);
 })->where('path', '.*')->name('public.storage.fallback');
 
 // Route::post('/api/v1/orders/aadhaar/init', function(Request $request) {
@@ -206,7 +209,7 @@ Route::get('payment/{id}', [HomeController::class, 'payment'])->name('payment');
 Route::get('checkout/{order_id}', [HomeController::class, 'checkout'])->name('checkout');
 // Route::get('purchase-order/{order}', [OrderController::class, 'purchaseOrder'])->name('purchase-order.show');
 // Route::get('purchase-order/{order}/pdf', [OrderController::class, 'generatePurchaseOrderPdf'])->name('purchase-order.pdf');
-Route::get('select-plan/{id}', [HomeController::class, 'select_plan'])->name('select-plan');
+Route::get('select-plan/{id}', [HomeController::class, 'select_plan'])->whereNumber('id')->name('select-plan');
 // Route::post('verify-payment', [OrderController::class, 'verifyPayment'])->name('verify-payment');
 // Route::get('payment-success/{id}', [OrderController::class, 'paymentSuccess'])->name('payment-success');
 // // Route::get('/login', [Login::class, 'login'])->name('userlogin')->middleware('adminLogin');

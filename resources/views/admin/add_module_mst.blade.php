@@ -1,58 +1,53 @@
 @extends('superadmin.layouts.app')
 
 @section('content')
-<div class="row g-3 mb-4">
-    <div class="col-12">
-        <br>
-        <div class="page-title-box d-flex align-items-center justify-content-between">
-            <h4 class="mb-0">{{ $title ?? 'Add Module Master' }}</h4>
-            <div class="page-title-right">
-                <ol class="breadcrumb m-0">
-                    <li class="breadcrumb-item"><a href="{{ url('superadmin/dashboard') }}">Admin</a></li>
-                    <li class="breadcrumb-item"><a href="{{ url('superadmin/module-mst-table') }}">Module Master</a></li>
-                    <li class="breadcrumb-item active">{{ $title ?? 'Add Module' }}</li>
-                </ol>
+    <div class="page-header">
+        <div class="">
+            <div class="breadcrumb welcome-text">
+                <p>
+                    <a href="{{ url('superadmin/dashboard') }}">Dashboard</a>
+                    <span>/</span>
+                    <a href="{{ url('superadmin/module-mst-table') }}">Module Master</a>
+                    <span>/</span>
+                    <span>{{ $title ?? 'Add Module' }}</span>
+                </p>
             </div>
+            <h2>{{ $title ?? 'Add Module Master' }}</h2>
+        </div>
+
+        <div class="back">
+            <a href="{{ url('superadmin/module-mst-table') }}" class="back-btn">
+                <i data-lucide="arrow-left"></i>
+                <span>Back</span>
+            </a>
         </div>
     </div>
 
-    <div class="col-12">
-        <div class="card">
-            <div class="card-header">
-                <h5 class="card-title mb-0">Module Details</h5>
-            </div>
-            <div class="card-body">
-                <form id="form">
-                    @csrf
-                    <div class="row g-3">
-                        <div class="col-lg-6">
-                            <label class="form-label">Module Name <span class="text-danger">*</span></label>
-                            <input class="form-control" type="text" name="module_name" id="module_name"
-                                   value="{{ $update->module_name ?? '' }}">
-                            <div class="text-danger fs-xs" id="error-module_name"></div>
-                        </div>
+    <section class="common-form">
+        <h3>Module Details</h3>
 
-                        <div class="col-lg-12 text-center mt-4">
-                            <input type="hidden" name="id" id="id" value="{{ $update->id ?? '' }}">
-                            <a href="{{ url('superadmin/module-mst-table') }}"
-                               class="btn btn-sm rounded-pill px-3 py-1 me-2"
-                               style="background:#1e58b4;color:#fff;">
-                                Back
-                            </a>
-                            <button type="submit"
-                                    class="btn btn-sm rounded-pill px-3 py-1"
-                                    style="background:#1e58b4;color:#fff;"
-                                    id="submit">
-                                <span class="spinner-border spinner-border-sm me-1" role="status" aria-hidden="true" id="spinner" style="display: none;"></span>
-                                Save Module
-                            </button>
-                        </div>
-                    </div>
-                </form>
+        <form id="form" style="width: 100%;">
+            @csrf
+            <input type="hidden" name="id" id="id" value="{{ $update->id ?? '' }}">
+
+            <div class="form-grid">
+                <div class="form-group">
+                    <label for="module_name">Module Name <span>*</span></label>
+                    <input type="text" name="module_name" id="module_name"
+                        value="{{ $update->module_name ?? '' }}"
+                        placeholder="Enter Module Name">
+                    <div class="text-danger fs-xs" id="error-module_name" style="color: #dc2626; font-size: 12px; margin-top: 4px;"></div>
+                </div>
             </div>
-        </div>
-    </div>
-</div>
+
+            <div class="submit-wrap">
+                <button type="submit" class="submit-btn" id="submit">
+                    <span id="spinner" style="display: none; margin-right: 6px;">Saving...</span>
+                    Save Module
+                </button>
+            </div>
+        </form>
+    </section>
 @endsection
 
 @push('scripts')

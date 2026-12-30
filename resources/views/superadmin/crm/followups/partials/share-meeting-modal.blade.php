@@ -56,6 +56,7 @@
         <form method="POST" action="" id="shareMeetingForm">
             @csrf
             <input type="hidden" name="meeting_link" id="shareMeetingLinkHidden" value="">
+            <input type="hidden" name="followup_id" id="shareMeetingFollowupId" value="">
             <input type="hidden" id="shareMeetingPrimaryEmail" value="">
 
             <div class="gmail-compose">
@@ -112,6 +113,7 @@
 
     var linkInput = document.getElementById('shareMeetingLink');
     var linkHidden = document.getElementById('shareMeetingLinkHidden');
+    var followupInput = document.getElementById('shareMeetingFollowupId');
     var primaryInput = document.getElementById('shareMeetingPrimaryEmail');
     var emailsSource = document.getElementById('shareMeetingEmails');
     var chipList = document.getElementById('shareMeetingChipList');
@@ -280,6 +282,7 @@
         }
         if (linkInput) linkInput.value = link;
         if (linkHidden) linkHidden.value = link;
+        if (followupInput) followupInput.value = opts.followupId || '';
         if (primaryInput) primaryInput.value = email;
         if (emailsSource) emailsSource.value = email;
         if (form) form.action = shareUrlTemplate.replace('__LEAD__', encodeURIComponent(leadId));
@@ -301,6 +304,7 @@
             window.openShareMeetingModal({
                 leadId: btn.getAttribute('data-lead-id'),
                 link: btn.getAttribute('data-meeting-link'),
+                followupId: btn.getAttribute('data-followup-id') || '',
                 email: btn.getAttribute('data-lead-email') || ''
             });
         });

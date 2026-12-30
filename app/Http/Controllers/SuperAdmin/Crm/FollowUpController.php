@@ -28,12 +28,15 @@ class FollowUpController extends Controller
         $query = Lead::whereNotNull('follow_up_date');
 
         if ($request->filled('search')) {
-            $search = $request->search;
-            $query->where(function ($q) use ($search) {
-                $q->where('company_name', 'like', "%{$search}%")
-                    ->orWhere('name', 'like', "%{$search}%")
-                    ->orWhere('email', 'like', "%{$search}%")
-                    ->orWhere('mobile', 'like', "%{$search}%");
+            $search = mb_strtolower(trim((string) $request->search));
+            $like = '%' . $search . '%';
+            $query->where(function ($q) use ($like) {
+                $q->whereRaw("LOWER(COALESCE(company_name, '')) LIKE ?", [$like])
+                    ->orWhereRaw("LOWER(COALESCE(name, '')) LIKE ?", [$like])
+                    ->orWhereRaw("LOWER(COALESCE(email, '')) LIKE ?", [$like])
+                    ->orWhereRaw("LOWER(COALESCE(mobile, '')) LIKE ?", [$like])
+                    ->orWhereRaw("LOWER(COALESCE(salutation, '')) LIKE ?", [$like])
+                    ->orWhereRaw("LOWER(COALESCE(designation, '')) LIKE ?", [$like]);
             });
         }
 
@@ -44,6 +47,11 @@ class FollowUpController extends Controller
             'meetings', 'meet' => 'meeting',
             default => $filter,
         };
+
+        // A search looks through every follow-up, including other date tabs.
+        if ($request->filled('search')) {
+            $filter = '';
+        }
 
         if ($filter === 'overdue') {
             $query->where('follow_up_date', '<', $todayStart);
@@ -118,7 +126,7 @@ class FollowUpController extends Controller
         $page = max(1, (int) $request->input('page', 1));
 
         $leads = $query
-            ->orderBy('follow_up_date', 'asc')
+            ->orderBy('follow_up_date', 'desc')
             ->paginate($perPage, ['*'], 'page', $page)
             ->withQueryString();
 
@@ -159,8 +167,14 @@ class FollowUpController extends Controller
 
         [$todayStart, $todayEnd] = $this->followUpDayBounds();
         $now = Carbon::now($this->followUpTimezone());
-        // Popup window: remind 15 minutes before scheduled time (and anything already due)
+        // Remind at 15, 10, and 5 minutes before the follow-up, and again when it is due.
         $popupThreshold = $now->copy()->addMinutes(15);
+
+        $sqlFormat = 'Y-m-d H:i:s';
+        $todayStartSql = $todayStart->format($sqlFormat);
+        $todayEndSql = $todayEnd->format($sqlFormat);
+        $popupThresholdSql = $popupThreshold->format($sqlFormat);
+        $soonEndSql = $now->copy()->addHours(2)->format($sqlFormat);
 
         
         $teamManager = $request->attributes->get('crm_team_scope_user');
@@ -192,8 +206,6 @@ class FollowUpController extends Controller
             return $q;
         };
 
-        $base = $scoped()->orderBy('follow_up_date')->limit(40);
-
         $mapLead = function (Lead $lead) use ($todayStart, $todayEnd, $now, $popupThreshold) {
             $due = $lead->follow_up_date
                 ? Carbon::parse($lead->follow_up_date)->timezone($this->followUpTimezone())
@@ -201,15 +213,24 @@ class FollowUpController extends Controller
             $bucket = 'upcoming';
             $isDue = false;
             $isUpcomingSoon = false;
+            $remindStage = null;
             if ($due) {
                 if ($due->lt($todayStart)) {
                     $bucket = 'overdue';
                 } elseif ($due->lte($todayEnd)) {
                     $bucket = 'today';
                 }
-                // Popup: due within next 15 minutes (or already past)
-                $isDue = $due->lte($popupThreshold);
-                $isUpcomingSoon = $isDue && $due->gt($now);
+                if ($due->lte($now)) {
+                    $remindStage = 'due';
+                } elseif ($due->lte($now->copy()->addMinutes(5))) {
+                    $remindStage = '5';
+                } elseif ($due->lte($now->copy()->addMinutes(10))) {
+                    $remindStage = '10';
+                } elseif ($due->lte($popupThreshold)) {
+                    $remindStage = '15';
+                }
+                $isDue = $remindStage !== null;
+                $isUpcomingSoon = in_array($remindStage, ['15', '10', '5'], true);
             }
 
             $assignee = $this->resolveFollowUpAssigneeLabel($lead->assigned_to);
@@ -226,6 +247,7 @@ class FollowUpController extends Controller
                 'follow_up_date' => $due ? $this->formatFollowUpDate($due) : null,
                 'follow_up_label' => $due ? $this->formatFollowUpDate($due) : null,
                 'follow_up_at' => $due ? $due->format('Y-m-d H:i:s') : null,
+                'follow_up_note' => trim((string) ($lead->follow_up_note ?? '')),
                 'follow_up_type' => $type,
                 'follow_up_type_label' => $type === 'meeting' ? 'Meeting' : ($type === 'call' ? 'Call' : null),
                 'meeting_link' => ($type === 'meeting' && $link !== '') ? $link : null,
@@ -234,6 +256,7 @@ class FollowUpController extends Controller
                 'is_today' => $bucket === 'today',
                 'is_due' => $isDue,
                 'is_upcoming_soon' => $isUpcomingSoon,
+                'remind_stage' => $remindStage,
                 'url' => route('crm.followups.show', $lead),
             ];
         };
@@ -244,7 +267,7 @@ class FollowUpController extends Controller
 
         $this->ensureFollowUpTypeColumns();
         $pollCols = [
-            'id', 'name', 'company_name', 'assigned_to', 'lead_status', 'follow_up_date',
+            'id', 'name', 'company_name', 'assigned_to', 'lead_status', 'follow_up_date', 'follow_up_note',
         ];
         if (Schema::connection('pgsql_crm')->hasColumn('leads', 'follow_up_type')) {
             $pollCols[] = 'follow_up_type';
@@ -253,17 +276,21 @@ class FollowUpController extends Controller
             $pollCols[] = 'meeting_link';
         }
 
-        $items = (clone $base)
+        $items = $scoped()
             ->where('follow_up_date', '<=', $todayEndSql)
+            ->orderByDesc('follow_up_date')
+            ->limit(40)
             ->get($pollCols)
             ->map($mapLead)
             ->values();
 
-        // Popup list: 15 minutes before scheduled time (and anything already due)
+        // Soonest upcoming reminder first, then older overdue follow-ups.
+        $recentFromSql = $now->copy()->subMinutes(15)->format($sqlFormat);
         $dueNow = $scoped()
             ->where('follow_up_date', '<=', $popupThresholdSql)
+            ->orderByRaw('CASE WHEN follow_up_date >= ? THEN 0 ELSE 1 END', [$recentFromSql])
             ->orderBy('follow_up_date')
-            ->limit(20)
+            ->limit(30)
             ->get($pollCols)
             ->map($mapLead)
             ->values();
@@ -287,7 +314,8 @@ class FollowUpController extends Controller
             ->values();
 
         $notificationFeed = $this->crmNotificationFeed();
-        $notificationCount = $notificationFeed['unread_count'];
+        $chatFeed = app(\App\Http\Controllers\SuperAdmin\Crm\Api\NotificationController::class)->chatNotificationFeed();
+        $notificationCount = $notificationFeed['unread_count'] + $chatFeed['unread_count'];
 
         return response()->json([
             'success' => true,
@@ -302,6 +330,7 @@ class FollowUpController extends Controller
             'due_now' => $dueNow,
             'soon' => $soon,
             'notifications' => $notificationFeed['items'],
+            'chat_notifications' => $chatFeed['items'],
             'notification_count' => $notificationCount,
             'badge_count' => $overdueCount + $todayCount + $notificationCount,
             'server_time' => $now->toIso8601String(),
@@ -357,13 +386,16 @@ class FollowUpController extends Controller
             CrmNotification::ensureTable();
             $query = CrmNotification::query();
 
+            $items = (clone $query)
+                ->latest()
+                ->limit(100)
+                ->get()
+                ->map(fn (CrmNotification $notification) => $notification->toApiArray())
+                ->all();
+
             return [
-                'items' => (clone $query)
-                    ->orderBy('is_read')
-                    ->latest()
-                    ->get()
-                    ->map(fn (CrmNotification $notification) => $notification->toApiArray())
-                    ->all(),
+                // Same lead_name / company_name as the mobile API
+                'items' => app(\App\Http\Controllers\SuperAdmin\Crm\Api\NotificationController::class)->withLeadInfo($items),
                 'unread_count' => (clone $query)->where('is_read', false)->count(),
             ];
         } catch (\Throwable $e) {
@@ -420,6 +452,7 @@ class FollowUpController extends Controller
             'emails' => 'nullable|string',
             'primary_email' => 'nullable|email',
             'meeting_link' => 'nullable|string|max:500',
+            'followup_id' => 'nullable|integer',
         ]);
 
         $link = trim((string) ($data['meeting_link'] ?? ''));
@@ -485,7 +518,7 @@ class FollowUpController extends Controller
             return back()->withErrors(['emails' => 'Could not send meeting invite. ' . $hint]);
         }
 
-        $this->markMeetingShared($lead, $emails->all(), $link);
+        $this->markMeetingShared($lead, $emails->all(), $link, $data['followup_id'] ?? null);
 
         $msg = 'Meeting invite shared with ' . $sent . ' recipient' . ($sent === 1 ? '' : 's') . '.';
         if ($failed !== []) {
@@ -593,7 +626,7 @@ class FollowUpController extends Controller
     }
 
     /** Persist shared state on the lead so the detail page can show Shared. */
-    protected function markMeetingShared(Lead $lead, array $emails, string $link): void
+    protected function markMeetingShared(Lead $lead, array $emails, string $link, $followupId = null): void
     {
         $this->ensureMeetingSharedColumns();
 
@@ -620,6 +653,50 @@ class FollowUpController extends Controller
         if ($payload !== []) {
             $lead->forceFill($payload)->save();
         }
+
+        $this->markFollowUpMeetingShared($lead, $emails, $link, $followupId);
+    }
+
+    protected function markFollowUpMeetingShared(Lead $lead, array $emails, string $link, $followupId = null): void
+    {
+        if (!Schema::connection('pgsql_crm')->hasColumn('lead_followups', 'meeting_shared_at')) {
+            return;
+        }
+
+        $query = DB::connection('pgsql_crm')->table('lead_followups')->where('lead_id', $lead->id);
+        if ($followupId) {
+            $query->where('id', (int) $followupId);
+        } else {
+            $query->where('meeting_link', $link)->orderByDesc('id');
+        }
+        $row = $query->first();
+        if (!$row) {
+            return;
+        }
+
+        $previous = $row->meeting_shared_emails ?? [];
+        if (is_string($previous)) {
+            $previous = json_decode($previous, true) ?: [];
+        }
+        if (!is_array($previous)) {
+            $previous = [];
+        }
+
+        $update = [
+            'meeting_shared_at' => now(),
+            'updated_at' => now(),
+        ];
+        if (Schema::connection('pgsql_crm')->hasColumn('lead_followups', 'meeting_shared_emails')) {
+            $update['meeting_shared_emails'] = json_encode(collect($previous)
+                ->merge($emails)
+                ->map(fn ($email) => strtolower(trim((string) $email)))
+                ->filter()
+                ->unique()
+                ->values()
+                ->all());
+        }
+
+        DB::connection('pgsql_crm')->table('lead_followups')->where('id', $row->id)->update($update);
     }
 
     protected function ensureMeetingSharedColumns(): void
@@ -645,6 +722,28 @@ class FollowUpController extends Controller
         } catch (\Throwable $e) {
             // ignore
         }
+
+        try {
+            if (Schema::connection('pgsql_crm')->hasTable('lead_followups')
+                && !Schema::connection('pgsql_crm')->hasColumn('lead_followups', 'meeting_shared_at')) {
+                DB::connection('pgsql_crm')->statement(
+                    'ALTER TABLE lead_followups ADD COLUMN IF NOT EXISTS meeting_shared_at timestamp NULL'
+                );
+            }
+        } catch (\Throwable $e) {
+            // ignore
+        }
+
+        try {
+            if (Schema::connection('pgsql_crm')->hasTable('lead_followups')
+                && !Schema::connection('pgsql_crm')->hasColumn('lead_followups', 'meeting_shared_emails')) {
+                DB::connection('pgsql_crm')->statement(
+                    'ALTER TABLE lead_followups ADD COLUMN IF NOT EXISTS meeting_shared_emails jsonb NULL'
+                );
+            }
+        } catch (\Throwable $e) {
+            // ignore
+        }
     }
 
     public function store(Request $request, Lead $lead)
@@ -652,12 +751,13 @@ class FollowUpController extends Controller
         $data = $request->validate([
             'lead_status' => 'required|string|max:100',
             'assigned_to' => 'nullable|string|max:255',
-            'follow_up_date' => 'nullable|date',
+            'follow_up_date' => ['nullable', 'date', 'regex:/^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}/'],
             'follow_up_note' => 'nullable|string',
             'follow_up_type' => 'nullable|string|in:call,meeting',
             'meeting_link' => 'nullable|string|max:500',
         ], [
             'lead_status.required' => 'Lead Status is required.',
+            'follow_up_date.regex' => 'Follow Up Date & Time must use a 4-digit year.',
         ]);
 
         $data = $this->normalizeMeetingLink($data);
@@ -730,6 +830,9 @@ class FollowUpController extends Controller
                 // Keep stdClass for Blade ($row->follow_up_date); format for display
                 $row->follow_up_date = $this->formatFollowUpDate($row->follow_up_date ?? null);
                 $row->created_at = $this->formatFollowUpDate($row->created_at ?? null);
+                if (isset($row->meeting_shared_emails) && is_string($row->meeting_shared_emails)) {
+                    $row->meeting_shared_emails = json_decode($row->meeting_shared_emails, true) ?: [];
+                }
 
                 return $row;
             })

@@ -20,52 +20,73 @@
                     </div>
                 </div>
 
-                {{-- Filter Controls --}}
-                <div class="card-body border-bottom px-4 py-3">
-                    <div class="row g-2">
-                        <div class="col-md-3">
-                            <input type="text" id="filterCustomer" class="form-control form-control-sm"
-                                placeholder="Customer">
+                {{-- Filter Panel --}}
+                <div class="table-filter-wrap" id="filterPanel">
+                    <div class="filter-grid">
+                        <div class="filter-group">
+                            <h6>Status :</h6>
+                            <div class="filter-options" id="filterStatusChips">
+                                <button type="button" class="chip active" data-status="">All</button>
+                                <button type="button" class="chip" data-status="Expiring Soon">Expiring Soon</button>
+                                <button type="button" class="chip" data-status="Expired">Expired</button>
+                            </div>
+                            <input type="hidden" id="filterStatus" value="">
                         </div>
-                        <div class="col-md-3">
-                            <input type="text" id="filterDomain" class="form-control form-control-sm"
-                                placeholder="Domain">
+
+                        <div class="filter-group">
+                            <h6>Customer &amp; Domain :</h6>
+                            <div class="date-range">
+                                <div class="date-input">
+                                    <input type="text" id="filterCustomer" placeholder="Customer" style="width: 150px; padding: 0 12px;">
+                                </div>
+                                <div class="date-input">
+                                    <input type="text" id="filterDomain" placeholder="Domain" style="width: 150px; padding: 0 12px;">
+                                </div>
+                            </div>
                         </div>
-                        <div class="col-md-3">
-                            <input type="text" id="filterEmail" class="form-control form-control-sm" placeholder="Email">
+
+                        <div class="filter-group">
+                            <h6>Contact :</h6>
+                            <div class="date-range">
+                                <div class="date-input">
+                                    <input type="text" id="filterEmail" placeholder="Email" style="width: 160px; padding: 0 12px;">
+                                </div>
+                                <div class="date-input">
+                                    <input type="text" id="filterMobile" placeholder="Mobile no." style="width: 140px; padding: 0 12px;">
+                                </div>
+                            </div>
                         </div>
-                        <div class="col-md-3">
-                            <input type="text" id="filterMobile" class="form-control form-control-sm"
-                                placeholder="Mobile no.">
+
+                        <div class="filter-group">
+                            <h6>Expiry Window :</h6>
+                            <div class="date-range">
+                                <div class="date-input">
+                                    <input type="number" min="0" step="1" id="expiringSoonDays" value="15"
+                                        placeholder="Within days"
+                                        title="Expires within (days): include subscriptions ending on or before today + N days (plus expired)"
+                                        style="width: 110px; padding: 0 12px;">
+                                </div>
+                                <div class="date-input">
+                                    <input type="number" step="1" id="filterDaysLeft"
+                                        placeholder="Days left"
+                                        title="Days left (exact): e.g. 7 or -3 (expired)"
+                                        style="width: 110px; padding: 0 12px;">
+                                </div>
+                                <button type="button" id="clearRenewalFilters" class="chip">Clear</button>
+                            </div>
                         </div>
                     </div>
-                    <div class="row g-2 mt-1 align-items-end">
-                        <div class="col-md-3">
-                            <label for="expiringSoonDays" class="form-label small text-muted mb-0">Expires within
-                                (days)</label>
-                            <input type="number" min="0" step="1" id="expiringSoonDays"
-                                class="form-control form-control-sm" value="15"
-                                title="Include subscriptions ending on or before today + N days (plus expired)">
-                        </div>
-                        <div class="col-md-3">
-                            <label for="filterDaysLeft" class="form-label small text-muted mb-0">Days left (exact)</label>
-                            <input type="number" step="1" id="filterDaysLeft" class="form-control form-control-sm"
-                                placeholder="e.g. 7 or -3 (expired)"
-                                title="Show only rows with this exact days-left; leave empty for all">
-                        </div>
-                        <div class="col-md-3">
-                            <label for="filterStatus" class="form-label small text-muted mb-0">Status</label>
-                            <select id="filterStatus" class="form-select form-select-sm">
-                                <option value="">All</option>
-                                <option value="Expiring Soon">Expiring Soon</option>
-                                <option value="Expired">Expired</option>
-                            </select>
-                        </div>
-                        <div class="col-md-3">
-                            <button type="button" id="clearRenewalFilters" class="btn btn-sm btn-light w-100">Clear
-                                Filters</button>
-                        </div>
-                    </div>
+                </div>
+
+                <div class="table-filter">
+                    <div class="border-line"></div>
+                    <button type="button" class="filter-btn" id="toggleFilter">
+                        <svg xmlns="http://www.w3.org/2000/svg" width="12" height="9" viewBox="0 0 12 9" fill="none">
+                            <path d="M0.75 0.75H10.75M2.75 4.25H8.75M4.25 7.75H7.25" stroke="white" stroke-width="1.5"
+                                stroke-linecap="round" stroke-linejoin="round" />
+                        </svg>
+                        <span>Filters</span>
+                    </button>
                 </div>
 
                 {{-- 7-Column Table matching the CSS Grid --}}
@@ -275,6 +296,14 @@
                     }
                 });
 
+                $('#filterStatusChips .chip').on('click', function() {
+                    var val = ($(this).data('status') ?? '').toString();
+                    $('#filterStatusChips .chip').removeClass('active');
+                    $(this).addClass('active');
+                    $('#filterStatus').val(val);
+                    table.ajax.reload();
+                });
+
                 $('#filterPartner,#filterCustomer,#filterDomain,#filterEmail,#filterMobile,#filterStatus,#expiringSoonDays,#filterDaysLeft')
                     .on('keyup change', function() {
                         table.ajax.reload();
@@ -283,6 +312,8 @@
                     $('#filterPartner,#filterCustomer,#filterDomain,#filterEmail,#filterMobile,#filterDaysLeft')
                         .val('');
                     $('#filterStatus').val('');
+                    $('#filterStatusChips .chip').removeClass('active');
+                    $('#filterStatusChips .chip[data-status=""]').addClass('active');
                     $('#expiringSoonDays').val('15');
                     table.ajax.reload();
                 });

@@ -15,6 +15,7 @@ use App\Http\Controllers\SuperAdmin\Crm\Api\SettingController;
 use App\Http\Controllers\SuperAdmin\Crm\Api\ReportController;
 use App\Http\Controllers\SuperAdmin\Crm\Api\ChatController;
 use App\Http\Controllers\SuperAdmin\Crm\Api\NotificationController;
+use App\Http\Controllers\SuperAdmin\Crm\Api\PushTokenController;
 use App\Http\Controllers\SuperAdmin\Crm\Api\AttendanceController;
 use App\Http\Controllers\SuperAdmin\Crm\CrmSetting\CompanyProfileController;
 use App\Http\Controllers\SuperAdmin\Crm\GlobalSearchController;
@@ -73,6 +74,11 @@ Route::prefix('crm')->name('crm.')->group(function () {
     Route::middleware('auth:crm')->group(function () {
 
         Route::get('/search', GlobalSearchController::class)->name('search.global');
+
+        // FCM push — register / remove this phone, test send
+        Route::post('/device-token', [PushTokenController::class, 'store'])->name('device-token.store');
+        Route::post('/device-token/remove', [PushTokenController::class, 'destroy'])->name('device-token.remove');
+        Route::post('/device-token/test-push', [PushTokenController::class, 'test'])->name('device-token.test');
 
         Route::prefix('attendance')->name('attendance.')->group(function () {
             Route::get('/status', [AttendanceController::class, 'status'])->name('status');
@@ -142,6 +148,11 @@ Route::prefix('crm')->name('crm.')->group(function () {
 
         Route::get('/dashboard', [DashboardController::class, 'index'])
             ->name('dashboard');
+        Route::get('/account-team/orders/dashboard', [DashboardController::class, 'accountTeamOrders'])
+            ->name('account-team.orders.dashboard');
+        Route::get('/account-team/orders/{order}', [DashboardController::class, 'accountTeamOrderDetails'])
+            ->whereNumber('order')
+            ->name('account-team.orders.show');
 
         // One location API: countries / states / cities / validate via query params
         Route::match(['get', 'post'], '/locations', [LocationController::class, 'index'])->name('locations');
@@ -376,6 +387,11 @@ Route::prefix('crm')->name('crm.')->group(function () {
             Route::post('/company-profile/delete', [SettingController::class, 'deleteCompanyProfile'])->name('company-profile.delete');
             Route::post('/company-profile/logo', [SettingController::class, 'updateCompanyLogo'])->name('company-profile.logo.update');
             Route::post('/company-profile/logo/delete', [SettingController::class, 'deleteCompanyLogo'])->name('company-profile.logo.delete');
+            Route::post('/company-profile/bank', [SettingController::class, 'updateCompanyBank'])->name('company-profile.bank.update');
+
+            // Quotation validity + invoice payment due days
+            Route::get('/quotation', [SettingController::class, 'quotationSettings'])->name('quotation');
+            Route::post('/quotation', [SettingController::class, 'updateQuotationSettings'])->name('quotation.update');
         });
 
         // Same data as web: /crm/providers and /crm/providers/{id}/plans

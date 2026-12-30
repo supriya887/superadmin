@@ -842,10 +842,11 @@
                     <div class="decl-txt">{{ $declaration }}</div>
                 </td>
                 <td class="footer-right">
+                    @php $bank = \App\Http\Controllers\SuperAdmin\Crm\CrmSetting\CompanyProfileController::bankDetails(); @endphp
                     <div class="bank-lbl">Company's Bank Details</div>
-                    <div><span class="bk-key">Bank Name</span> : ICICI BANK A/C NO. 026705002724</div>
-                    <div><span class="bk-key">A/c No.</span> : 026705002724</div>
-                    <div><span class="bk-key">Branch &amp; IFS Code</span> : ICIC0000267</div>
+                    <div><span class="bk-key">Bank Name</span> : {{ $bank['bank_name'] }}</div>
+                    <div><span class="bk-key">A/c No.</span> : {{ $bank['account_no'] }}</div>
+                    <div><span class="bk-key">Branch &amp; IFS Code</span> : {{ $bank['branch'] }} &amp; {{ $bank['ifsc'] }}</div>
                     <div class="sign-block">
                         <div class="sign-for">for {{ $companyTitleFy }}</div>
                         <div style="font-weight:bold;">Authorised Signatory</div>

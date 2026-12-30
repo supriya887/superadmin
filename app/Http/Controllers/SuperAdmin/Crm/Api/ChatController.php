@@ -127,12 +127,7 @@ class ChatController extends WebChatController
         return $this->message($request, $id);
     }
 
-    /**
-     * Delete message.
-     * Body/query: scope=me|everyone
-     * - me: hide for you only (any message)
-     * - everyone: soft-delete for all (your messages only)
-     */
+    /** Delete message for me only (everyone not supported). */
     public function destroyMessage(Request $request, int $id, int $messageId)
     {
         if (!$this->canSee($id)) {
@@ -143,46 +138,34 @@ class ChatController extends WebChatController
             ], 404);
         }
 
-        $scope = $this->normalizeDeleteScope($request->input('scope', $request->query('scope', 'me')));
-
         try {
-            $deleted = $this->deleteChatMessage($id, $messageId, $scope);
+            $deleted = $this->deleteChatMessage($id, $messageId, 'me');
         } catch (\Illuminate\Validation\ValidationException $e) {
-            $status = str_contains(strtolower($e->getMessage()), 'own') ? 403 : 422;
-
             return response()->json([
                 'success' => false,
                 'message' => collect($e->errors())->flatten()->first() ?: $e->getMessage(),
                 'errors' => $e->errors(),
                 'data' => null,
-            ], $status);
+            ], 422);
         }
 
-        $broadcasted = (bool) ($deleted['broadcasted'] ?? false);
-        $broadcastError = $deleted['broadcast_error'] ?? null;
         unset($deleted['broadcasted'], $deleted['broadcast_error']);
         $realtime = $this->chatRealtimeMeta($id);
 
         return response()->json([
             'success' => true,
-            'message' => ($deleted['scope'] ?? $scope) === 'everyone' ? 'Message deleted for everyone.' : 'Message deleted for you.',
+            'message' => 'Message deleted for you.',
             'data' => [
                 'message' => $deleted,
-                'scope' => $deleted['scope'] ?? $scope,
-                'broadcasted' => $broadcasted,
-                'broadcast' => [
-                    'channel' => 'private-crm.chat.' . $id,
-                    'event' => 'message.deleted',
-                    'ok' => $broadcasted,
-                    'error' => $broadcastError,
-                ],
+                'scope' => 'me',
+                'broadcasted' => false,
                 'me' => $realtime['me'] ?? null,
                 'realtime' => $realtime,
             ],
         ]);
     }
 
-    /** Bulk delete. Body: { "message_ids": [1,2], "scope": "me"|"everyone" } */
+    /** Bulk delete for me only. Body: { "message_ids": [1,2] } */
     public function destroyMessagesBulk(Request $request, int $id)
     {
         if (!$this->canSee($id)) {
@@ -194,7 +177,6 @@ class ChatController extends WebChatController
         }
 
         $ids = $request->input('message_ids', $request->input('ids', []));
-        $scope = $this->normalizeDeleteScope($request->input('scope', 'me'));
         if (!is_array($ids)) {
             return response()->json([
                 'success' => false,
@@ -204,7 +186,7 @@ class ChatController extends WebChatController
         }
 
         try {
-            $result = $this->deleteChatMessagesBulk($id, $ids, $scope);
+            $result = $this->deleteChatMessagesBulk($id, $ids, 'me');
         } catch (\Illuminate\Validation\ValidationException $e) {
             return response()->json([
                 'success' => false,
@@ -218,19 +200,13 @@ class ChatController extends WebChatController
 
         return response()->json([
             'success' => true,
-            'message' => 'Messages deleted.',
+            'message' => 'Messages deleted for you.',
             'data' => [
                 'chat_id' => $id,
-                'scope' => $result['scope'] ?? $scope,
+                'scope' => 'me',
                 'messages' => $result['deleted'],
                 'skipped' => $result['skipped'],
-                'broadcasted' => (bool) ($result['broadcasted'] ?? false),
-                'broadcast' => [
-                    'channel' => 'private-crm.chat.' . $id,
-                    'event' => 'message.deleted',
-                    'ok' => (bool) ($result['broadcasted'] ?? false),
-                    'error' => $result['broadcast_error'] ?? null,
-                ],
+                'broadcasted' => false,
                 'me' => $realtime['me'] ?? null,
                 'realtime' => $realtime,
             ],
@@ -305,13 +281,11 @@ class ChatController extends WebChatController
         ]);
     }
 
-    /** Delete chat. Body/query: scope=me|everyone */
+    /** Delete chat from my list only (always scope=me — no delete for everyone). */
     public function destroy(Request $request, int $id)
     {
-        $scope = $this->normalizeDeleteScope($request->input('scope', $request->query('scope', 'me')));
-
         try {
-            $result = $this->deleteChat($id, $scope);
+            $result = $this->deleteChat($id, 'me');
         } catch (\Illuminate\Validation\ValidationException $e) {
             return response()->json([
                 'success' => false,
@@ -323,16 +297,15 @@ class ChatController extends WebChatController
 
         return response()->json([
             'success' => true,
-            'message' => $scope === 'everyone' ? 'Chat deleted for everyone.' : 'Chat deleted for you.',
+            'message' => 'Chat deleted for you.',
             'data' => $result,
         ]);
     }
 
-    /** Bulk delete chats. Body: { "chat_ids": [1,2], "scope": "me"|"everyone" } */
+    /** Bulk delete chats from my list only. Body: { "chat_ids": [1,2] } */
     public function destroyBulk(Request $request)
     {
         $ids = $request->input('chat_ids', $request->input('ids', []));
-        $scope = $this->normalizeDeleteScope($request->input('scope', 'me'));
         if (!is_array($ids)) {
             return response()->json([
                 'success' => false,
@@ -342,7 +315,7 @@ class ChatController extends WebChatController
         }
 
         try {
-            $result = $this->deleteChatsBulk($ids, $scope);
+            $result = $this->deleteChatsBulk($ids, 'me');
         } catch (\Illuminate\Validation\ValidationException $e) {
             return response()->json([
                 'success' => false,
@@ -354,10 +327,10 @@ class ChatController extends WebChatController
 
         return response()->json([
             'success' => true,
-            'message' => 'Chats deleted.',
+            'message' => 'Chats deleted for you.',
             'data' => [
                 'chat_ids' => $result['chat_ids'],
-                'scope' => $result['scope'] ?? $scope,
+                'scope' => 'me',
                 'skipped' => $result['skipped'],
             ],
         ]);

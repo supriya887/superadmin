@@ -461,17 +461,13 @@ class PlanController extends Controller
 
             if ($isUpdate) {
                 $plan->update($data);
-                if (Schema::connection('pgsql_product')->hasTable('plan_app')) {
-                    $plan->apps()->sync($request->input('apps', []));
-                }
+                $this->syncPlanApps($plan, $request->input('apps', []));
 
                 return response()->json(['success' => true, 'message' => 'Plan updated successfully.']);
             }
 
             $plan = Plan::create($data);
-            if (Schema::connection('pgsql_product')->hasTable('plan_app')) {
-                $plan->apps()->sync($request->input('apps', []));
-            }
+            $this->syncPlanApps($plan, $request->input('apps', []));
 
             $payload = ['success' => true, 'message' => 'Plan added successfully.'];
             if ($legacyManual) {
@@ -498,6 +494,21 @@ class PlanController extends Controller
      * @param  list<string>  $planColumns
      * @return array<string, mixed>
      */
+    private function syncPlanApps(Plan $plan, $apps): void
+    {
+        $db = DB::connection('pgsql_product');
+        if (!Schema::connection('pgsql_product')->hasTable('plan_app')) {
+            return;
+        }
+
+        // plan_app.id sequence can lag behind imported rows → realign before inserting.
+        $db->statement(
+            "SELECT setval(pg_get_serial_sequence('plan_app', 'id'), COALESCE((SELECT MAX(id) FROM plan_app), 0) + 1, false)"
+        );
+
+        $plan->apps()->sync($apps);
+    }
+
     private function filterPlanDataForExistingColumns(array $data, array $planColumns): array
     {
         return array_intersect_key($data, array_flip($planColumns));

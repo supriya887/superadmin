@@ -34,18 +34,21 @@
                             $providerId = (int) $matchedProvider->id;
                         }
                     }
-                    // Resolve plan by name under this provider when id is missing
-                    if ($planId < 1 && $providerId > 0 && $planName !== '') {
-                        $matched = \App\Models\Plan::query()
-                            ->where('provider_id', $providerId)
+                    // Legacy lead services may have a plan name but no provider or plan ID.
+                    if ($planId < 1 && $planName !== '') {
+                        $planQuery = \App\Models\Plan::query()
                             ->where(function ($q) use ($planName) {
                                 $q->whereRaw('LOWER(TRIM(name)) = ?', [strtolower($planName)])
                                     ->orWhereRaw('LOWER(TRIM(title)) = ?', [strtolower($planName)]);
-                            })
-                            ->first(['id', 'name', 'title', 'slug', 'actual_price', 'price', 'provider_id']);
+                            });
+                        if ($providerId > 0) {
+                            $planQuery->where('provider_id', $providerId);
+                        }
+                        $matched = $planQuery->first(['id', 'name', 'title', 'slug', 'actual_price', 'price', 'provider_id']);
                         if ($matched) {
                             $plan = $matched;
                             $planId = (int) $matched->id;
+                            $providerId = (int) $matched->provider_id;
                         }
                     }
                 } catch (\Throwable $e) {
@@ -124,7 +127,7 @@
     <section class="common-form">
         <h3>Quotation Detail</h3>
 
-        <div class="form-grid">
+        <div class="form-grid quotation-detail-fields">
             @php
                 $selectedLeadId = (string) old('lead_id', optional($lead)->id ?? optional($quotation)->lead_id ?? '');
                 $leadLocked = $selectedLeadId !== '';
@@ -146,7 +149,7 @@
             <div class="form-group">
                 <label>Lead</label>
                 <div class="loc-select" data-lookup="lead">
-                    <button type="button" class="loc-select-btn {{ $selectedLeadId ? '' : 'is-placeholder' }}" id="leadSelectBtn">{{ $selectedLeadLabel }}</button>
+                    <button type="button" class="loc-select-btn {{ $selectedLeadId ? '' : 'is-placeholder' }}" id="leadSelectBtn" {{ $isEdit ? 'disabled' : '' }}>{{ $selectedLeadLabel }}</button>
                     <div class="loc-select-panel">
                         <input type="text" class="loc-select-search" placeholder="Search lead" autocomplete="off">
                         <div class="loc-select-list" id="leadLookupList"></div>
@@ -232,6 +235,24 @@
             <div class="form-group">
                 <label>Discount (in %) <span>*</span></label>
                 <input type="number" name="discount" min="0" max="100" step="0.01" value="{{ old('discount', $quotation->discount ?? '') }}" required>
+            </div>
+
+            @php
+                $validity = $validity ?? [];
+                $canEditValidity = !empty($validity['can_edit_validity']);
+            @endphp
+            <div class="form-group">
+                <label>Validity Period (days)</label>
+                <input type="number" name="validity_days" id="quoteValidityDays" min="1" max="{{ \App\Models\Quotation::MAX_VALIDITY_DAYS }}" step="1"
+                    value="{{ old('validity_days', $validity['validity_days'] ?? '') }}" {{ $canEditValidity ? '' : 'readonly' }}>
+                <div class="form-hint">Default from Settings: {{ $validity['default_validity_days'] ?? '' }} days{{ $canEditValidity ? '' : ' (no permission to change)' }}</div>
+            </div>
+
+            <div class="form-group">
+                <label>Expiry Date</label>
+                <input  readonly type="date" name="valid_date" id="quoteValidDate" min="{{ $validity['quotation_date'] ?? '' }}"
+                    data-base="{{ $validity['quotation_date'] ?? '' }}"
+                    value="{{ old('valid_date', $validity['valid_date'] ?? '') }}" {{ $canEditValidity ? '' : 'readonly' }}>
             </div>
 
             <input type="hidden" name="deal_type" id="dealType" value="new">
@@ -340,7 +361,7 @@
 
                         <div class="form-group plan-group">
 
-                            <label><span class="plan-label">Plan</span> <span>*</span></label>
+                            <label><div class="plan-label">Plan</div> <span>*</span></label>
 
                             @php
                                 $rowProviderKey = (string) ($row['provider_id'] ?? '');
@@ -423,13 +444,13 @@
 
 
                         <div class="form-group">
-                            <label><span class="qty-label">Quantity</span> <span>*</span></label>
+                            <label><div class="qty-label">Quantity</div> <span>*</span></label>
                             <input type="number" name="plans[{{ $i }}][quantity]" class="qty-input" min="1" value="{{ $row['quantity'] ?? 1 }}" required>
                         </div>
 
 
                         <div class="form-group">
-                            <label><span class="rate-label">Rate</span> <span>*</span></label>
+                            <label><div class="rate-label">Rate</div> <span >*</span></label>
                             <input type="hidden" name="plans[{{ $i }}][rate]" class="unit-rate-input" value="{{ $row['annual_rate'] ?? $row['rate'] ?? '' }}">
                             <input type="number" class="rate-input" value="{{ number_format((float) ($row['annual_rate'] ?? $row['rate'] ?? 0) * (int) ($row['quantity'] ?? 1), 2, '.', '') }}" min="0" step="0.01" readonly>
                         </div>
@@ -1519,26 +1540,17 @@ document.addEventListener('DOMContentLoaded', function () {
             return;
         }
         if (e.target.classList.contains('provider-select')) {
-            var chosenProvider = String(e.target.value || '');
-            var otherProvider = '';
-            plansWrapper.querySelectorAll('.plan-box').forEach(function (box) {
-                if (box === row || otherProvider) return;
-                var sel = box.querySelector('.provider-select');
-                if (sel && sel.value) otherProvider = String(sel.value);
-            });
-            if (chosenProvider && otherProvider && chosenProvider !== otherProvider) {
-                showFieldError(e.target, 'A quotation can only include one provider.');
-                e.target.value = '';
-                loadPlans('', row.querySelector('.plan-select'), row.querySelector('.sku-input'), row.querySelector('.unit-rate-input'));
-                return;
-            }
             var planSel = row.querySelector('.plan-select');
+            if (planSel) {
+                planSel.removeAttribute('data-selected');
+                planSel.removeAttribute('data-selected-name');
+                planSel.value = '';
+            }
             loadPlans(
                 e.target.value,
                 planSel,
                 row.querySelector('.sku-input'),
-                row.querySelector('.unit-rate-input'),
-                planSel ? (planSel.value || planSel.getAttribute('data-selected') || '') : ''
+                row.querySelector('.unit-rate-input')
             );
             return;
         }
@@ -1629,7 +1641,7 @@ document.addEventListener('DOMContentLoaded', function () {
 
                 <div class="form-group plan-group">
 
-                    <label><span class="plan-label">Plan</span> <span>*</span></label>
+                    <label><div class="plan-label">Plan</div> <span>*</span></label>
 
                     <select
                         class="form-control plan-select"
@@ -1681,13 +1693,13 @@ document.addEventListener('DOMContentLoaded', function () {
 
 
                 <div class="form-group">
-                    <label><span class="qty-label">Quantity</span> <span>*</span></label>
+                    <label><div class="qty-label">Quantity</div> <span>*</span></label>
                     <input type="number" name="plans[${index}][quantity]" class="qty-input" min="1" value="1" required>
                 </div>
 
 
                 <div class="form-group">
-                    <label><span class="rate-label">Rate</span> <span>*</span></label>
+                    <label><div class="rate-label">Rate</div> <span>*</span></label>
                     <input type="hidden" name="plans[${index}][rate]" class="unit-rate-input">
                     <input type="number" class="rate-input" min="0" step="0.01" readonly>
                 </div>
@@ -1867,6 +1879,31 @@ document.addEventListener('DOMContentLoaded', function () {
         });
     }
 });
+
+// Validity days <-> expiry date
+(function () {
+    const daysInput = document.getElementById('quoteValidityDays');
+    const dateInput = document.getElementById('quoteValidDate');
+    if (!daysInput || !dateInput || daysInput.readOnly) return;
+    const base = dateInput.dataset.base ? new Date(dateInput.dataset.base + 'T00:00:00') : null;
+    if (!base) return;
+    const toIso = function (d) {
+        return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+    };
+    daysInput.addEventListener('input', function () {
+        const days = parseInt(daysInput.value, 10);
+        if (!days || days < 1) return;
+        const d = new Date(base);
+        d.setDate(d.getDate() + days);
+        dateInput.value = toIso(d);
+    });
+    dateInput.addEventListener('change', function () {
+        if (!dateInput.value) return;
+        const d = new Date(dateInput.value + 'T00:00:00');
+        const days = Math.round((d - base) / 86400000);
+        if (days >= 0) daysInput.value = days;
+    });
+})();
 </script>
 </main>
 @endsection
