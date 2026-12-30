@@ -1,130 +1,167 @@
 @extends('superadmin.layouts.app')
 
 @section('content')
-<div class="container-fluid">
-    <div class="row">
-        <div class="col-lg-8 col-xl-7 offset-lg-2 offset-xl-2 mt-2">
-            <div class="card card-primary">
-                <div class="card-header">
-                    <h3 class="card-title mb-0">{{ isset($user) ? 'Edit Customer' : 'Add New Customer' }}</h3>
-                </div>
-                <form id="customerForm" method="POST">
-                    @csrf
-                    @if(isset($user))
-                        <input type="hidden" name="id" value="{{ $user->id }}">
-                    @endif
-                    @php($restrictedEdit = isset($user))
-                    @php($showGstinDerived = $restrictedEdit && !empty($user->gstin))
-                    @php($statusVal = (string) (old('status2', $user->status ?? '1')))
-                    <div class="card-body">
-                        <div class="form-group mt-2">
-                            <label for="name">Name <span class="text-danger">*</span></label>
-                            <input type="text" name="name" class="form-control" id="name" placeholder="Enter Name" value="{{ old('name', $user->name ?? '') }}">
-                            <div class="text-danger fs-xs" id="error-name"></div>
-                        </div>
-                        <div class="form-group mt-2">
-                            <label for="email">Email <span class="text-danger">*</span></label>
-                            <input type="email" name="email" class="form-control" id="email" placeholder="Enter Email" value="{{ old('email', $user->email ?? '') }}">
-                            <div class="text-danger fs-xs" id="error-email"></div>
-                        </div>
-                        <div class="form-group mt-2">
-                            <label for="mobile">Mobile <span class="text-danger">*</span></label>
-                            <input type="text" name="mobile" class="form-control" id="mobile" placeholder="Enter Mobile" value="{{ old('mobile', $user->mobile ?? '') }}">
-                            <div class="text-danger fs-xs" id="error-mobile"></div>
-                        </div>
+@php
+    $restrictedEdit = isset($user);
+    $showGstinDerived = $restrictedEdit && !empty($user->gstin);
+    $statusVal = (string) (old('status2', $user->status ?? '1'));
+    $pageHeading = isset($user) ? 'Edit Customer' : 'Add New Customer';
+@endphp
 
-                        <div class="form-group mt-3">
-                            <label for="status2">Customer status  <span class="text-danger">*</span></label>
-                            {{-- @if(!$restrictedEdit)
-                                <input type="hidden" name="status2" id="status2_submit" value="{{ $statusVal === '0' ? '0' : '1' }}">
-                            @endif --}}
-                            <select name="status2" id="status2" class="form-control">
-                                <option value="1" {{ $statusVal === '1' || $statusVal === '' ? 'selected' : '' }}>Active</option>
-                                <option value="0" {{ $statusVal === '0' ? 'selected' : '' }}>Inactive</option>
-                            </select>
-                            <div class="text-danger fs-xs" id="error-status2"></div>
-                        </div>
-
-                        <div class="form-group mt-3">
-                            <label for="gstin">GSTIN <span class="text-danger">*</span></label>
-                            <div class="d-flex align-items-stretch gap-2">
-                                <input type="text" name="gstin" class="form-control text-uppercase @if($restrictedEdit) bg-light @endif" id="gstin" maxlength="15" autocomplete="off"
-                                       placeholder="15-character GSTIN (e.g. 22AAAAA0000A1Z5)"
-                                       value="{{ old('gstin', $user->gstin ?? '') }}" @if($restrictedEdit) readonly @endif>
-                                {{-- <div class="d-flex align-items-center flex-shrink-0" id="gstin_spinner_wrap" style="min-width: 2rem;"> --}}
-                                    <span class="spinner-border spinner-border-sm text-primary" id="gstin_spinner" role="presentation" style="display:none;" aria-hidden="true"></span>
-                                {{-- </div> --}}
-                            </div>
-                            <small class="text-muted d-block mt-1">Details load automatically when you leave this field (valid format required).</small>
-                            <div class="text-danger fs-xs mt-1" id="error-gstin"></div>
-                        </div>
-
-                        <div id="b2c_gstin_derived_fields" class="{{ $showGstinDerived ? '' : 'd-none' }}">
-                            {{-- <hr class="my-3"> --}}
-                            {{-- <p class="small text-muted mb-3 mb-md-2">Company &amp; address (filled from GSTIN; you can edit if needed)</p> --}}
-
-                            <div class="form-group mt-2">
-                                <label for="pan_no">PAN No. <span class="text-danger">*</span></label>
-                                <input type="text" name="pan_no" class="form-control bg-light" id="pan_no" placeholder="PAN No." value="{{ old('pan_no', $user->pan_no ?? '') }}" readonly>
-                                <div class="text-danger fs-xs" id="error-pan_no"></div>
-                            </div>
-
-                            <div class="form-group mt-2">
-                                <label for="company_name">Company Name <span class="text-danger">*</span></label>
-                                <input type="text" name="company_name" class="form-control bg-light" id="company_name" placeholder="Company Name" value="{{ old('company_name', $user->company_name ?? '') }}" readonly>
-                                <div class="text-danger fs-xs" id="error-company_name"></div>
-                            </div>
-                            <div class="form-group mt-2">
-                                <label for="company_address">Company Address <span class="text-danger">*</span></label>
-                                <input type="text" name="company_address" class="form-control bg-light" id="company_address" placeholder="Company Address" value="{{ old('company_address', $user->company_address ?? '') }}" readonly>
-                                <div class="text-danger fs-xs" id="error-company_address"></div>
-                            </div>
-                            <div class="row">
-                                <div class="col-md-6">
-                                    <div class="form-group mt-2">
-                                        <label for="country">Country <span class="text-danger">*</span></label>
-                                        <input type="text" name="country" class="form-control bg-light" id="country" placeholder="Country" value="{{ old('country', $user->country ?? '') }}" readonly>
-                                        <div class="text-danger fs-xs" id="error-country"></div>
-                                    </div>
-                                </div>
-                                <div class="col-md-6">
-                                    <div class="form-group mt-2">
-                                        <label for="state">State <span class="text-danger">*</span></label>
-                                        <input type="text" name="state" class="form-control bg-light" id="state" placeholder="State" value="{{ old('state', $user->state ?? '') }}" readonly>
-                                        <div class="text-danger fs-xs" id="error-state"></div>
-                                    </div>
-                                </div>
-                            </div>
-                            <div class="row">
-                                <div class="col-md-6">
-                                    <div class="form-group mt-2">
-                                        <label for="city">City <span class="text-danger">*</span></label>
-                                        <input type="text" name="city" class="form-control bg-light" id="city" placeholder="City" value="{{ old('city', $user->city ?? '') }}" readonly>
-                                        <div class="text-danger fs-xs" id="error-city"></div>
-                                    </div>
-                                </div>
-                                <div class="col-md-6">
-                                    <div class="form-group mt-2">
-                                        <label for="postcode">Pincode <span class="text-danger">*</span></label>
-                                        <input type="text" name="postcode" class="form-control bg-light" id="postcode" placeholder="Pincode" value="{{ old('postcode', $user->postcode ?? '') }}" readonly>
-                                        <div class="text-danger fs-xs" id="error-postcode"></div>
-                                    </div>
-                                </div>
-                            </div>
-                        </div>
-                    </div>
-                    <div class="card-footer">
-                        <button type="submit" class="btn btn-primary" id="submitBtn">
-                            <span class="spinner-border spinner-border-sm me-1" id="spinner" style="display:none;"></span>
-                            Submit
-                        </button>
-                        <a href="{{ url('superadmin/b2c-customers-list') }}" class="btn btn-secondary ms-2">Cancel</a>
-                    </div>
-                </form>
-            </div>
+<div class="page-header">
+    <div class="">
+        <div class="breadcrumb welcome-text">
+            <p>
+                <a href="{{ route('superadmin.dashboard') }}">Dashboard</a>
+                <span>/</span>
+                <a href="{{ url('superadmin/b2c-customers-list') }}">B2C</a>
+                <span>/</span>
+                <a href="{{ url('superadmin/b2c-customers-list') }}">Customers</a>
+            </p>
         </div>
+        <h2>{{ $pageHeading }}</h2>
+    </div>
+    <div class="back">
+        <a href="{{ url('superadmin/b2c-customers-list') }}" class="back-btn">
+            <svg xmlns="http://www.w3.org/2000/svg" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M19 12H5"/>
+                <path d="M12 19l-7-7 7-7"/>
+            </svg>
+            <span>Back</span>
+        </a>
     </div>
 </div>
+
+<!--========================== Customers ===========================-->
+<form id="customerForm" method="POST">
+    @csrf
+    @if(isset($user))
+        <input type="hidden" name="id" value="{{ $user->id }}">
+    @endif
+
+    <section class="common-form">
+
+        <h3>Contact Details</h3>
+
+        <div class="form-grid">
+
+            <div class="form-group">
+                <label for="name">Name <span>*</span></label>
+                <input type="text" name="name" id="name" placeholder="Enter Name" value="{{ old('name', $user->name ?? '') }}">
+                <div class="text-danger fs-xs" id="error-name"></div>
+            </div>
+
+            <div class="form-group">
+                <label for="email">Email <span>*</span></label>
+                <input type="email" name="email" id="email" placeholder="Enter Email" value="{{ old('email', $user->email ?? '') }}">
+                <div class="text-danger fs-xs" id="error-email"></div>
+            </div>
+
+            <div class="form-group">
+                <label for="mobile">Mobile Number <span>*</span></label>
+                <div class="phone-group">
+                    <div class="select-wrap">
+                        <select aria-label="Country code">
+                            <option selected>+91</option>
+                        </select>
+                    </div>
+                    <input type="text" name="mobile" id="mobile" placeholder="Enter Mobile Number" value="{{ old('mobile', $user->mobile ?? '') }}">
+                </div>
+                <div class="text-danger fs-xs" id="error-mobile"></div>
+            </div>
+
+            <div class="form-group">
+                <label for="status2">Customer Status <span>*</span></label>
+                <select name="status2" id="status2">
+                    <option value="1" {{ $statusVal === '1' || $statusVal === '' ? 'selected' : '' }}>Active</option>
+                    <option value="0" {{ $statusVal === '0' ? 'selected' : '' }}>Inactive</option>
+                </select>
+                <div class="text-danger fs-xs" id="error-status2"></div>
+            </div>
+
+        </div>
+
+        <br>
+
+        <h3>Company Details</h3>
+
+        <div class="form-grid">
+
+            <div class="form-group">
+                <label for="gstin">GSTIN <span>*</span></label>
+                <div class="gstin-group">
+                    <input type="text" name="gstin" id="gstin" maxlength="15" autocomplete="off"
+                           style="text-transform: uppercase;"
+                           placeholder="15-character GSTIN (e.g. 22AAAAA0000A1Z5)"
+                           value="{{ old('gstin', $user->gstin ?? '') }}" @if($restrictedEdit) readonly @endif>
+                    @if(!$restrictedEdit)
+                        <button type="button" id="gstinSearchBtn">
+                            <span class="spinner-border spinner-border-sm" id="gstin_spinner" role="presentation" style="display:none;" aria-hidden="true"></span>
+                            Search
+                        </button>
+                    @endif
+                </div>
+                <small class="refund-info">Details load automatically when you leave this field (valid format required).</small>
+                <div class="text-danger fs-xs" id="error-gstin"></div>
+            </div>
+
+            <div id="b2c_gstin_derived_fields" style="{{ $showGstinDerived ? 'display: contents;' : 'display: none;' }}">
+
+                <div class="form-group">
+                    <label for="company_name">Company Name <span>*</span></label>
+                    <input type="text" name="company_name" id="company_name" placeholder="Company Name" value="{{ old('company_name', $user->company_name ?? '') }}" readonly>
+                    <div class="text-danger fs-xs" id="error-company_name"></div>
+                </div>
+
+                <div class="form-group">
+                    <label for="pan_no">PAN No. <span>*</span></label>
+                    <input type="text" name="pan_no" id="pan_no" placeholder="PAN No." value="{{ old('pan_no', $user->pan_no ?? '') }}" readonly>
+                    <div class="text-danger fs-xs" id="error-pan_no"></div>
+                </div>
+
+                <div class="form-group">
+                    <label for="company_address">Company Address <span>*</span></label>
+                    <input type="text" name="company_address" id="company_address" placeholder="Company Address" value="{{ old('company_address', $user->company_address ?? '') }}" readonly>
+                    <div class="text-danger fs-xs" id="error-company_address"></div>
+                </div>
+
+                <div class="form-group">
+                    <label for="country">Country <span>*</span></label>
+                    <input type="text" name="country" id="country" placeholder="Enter Country" value="{{ old('country', $user->country ?? '') }}" readonly>
+                    <div class="text-danger fs-xs" id="error-country"></div>
+                </div>
+
+                <div class="form-group">
+                    <label for="state">State <span>*</span></label>
+                    <input type="text" name="state" id="state" placeholder="Enter State" value="{{ old('state', $user->state ?? '') }}" readonly>
+                    <div class="text-danger fs-xs" id="error-state"></div>
+                </div>
+
+                <div class="form-group">
+                    <label for="city">City <span>*</span></label>
+                    <input type="text" name="city" id="city" placeholder="Enter City" value="{{ old('city', $user->city ?? '') }}" readonly>
+                    <div class="text-danger fs-xs" id="error-city"></div>
+                </div>
+
+                <div class="form-group">
+                    <label for="postcode">Pincode <span>*</span></label>
+                    <input type="text" name="postcode" id="postcode" placeholder="Enter Pincode" value="{{ old('postcode', $user->postcode ?? '') }}" readonly>
+                    <div class="text-danger fs-xs" id="error-postcode"></div>
+                </div>
+
+            </div>
+
+        </div>
+
+        <div class="submit-wrap">
+            <button type="submit" class="submit-btn" id="submitBtn">
+                <span class="spinner-border spinner-border-sm" id="spinner" style="display:none;"></span>
+                {{ isset($user) ? 'Save Changes' : 'Create Profile' }}
+            </button>
+        </div>
+
+    </section>
+</form>
 @endsection
 
 @push('scripts')
@@ -173,14 +210,14 @@
         }
 
         function hideDerivedSection() {
-            $('#b2c_gstin_derived_fields').addClass('d-none');
+            $('#b2c_gstin_derived_fields').css('display', 'none');
             if (!restrictedEdit) {
                 clearDerivedValues();
             }
         }
 
         function showDerivedSection() {
-            $('#b2c_gstin_derived_fields').removeClass('d-none');
+            $('#b2c_gstin_derived_fields').css('display', 'contents');
         }
 
         function applyGstinResponse(response) {
@@ -268,6 +305,7 @@
 
         if (!$('#gstin').prop('readonly')) {
             $('#gstin').on('blur', onGstinBlur);
+            $('#gstinSearchBtn').on('click', onGstinBlur);
         }
 
         $('#customerForm').on('submit', function (e) {
@@ -276,7 +314,7 @@
             $('#spinner').show();
 
             $('.text-danger.fs-xs').text('');
-            $('.form-control').removeClass('is-invalid');
+            $('#customerForm input, #customerForm select').removeClass('is-invalid');
 
             $.ajax({
                 url: "{{ url('superadmin/b2c-customers-validation') }}",

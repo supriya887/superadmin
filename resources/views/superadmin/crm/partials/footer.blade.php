@@ -497,7 +497,7 @@
 
 {{-- Follow-up due reminder (any CRM page; opened by poll JS) --}}
 <div class="fu-due-modal" id="followupDueModal" aria-hidden="true" role="dialog" aria-modal="true" aria-labelledby="followupDueTitle">
-    <div class="fu-due-backdrop" data-fu-ignore></div>
+    <div class="fu-due-backdrop"></div>
     <div class="fu-due-card">
         <div class="fu-due-head">
             <div>
@@ -505,11 +505,11 @@
                 <h3 id="followupDueTitle">Follow-up reminder</h3>
                 <p class="fu-due-count" id="followupDueCount">Checking…</p>
             </div>
-            <button type="button" class="fu-due-x" data-fu-ignore aria-label="Ignore">&times;</button>
+            <button type="button" class="fu-due-x" data-fu-dismiss aria-label="Close">&times;</button>
         </div>
         <div class="fu-due-list" id="followupDueList"></div>
         <div class="fu-due-actions">
-            <button type="button" class="submit-btn back-btn" id="followupDueIgnoreBtn" data-fu-ignore>Ignore</button>
+            <button type="button" class="submit-btn back-btn" id="followupDueIgnoreBtn" data-fu-mute>Don't show again</button>
             <a href="{{ route('crm.followups') }}" class="submit-btn" id="followupDueViewBtn">View</a>
         </div>
     </div>
@@ -865,8 +865,10 @@
         var fuPollUrl = @json(route('crm.followups.poll'));
         var fuSeenKey = 'crm_fu_notified_ids';
         var fuDismissKey = 'crm_fu_dismissed_until';
-        var fuIgnoredKey = 'crm_fu_ignored_ids'; // Ignore hides these due reminders this session
+        var fuIgnoredKey = 'crm_fu_ignored_ids'; // Dismiss hides this reminder stage for the session
+        var fuMuteKey = 'crm_fu_dont_show'; // Don't show again hides every stage for this follow-up
         var fuActivePopupIds = [];
+        var fuLastDueData = null;
 
         function fuSeenIds() {
             try { return JSON.parse(sessionStorage.getItem(fuSeenKey) || '[]'); } catch (e) { return []; }
@@ -936,19 +938,40 @@
             }
 
             var html = '';
+            function leadLine(item) {
+                var parts = [item.company_name, item.lead_name].filter(function (v, i, a) { return v && a.indexOf(v) === i; });
+                return parts.length ? '<small>' + escapeHtml(parts.join(' · ')) + '</small>' : '';
+            }
+            var feedRows = [];
             notifications.forEach(function (item) {
                 var unread = !item.is_read;
                 var title = item.title || 'CRM notification';
-                html += '<div class="side-notification' + (unread ? ' unread' : '') + '" data-crm-notif-id="' + escapeHtml(item.id) + '">'
+                var row = '<div class="side-notification' + (unread ? ' unread' : '') + '" data-crm-notif-id="' + escapeHtml(item.id) + '">'
                     + '<a href="' + escapeHtml(item.link || '#') + '" class="side-notification-content">'
                     + '<div class="side-notification-top"><h4>' + escapeHtml(title) + '</h4>'
                     + (unread ? '<span class="notification-dot"></span>' : '') + '</div>'
                     + '<p>' + escapeHtml(item.message || '') + '</p>'
+                    + leadLine(item)
                     + '<small>' + escapeHtml(item.time_ago || '') + '</small>'
                     + '</a>'
                     + '<button type="button" class="crm-notif-del" data-crm-notif-id="' + escapeHtml(item.id) + '" title="Remove" aria-label="Delete notification">'
                     + '&times;</button></div>';
+                feedRows.push({ at: item.created_at || '', html: row });
             });
+            (data.chat_notifications || []).forEach(function (item) {
+                var row = '<div class="side-notification unread">'
+                    + '<a href="' + escapeHtml(item.link || '#') + '" class="side-notification-content">'
+                    + '<div class="side-notification-top"><h4>' + escapeHtml(item.title || 'New CRM Chat Message') + '</h4>'
+                    + '<span class="notification-dot"></span></div>'
+                    + '<p>' + escapeHtml(item.message || '') + '</p>'
+                    + leadLine(item)
+                    + '<small>' + escapeHtml(item.time_ago || '') + '</small>'
+                    + '</a></div>';
+                feedRows.push({ at: item.created_at || '', html: row });
+            });
+            // CRM + chat together, newest first
+            feedRows.sort(function (a, b) { return a.at < b.at ? 1 : (a.at > b.at ? -1 : 0); });
+            feedRows.forEach(function (r) { html += r.html; });
 
             function rowHtml(item, label) {
                 var title = item.company_name || item.name || ('Lead #' + item.id);
@@ -979,67 +1002,80 @@
 
         function notifyFollowups(data) {
             if (fuDismissed()) return;
-            var alertItems = (data.items || []).concat(data.soon || []);
-            if (!alertItems.length) return;
+            var dueFresh = (data.due_now || []).filter(function (i) {
+                return !fuIsHidden(i) && fuSeenIds().indexOf(fuStageKey(i)) === -1;
+            });
+            if (!dueFresh.length) return;
 
-            var already = fuSeenIds();
-            var fresh = alertItems.filter(function (i) { return already.indexOf(i.id) === -1; });
-            if (!fresh.length) return;
-
-            fuMarkSeen(fresh.map(function (i) { return i.id; }));
-            var overdueFresh = fresh.filter(function (i) { return i.is_overdue; });
-            var first = fresh[0];
+            var first = dueFresh[0];
+            fuMarkSeen([fuStageKey(first)]);
             var name = first.company_name || first.name || 'Lead';
+            var when = first.follow_up_label || 'now';
+            notifySuccess(fuReminderTitle(first), name + ' · ' + when);
+        }
 
-            if (overdueFresh.length) {
-                notifySuccess(
-                    'Overdue Follow-up',
-                    overdueFresh.length === 1
-                        ? (name + ' is overdue — open Follow-ups.')
-                        : (overdueFresh.length + ' follow-ups are overdue.')
-                );
-            } else {
-                notifySuccess(
-                    'Follow-up Reminder',
-                    fresh.length === 1
-                        ? (name + ' is due ' + (first.follow_up_label || 'soon') + '.')
-                        : (fresh.length + ' follow-ups need attention.')
-                );
-            }
+        function fuReminderTitle(item) {
+            if (item && item.is_overdue) return 'Follow-up overdue';
+            if (item && item.remind_stage === '15') return 'Follow up in 15 minutes';
+            if (item && item.remind_stage === '10') return 'Follow up in 10 minutes';
+            if (item && item.remind_stage === '5') return 'Follow up in 5 minutes';
+            return 'Time to follow up';
         }
 
         function fuIgnoredIds() {
             try { return JSON.parse(sessionStorage.getItem(fuIgnoredKey) || '[]'); } catch (e) { return []; }
         }
-        // Ignore per lead + scheduled time so a rescheduled follow-up can pop again
-        function fuIgnoreKey(item) {
+        function fuMutedIds() {
+            try { return JSON.parse(localStorage.getItem(fuMuteKey) || '[]'); } catch (e) { return []; }
+        }
+        function fuFollowKey(item) {
             var id = parseInt(item && item.id, 10);
             if (!id) return '';
             return id + '|' + String((item && (item.follow_up_at || item.follow_up_date)) || '');
         }
-        function fuIsIgnored(item, ignored) {
-            var key = fuIgnoreKey(item);
-            var id = parseInt(item && item.id, 10);
-            if (!key) return true;
-            // New keys: "123|2026-12-16 11:10:00". Old sessions stored bare ids — still honor those.
-            return ignored.indexOf(key) !== -1 || ignored.indexOf(id) !== -1 || ignored.indexOf(String(id)) !== -1;
+        function fuStageKey(item) {
+            var key = fuFollowKey(item);
+            if (!key) return '';
+            return key + '|' + String((item && item.remind_stage) || 'due');
         }
-        function fuMarkIgnored(keys) {
+        function fuIgnoreKey(item) {
+            return fuStageKey(item);
+        }
+        function fuIsHidden(item) {
+            var followKey = fuFollowKey(item);
+            var stageKey = fuStageKey(item);
+            if (!followKey) return true;
+            var ignored = fuIgnoredIds();
+            return fuMutedIds().indexOf(followKey) !== -1
+                || ignored.indexOf(stageKey) !== -1
+                || ignored.indexOf(followKey) !== -1;
+        }
+        function fuIsIgnored(item, ignored) {
+            return fuIsHidden(item);
+        }
+        function fuStoreKeys(storage, keyName, keys) {
             try {
-                var merged = fuIgnoredIds().concat(keys || []);
+                var current = [];
+                try { current = JSON.parse(storage.getItem(keyName) || '[]'); } catch (e) { current = []; }
                 var uniq = [];
-                merged.forEach(function (key) {
+                current.concat(keys || []).forEach(function (key) {
                     if (key === null || key === undefined || key === '') return;
                     if (uniq.indexOf(key) === -1) uniq.push(key);
                 });
-                sessionStorage.setItem(fuIgnoredKey, JSON.stringify(uniq.slice(-300)));
+                storage.setItem(keyName, JSON.stringify(uniq.slice(-300)));
             } catch (e) {}
         }
+        function fuMarkIgnored(keys) {
+            fuStoreKeys(sessionStorage, fuIgnoredKey, keys);
+        }
+        function fuMarkMuted(keys) {
+            fuStoreKeys(localStorage, fuMuteKey, keys);
+        }
 
-        function closeFollowupDueModal(ignoreShown) {
+        function closeFollowupDueModal(dismissShown) {
             var modal = document.getElementById('followupDueModal');
             if (!modal) return;
-            if (ignoreShown && fuActivePopupIds.length) {
+            if (dismissShown && fuActivePopupIds.length) {
                 fuMarkIgnored(fuActivePopupIds);
             }
             modal.classList.remove('show');
@@ -1053,23 +1089,29 @@
             if (!modal) return;
             if (modal.classList.contains('show')) return;
 
-            var ignored = fuIgnoredIds();
             var dueItems = (data.due_now || []).filter(function (i) {
-                return !fuIsIgnored(i, ignored);
+                return !fuIsHidden(i);
             });
             if (!dueItems.length) return;
 
-            var items = dueItems.slice(0, 8);
-            fuActivePopupIds = items.map(fuIgnoreKey).filter(Boolean);
+            var items = dueItems.slice(0, 1);
+            fuActivePopupIds = items.map(fuStageKey).filter(Boolean);
+            fuLastDueData = data;
 
             var lines = items.map(function (i) {
                 var title = i.company_name || i.name || ('#' + i.id);
-                var tag = i.is_overdue ? 'Overdue' : (i.is_upcoming_soon ? 'In 15 min' : 'Due now');
+                var tag = i.is_overdue ? 'Overdue' : (i.remind_stage === '15' ? 'In 15 min' : (i.remind_stage === '10' ? 'In 10 min' : (i.remind_stage === '5' ? 'In 5 min' : 'Due now')));
                 var type = (i.follow_up_type || '').toLowerCase();
                 var typeLabel = i.follow_up_type_label || (type === 'meeting' ? 'Meeting' : (type === 'call' ? 'Call' : ''));
                 var meta = escapeHtml(i.follow_up_label || '');
+                if (i.name) {
+                    meta += (meta ? ' · ' : '') + escapeHtml(i.name);
+                }
                 if (i.assigned_to) {
                     meta += (meta ? ' · ' : '') + escapeHtml(i.assigned_to);
+                }
+                if (i.follow_up_note) {
+                    meta += (meta ? '<br>' : '') + escapeHtml(i.follow_up_note);
                 }
                 var tagsHtml = '<span class="fu-due-tag ' + (i.is_overdue ? 'is-overdue' : 'is-today') + '">' + tag + '</span>';
                 if (typeLabel) {
@@ -1106,10 +1148,12 @@
             var listEl = document.getElementById('followupDueList');
             var viewBtn = document.getElementById('followupDueViewBtn');
             if (countEl) {
-                var parts = [];
-                if (overdueCount) parts.push(overdueCount + ' overdue');
-                if (dueCount) parts.push(dueCount + ' due now');
-                countEl.textContent = parts.join(' · ') || (items.length + ' reminder' + (items.length === 1 ? '' : 's'));
+                var only = items[0] || {};
+                countEl.textContent = only.is_overdue
+                    ? 'This follow-up is overdue'
+                    : (only.remind_stage === '15' || only.remind_stage === '10' || only.remind_stage === '5'
+                        ? fuReminderTitle(only)
+                        : 'Time to follow up with this lead');
             }
             if (listEl) listEl.innerHTML = lines || '<p class="fu-due-empty">No items</p>';
             if (viewBtn) {
@@ -1132,17 +1176,36 @@
         }
 
         document.addEventListener('click', function (e) {
-            var ignoreBtn = e.target && e.target.closest ? e.target.closest('#followupDueModal [data-fu-ignore]') : null;
-            if (ignoreBtn) {
+            var muteBtn = e.target && e.target.closest ? e.target.closest('#followupDueModal [data-fu-mute]') : null;
+            if (muteBtn) {
+                e.preventDefault();
+                var shown = ((fuLastDueData && fuLastDueData.due_now) || []).filter(function (item) {
+                    return fuActivePopupIds.indexOf(fuStageKey(item)) !== -1;
+                })[0];
+                if (shown) fuMarkMuted([fuFollowKey(shown)]);
+                closeFollowupDueModal(true);
+                return;
+            }
+            var dismissBtn = e.target && e.target.closest ? e.target.closest('#followupDueModal [data-fu-dismiss]') : null;
+            if (dismissBtn && !dismissBtn.classList.contains('fu-due-backdrop')) {
                 e.preventDefault();
                 closeFollowupDueModal(true);
                 return;
             }
-            var viewBtn = e.target && e.target.closest ? e.target.closest('#followupDueViewBtn') : null;
-            if (viewBtn) {
-                // Leaving to view — treat as acknowledged so it doesn't instantly re-pop
+            var openLink = e.target && e.target.closest
+                ? e.target.closest('#followupDueModal .fu-due-open-link, #followupDueModal .fu-due-meet-link, #followupDueViewBtn')
+                : null;
+            if (openLink) {
                 fuMarkIgnored(fuActivePopupIds);
+                return;
             }
+            var bellLink = e.target && e.target.closest ? e.target.closest('.side-notification[data-fu-id] a') : null;
+            if (!bellLink || !fuLastDueData) return;
+            var row = bellLink.closest('.side-notification[data-fu-id]');
+            var id = parseInt(row && row.getAttribute('data-fu-id') || '0', 10);
+            var items = (fuLastDueData.due_now || []).concat(fuLastDueData.items || []);
+            var item = items.filter(function (entry) { return parseInt(entry.id, 10) === id; })[0];
+            if (item) fuMarkIgnored([fuStageKey(item)]);
         });
         document.addEventListener('keydown', function (e) {
             if (e.key !== 'Escape') return;
@@ -1150,15 +1213,59 @@
             if (modal && modal.classList.contains('show')) closeFollowupDueModal(true);
         });
 
+        // Instant popup for new approval notices (approved / rejected / pending approval)
+        var approvalPoppedKey = 'crm_approval_popped_ids';
+        function popApprovalNotices(items) {
+            var popped = [];
+            try { popped = JSON.parse(localStorage.getItem(approvalPoppedKey) || '[]'); } catch (e) { popped = []; }
+            var recentFrom = Date.now() - 30 * 60 * 1000;
+            var fresh = (items || []).filter(function (item) {
+                var created = Date.parse(item.created_at || '') || 0;
+                return item.is_approval && !item.is_read && created >= recentFrom && popped.indexOf(item.id) === -1;
+            });
+            if (!fresh.length) return;
+
+            var item = fresh[0];
+            try { localStorage.setItem(approvalPoppedKey, JSON.stringify(popped.concat(fresh.map(function (i) { return i.id; })).slice(-200))); } catch (e) {}
+
+            var colors = { approved: '#16a34a', rejected: '#dc2626', pending: '#d97706' };
+            var color = colors[item.status] || '#075db5';
+            var html = '<span style="display:inline-block;padding:2px 10px;border-radius:999px;font-size:12px;font-weight:700;color:#fff;background:' + color + ';">'
+                + escapeHtml(item.status_label || 'Update') + '</span>'
+                + '<p style="margin:10px 0 0;font-size:13px;color:#334155;line-height:1.5;">' + escapeHtml(item.message || '') + '</p>'
+                + (fresh.length > 1 ? '<p style="margin:6px 0 0;font-size:12px;color:#64748b;">+' + (fresh.length - 1) + ' more in notifications</p>' : '');
+
+            if (typeof Swal === 'undefined') {
+                notifySuccess(item.title || 'Approval update', item.message || '');
+                return;
+            }
+            Swal.fire({
+                icon: item.status === 'approved' ? 'success' : (item.status === 'rejected' ? 'error' : 'info'),
+                title: item.title || 'Approval update',
+                html: html,
+                toast: true,
+                position: 'top-end',
+                showConfirmButton: !!item.link,
+                confirmButtonText: 'View',
+                showCloseButton: true,
+                timer: 15000,
+                timerProgressBar: true
+            }).then(function (result) {
+                if (result.isConfirmed && item.link) window.location.href = item.link;
+            });
+        }
+
         function pollFollowups() {
             fetch(fuPollUrl, {
                 headers: { 'X-Requested-With': 'XMLHttpRequest', 'Accept': 'application/json' },
                 credentials: 'same-origin'
             }).then(function (res) { return res.json(); }).then(function (data) {
                 if (!data || !data.success) return;
+                fuLastDueData = data;
                 renderFollowupNotifications(data);
                 notifyFollowups(data);
                 showFollowupPopupOnce(data);
+                popApprovalNotices(data.notifications);
             }).catch(function () {});
         }
 
@@ -1253,6 +1360,7 @@
                 });
         });
 
+        window.crmPollNow = pollFollowups;
         pollFollowups();
         setInterval(pollFollowups, 15000);
 
@@ -1261,7 +1369,7 @@
         var deleteBtn = document.getElementById('deleteLeadsBtn');
 
         function selectedLeadBoxes() {
-            return document.querySelectorAll('.crm-lead-table tbody input[type="checkbox"]:checked');
+            return document.querySelectorAll('input[name="selected_leads[]"]:checked');
         }
 
         function postSelectedLeads(url) {
@@ -1742,7 +1850,13 @@
             });
         });
         if (sendQuoteForm) {
-            sendQuoteForm.addEventListener('submit', function () {
+            var invoiceSending = false;
+            sendQuoteForm.addEventListener('submit', function (e) {
+                var sendBtn = sendQuoteForm.querySelector('button[type="submit"]');
+                if (invoiceSending) {
+                    e.preventDefault();
+                    return;
+                }
                 if (sendEmailInput && sendEmailInput.value.trim()) {
                     addSendEmails(sendEmailInput.value);
                     sendEmailInput.value = '';
@@ -1751,6 +1865,12 @@
                     addCcEmails(sendCcInput.value);
                     sendCcInput.value = '';
                 }
+                invoiceSending = true;
+                window.setTimeout(function () {
+                    if (!sendBtn) return;
+                    sendBtn.disabled = true;
+                    sendBtn.textContent = 'Sending...';
+                }, 0);
             });
         }
         if (sendQuoteModal) {
@@ -1771,6 +1891,91 @@
         }
     });
 </script>
+
+@if ((auth('crm')->check() || (int) session('userId') > 0) && config('services.firebase_crm.web.api_key') && config('services.firebase_crm.web.vapid_key'))
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-messaging-compat.js"></script>
+<script>
+    // Browser push (FCM): register this browser so the CRM user gets notifications when the tab is closed.
+    (function () {
+        if (!('serviceWorker' in navigator) || !('Notification' in window) || !window.firebase) return;
+
+        var deviceId = localStorage.getItem('crm_push_device_id');
+        if (!deviceId) {
+            deviceId = 'web-' + Math.random().toString(36).slice(2) + Date.now().toString(36);
+            localStorage.setItem('crm_push_device_id', deviceId);
+        }
+
+        function saveToken(token) {
+            var csrf = document.querySelector('meta[name="csrf-token"]');
+            return fetch(@json(route('crm.device-token.store')), {
+                method: 'POST',
+                credentials: 'same-origin',
+                headers: {
+                    'Accept': 'application/json',
+                    'Content-Type': 'application/json',
+                    'X-CSRF-TOKEN': csrf ? csrf.getAttribute('content') : ''
+                },
+                body: JSON.stringify({
+                    device_id: deviceId,
+                    fcm_token: token,
+                    platform: 'web',
+                    device_name: (navigator.userAgent || 'Browser').slice(0, 110)
+                })
+            });
+        }
+
+        function startPush() {
+            firebase.initializeApp({
+                apiKey: @json(config('services.firebase_crm.web.api_key')),
+                projectId: @json(config('services.firebase_crm.project_id')),
+                messagingSenderId: @json(config('services.firebase_crm.web.sender_id')),
+                appId: @json(config('services.firebase_crm.web.app_id'))
+            });
+            var messaging = firebase.messaging();
+            // CRM tab is in front: show an in-page toast (the OS popup only appears in the background).
+            messaging.onMessage(function (payload) {
+                var d = (payload && payload.data) || {};
+                if (['quotation_decision', 'invoice_decision', 'discount_decision', 'discount_approval'].indexOf(d.type) !== -1
+                    && typeof window.crmPollNow === 'function') {
+                    window.crmPollNow();
+                    return;
+                }
+                var n = (payload && payload.notification) || {};
+                var title = n.title || 'Tizzy CRM';
+                var body = n.body || '';
+                if (typeof window.showCrmToast === 'function') {
+                    window.showCrmToast(title, body);
+                } else if (typeof Swal !== 'undefined') {
+                    Swal.fire({
+                        icon: 'info', title: title, text: body, toast: true, position: 'top-end',
+                        showConfirmButton: false, showCloseButton: true, timer: 8000, timerProgressBar: true
+                    });
+                }
+            });
+            navigator.serviceWorker.register(@json(route('crm.firebase-sw', [], false)), { scope: '/crm/' })
+                .then(function (registration) {
+                    return messaging.getToken({
+                        vapidKey: @json(config('services.firebase_crm.web.vapid_key')),
+                        serviceWorkerRegistration: registration
+                    });
+                })
+                .then(function (token) { if (token) return saveToken(token); })
+                .catch(function () {});
+        }
+
+        if (Notification.permission === 'granted') {
+            startPush();
+        } else if (Notification.permission === 'default') {
+            // Ask after the first click so browsers do not block the prompt.
+            document.addEventListener('click', function ask() {
+                document.removeEventListener('click', ask);
+                Notification.requestPermission().then(function (p) { if (p === 'granted') startPush(); });
+            });
+        }
+    })();
+</script>
+@endif
 
 </body>
 

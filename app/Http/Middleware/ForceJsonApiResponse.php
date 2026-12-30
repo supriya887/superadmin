@@ -27,6 +27,9 @@ class ForceJsonApiResponse
             'api/v1/b2c/resend-otp',
             'api/v1/b2c/login',
             'api/v1/b2c/send-otp',
+            'api/v1/b2c/providers',
+            'api/v1/b2c/providers-plans',
+            'api/v1/b2c/providers-variants',
         ];
 
         $path = $request->path();
@@ -48,6 +51,12 @@ class ForceJsonApiResponse
         ) {
             $accessToken = PersonalAccessToken::findToken($request->bearerToken());
             if (!$accessToken) {
+                // B2C APIs must not return the other-device logout error.
+                // Public B2C routes continue; protected ones still fail later as Unauthenticated.
+                if ($isB2cPath) {
+                    return $next($request);
+                }
+
                 return response()->json([
                     'success' => false,
                     'message' => 'You have been logged out because your account was logged in from another device.',
@@ -78,7 +87,7 @@ class ForceJsonApiResponse
                 ], 401);
             }
 
-            if (!$accessToken->tokenable instanceof User) {
+            if ($isB2cPath || !$accessToken->tokenable instanceof User) {
                 return $next($request);
             }
 

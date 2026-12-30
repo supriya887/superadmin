@@ -382,7 +382,7 @@
                             </div>
                             <div class="service-item">
                                 <label>Current Price</label>
-                                <p>{{ $displayRate !== null && $displayRate !== '' ? '? ' . number_format((float) $displayRate, 2) : '-' }}</p>
+                                <p>{!! $displayRate !== null && $displayRate !== '' ? '&#8377; ' . e(number_format((float) $displayRate, 2)) : '-' !!}</p>
                             </div>
                             <div class="service-item">
                                 <label>Renewal Date</label>
@@ -394,7 +394,7 @@
                             </div>
                             <div class="service-item">
                                 <label>Line Total</label>
-                                <p>? {{ number_format($lineTotal, 2) }}</p>
+                                <p>&#8377; {{ number_format($lineTotal, 2) }}</p>
                             </div>
                             <div class="service-actions action-absolute">
                                 <button type="button" onclick="if(confirm('Remove this info?')){ document.getElementById('delete-service-{{ $service->id }}').submit(); }">
@@ -476,7 +476,7 @@
                             <div class="service-item">
 
                                 <label>Rate</label>
-                                <p>{{ $displayRate !== null && $displayRate !== '' ? '? ' . number_format((float) $displayRate, 2) : '-' }}</p>
+                                <p>{!! $displayRate !== null && $displayRate !== '' ? '&#8377; ' . e(number_format((float) $displayRate, 2)) : '-' !!}</p>
 
                             </div>
 
@@ -493,7 +493,7 @@
 
                                 <label>Line Total</label>
 
-                                <p>? {{ number_format($lineTotal, 2) }}</p>
+                                <p>&#8377; {{ number_format($lineTotal, 2) }}</p>
 
                             </div>
 
@@ -591,7 +591,7 @@
 
                                 <div>
 
-                                    <a href="{{ $documentUrl }}" class="download-file" target="_blank" style="white-space:normal; word-break:break-word;">
+                                    <a href="{{ $documentUrl }}" class="download-file" target="_blank">
 
                                         @if(in_array($extension, ['jpg', 'jpeg', 'png']))
                                             <i data-lucide="file-image"></i>
@@ -599,10 +599,13 @@
                                             <i data-lucide="file-text"></i>
                                         @endif
 
+                                        <span class="download-file-text">
                                         @if($docType)
-                                            <strong>{{ $docType }}</strong> �
+                                            <strong>{{ $docType }}</strong>
+                                            <span class="download-file-sep">&middot;</span>
                                         @endif
-                                        {{ $documentName }}
+                                        <span>{{ $documentName }}</span>
+                                        </span>
 
                                     </a>
 
@@ -767,7 +770,7 @@
 
                 <div class="common-table-header">
                     <h3>Recent Activities</h3>
-                    <a href="#" class="view-all">View All</a>
+                    <a href="#" class="view-all" id="openLeadActivities">View All</a>
                 </div>
 
                 <div class="activity-card">
@@ -847,6 +850,49 @@
 
 </div>
 
+<div class="credit-modal" id="leadActivityModal">
+    <div class="credit-modal-box">
+        <button type="button" class="credit-close close-modal">&times;</button>
+        <h2>All Activities</h2>
+        <div class="activity-detail-list">
+            @forelse($history ?? [] as $item)
+                @php
+                    $meta = $item['meta'] ?? [];
+                    $type = $item['type'] ?? '';
+                    $details = [];
+                    if ($type === 'created') {
+                        if (!empty($meta['lead_source'])) $details[] = 'Source: ' . $meta['lead_source'];
+                        if (!empty($meta['lead_status'])) $details[] = 'Status: ' . $meta['lead_status'];
+                        if (!empty($meta['assigned_to'])) $details[] = 'Assigned to: ' . $meta['assigned_to'];
+                    } elseif ($type === 'contact') {
+                        if (!empty($meta['email'])) $details[] = $meta['email'];
+                        if (!empty($meta['mobile'])) $details[] = $meta['mobile'];
+                    } elseif ($type === 'service' || $type === 'competitor_service') {
+                        if (!empty($meta['provider'])) $details[] = 'Provider: ' . $meta['provider'];
+                    } elseif ($type === 'quotation') {
+                        if (!empty($meta['quotation_status'])) $details[] = 'Status: ' . $meta['quotation_status'];
+                        if (!empty($meta['invoice_status'])) $details[] = 'Invoice: ' . $meta['invoice_status'];
+                    } elseif ($type === 'follow_up') {
+                        if (!empty($meta['note']) && !str_contains($item['text'] ?? '', $meta['note'])) $details[] = 'Note: ' . $meta['note'];
+                        if (!empty($meta['lead_status'])) $details[] = 'Status: ' . $meta['lead_status'];
+                        if (!empty($meta['assigned_to'])) $details[] = 'Assigned to: ' . $meta['assigned_to'];
+                    }
+                @endphp
+                <div class="activity-detail-item">
+                    <strong>{{ $item['title'] ?? 'Activity' }}</strong>
+                    <p>{{ $item['text'] ?? '' }}</p>
+                    @foreach($details as $detail)
+                        <span>{{ $detail }}</span>
+                    @endforeach
+                    <small>{{ optional($item['at'] ?? null)->format('d M Y, g:i A') }}</small>
+                </div>
+            @empty
+                <p class="lead-empty-note">No activity yet.</p>
+            @endforelse
+        </div>
+    </div>
+</div>
+
 <div class="credit-modal" id="leadDocumentModal">
     <div class="credit-modal-box">
         <button type="button" class="credit-close close-modal">&times;</button>
@@ -870,7 +916,7 @@
                         <i data-lucide="cloud-upload"></i>
                     </div>
                     <p>Click to upload or drag files here</p>
-                    <span class="upload-formats">PDF � JPG � PNG � DOC � DOCX</span>
+                    <span class="upload-formats">PDF, JPG, PNG, DOC, DOCX</span>
                     <input type="file" name="documents[]" id="leadShowDocumentInput" class="document-input" accept=".pdf,.doc,.docx,.jpg,.jpeg,.png" multiple required>
                 </label>
                 <div class="doc-file-list" id="leadShowPickedFiles" hidden></div>
@@ -1177,6 +1223,14 @@ document.addEventListener('DOMContentLoaded', function () {
         });
     }
 
+    const openLeadActivities = document.getElementById('openLeadActivities');
+    if (openLeadActivities) {
+        openLeadActivities.addEventListener('click', function (e) {
+            e.preventDefault();
+            openModal('leadActivityModal');
+        });
+    }
+
     const editDomainType = document.getElementById('editDomainType');
     const editDomainHaveHint = document.getElementById('editDomainHaveHint');
     const editDomainCheckStatus = document.getElementById('editDomainCheckStatus');
@@ -1437,7 +1491,7 @@ document.addEventListener('DOMContentLoaded', function () {
         const rate = parseFloat(serviceRate.value) || 0;
         const total = quantity * rate;
         serviceRateDisplay.value = rate > 0 ? total.toFixed(2) : '';
-        serviceLineTotal.textContent = '? ' + total.toFixed(2);
+        serviceLineTotal.textContent = '\u20B9 ' + total.toFixed(2);
     }
 
     function loadPlans(providerId, selectedPlanId) {
@@ -1708,7 +1762,7 @@ document.addEventListener('DOMContentLoaded', function () {
                     '<em class="doc-file-badge">Ready</em>' +
                     '<button type="button" class="doc-file-remove" data-remove="' + index + '" aria-label="Remove">&times;</button>';
                 card.querySelector('strong').textContent = file.name;
-                card.querySelector('span').textContent = [docType, fileSizeLabel(file.size)].filter(Boolean).join(' � ');
+                card.querySelector('span').textContent = [docType, fileSizeLabel(file.size)].filter(Boolean).join(' · ');
                 picked.appendChild(card);
             });
         }

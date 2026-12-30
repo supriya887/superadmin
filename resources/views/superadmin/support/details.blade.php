@@ -2,6 +2,14 @@
 
 @push('styles')
 <link href="{{ asset('superadmin/css/support-details.css') }}?v={{ filemtime(public_path('superadmin/css/support-details.css')) }}" rel="stylesheet" type="text/css" />
+<style>
+    .st-layout-grid { display: grid; grid-template-columns: minmax(0, 1fr) 360px; gap: 20px; align-items: start; }
+    @media (max-width: 991px) { .st-layout-grid { grid-template-columns: 1fr; } }
+    .st-stack > .st-card + .st-card { margin-top: 20px; }
+    .st-side-body { padding: 0 20px 20px; }
+    .st-quick-table { width: 100%; border-collapse: collapse; }
+    .st-quick-table td:last-child { text-align: right; font-weight: 600; color: #1f2937; }
+</style>
 @endpush
 @php
     $displayStatus = $currentStatus ?? ($ticket->status ?? 'Open');
@@ -86,102 +94,112 @@
 @endphp
 
 @section('content')
-<div class="container-fluid px-0 st-details">
+<div class="st-details">
 
-    <div class="d-flex flex-wrap align-items-center justify-content-between gap-2 mb-3">
+    <div class="page-header">
         <div>
-            <nav aria-label="breadcrumb">
-                <ol class="breadcrumb mb-1">
-                    <li class="breadcrumb-item"><a href="{{ route('superadmin.support.index') }}">Tickets</a></li>
-                    <li class="breadcrumb-item active">Ticket Details</li>
-            </ol>
-            </nav>
-            <a href="{{ route('superadmin.support.index') }}" class="text-decoration-none small text-muted">
-                <i class="ti ti-arrow-left"></i> Back to Tickets
-            </a>
+            <div class="breadcrumb welcome-text">
+                <p>
+                    <a href="{{ route('superadmin.dashboard') }}">Dashboard</a>
+                    <span>/</span>
+                    <a href="{{ route('superadmin.support.index') }}">Tickets</a>
+                    <span>/</span>
+                    <span>Ticket Details</span>
+                </p>
+            </div>
+            <h2>Ticket #{{ $ticket->ticket_no ?? $ticket->id }}</h2>
         </div>
-        <div class="d-flex gap-2 flex-wrap">
+
+        <div class="back">
             @if($displayStatus !== 'Closed')
-                <form method="POST" action="{{ route('superadmin.support.close', $ticket->id) }}" class="d-inline"
+                <form method="POST" action="{{ route('superadmin.support.close', $ticket->id) }}" style="display:inline;"
                       onsubmit="return confirm('Close this ticket?')">
                     @csrf
                     @method('PATCH')
-                    <button type="submit" class="btn btn-sm btn-outline-danger">Close</button>
+                    <button type="submit" class="reject-btn" style="border: 0; cursor: pointer; padding: 9px 18px; border-radius: 999px;">Close</button>
                 </form>
             @endif
             @if($canReopen)
-                <form method="POST" action="{{ route('superadmin.support.activity', $ticket->id) }}" class="d-inline"
+                <form method="POST" action="{{ route('superadmin.support.activity', $ticket->id) }}" style="display:inline;"
                       onsubmit="return confirm('Reopen this ticket?')">
                     @csrf
                     <input type="hidden" name="status" value="Reopened">
-                    <button type="submit" class="btn btn-sm btn-outline-warning">Reopen</button>
+                    <button type="submit" class="chip">Reopen</button>
                 </form>
             @endif
-            <a href="{{ route('superadmin.support.edit', $ticket->id) }}" class="btn btn-sm btn-primary">
-                <i class="ti ti-edit"></i> Edit
+            <a href="{{ route('superadmin.support.edit', $ticket->id) }}" class="add-credit-btn">
+                <i data-lucide="square-pen"></i>
+                Edit
+            </a>
+            <a href="{{ route('superadmin.support.index') }}" class="back-btn">
+                <i data-lucide="arrow-left"></i>
+                <span>Back to Tickets</span>
             </a>
         </div>
     </div>
 
     @if(session('success'))
-        <div class="alert alert-success alert-dismissible fade show" role="alert">
-            <i class="ti ti-check-circle"></i> {{ session('success') }}
-            <button type="button" class="btn-close" data-bs-dismiss="alert"></button>
+        <div class="common-table-card" style="margin-bottom: 16px; background: #dcfce7; border-color: #86efac;">
+            <p style="margin: 0; color: #166534; display: flex; align-items: center; gap: 8px;">
+                <i data-lucide="circle-check"></i> {{ session('success') }}
+            </p>
         </div>
     @endif
     @if(session('error'))
-        <div class="alert alert-danger alert-dismissible fade show" role="alert">
-            <i class="ti ti-alert-circle"></i> {{ session('error') }}
-            <button type="button" class="btn-close" data-bs-dismiss="alert"></button>
+        <div class="common-table-card" style="margin-bottom: 16px; background: #fee2e2; border-color: #fca5a5;">
+            <p style="margin: 0; color: #991b1b; display: flex; align-items: center; gap: 8px;">
+                <i data-lucide="alert-circle"></i> {{ session('error') }}
+            </p>
         </div>
     @endif
     @if(!empty($assignmentToast['message']))
-        <div class="alert alert-info alert-dismissible fade show" role="alert" id="stAssignToast">
-            <i class="ti ti-bell"></i> {{ $assignmentToast['message'] }}
-            <button type="button" class="btn-close" data-bs-dismiss="alert"></button>
+        <div class="common-table-card" id="stAssignToast" style="margin-bottom: 16px; background: #E6F1FD; border-color: #BCDAF9;">
+            <p style="margin: 0; color: #0355AC; display: flex; align-items: center; gap: 8px;">
+                <i data-lucide="bell"></i> {{ $assignmentToast['message'] }}
+            </p>
         </div>
     @endif
 
-    <div class="row g-4">
+    <div class="st-layout-grid">
         {{-- Main --}}
-        <div class="col-lg-8">
-            <div class="st-card mb-4">
-                <div class="st-card-head d-flex flex-wrap align-items-start justify-content-between gap-3">
-                    <div class="d-flex align-items-center gap-2 flex-wrap">
+        <div class="st-stack">
+            <div class="st-card">
+                <div class="st-card-head" style="display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 12px;">
+                    <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
                         <span class="st-ticket-no">#{{ $ticket->ticket_no ?? $ticket->id }}</span>
-                        <h4 class="st-subject mb-0">{{ $ticket->subject ?? 'No Subject' }}</h4>
+                        <h4 class="st-subject" style="margin: 0;">{{ $ticket->subject ?? 'No Subject' }}</h4>
                     </div>
-                    <div class="d-flex gap-2 flex-wrap">
+                    <div style="display: flex; gap: 8px; flex-wrap: wrap;">
                         <span class="st-pill {{ $priorityBadgeClass }}">{{ $priorityLabel }}</span>
                         <span class="st-pill {{ $statusBadgeClass }}">{{ $displayStatus }}</span>
                     </div>
-                    </div>
+                </div>
 
                 <div class="st-info-grid">
                     <div class="st-info-item">
-                        <span class="st-info-icon st-icon-purple"><i class="ti ti-building"></i></span>
+                        <span class="st-info-icon st-icon-purple"><i data-lucide="building-2"></i></span>
                         <div>
                             <div class="st-info-label">Company Name</div>
                             <div class="st-info-value">{{ $companyName }}</div>
                         </div>
-                                </div>
-                    <div class="st-info-item">
-                        <span class="st-info-icon st-icon-blue"><i class="ti ti-world"></i></span>
-                                <div>
-                            <div class="st-info-label">Domain</div>
-                            <div class="st-info-value">{{ $ticket->domain ?: '-' }}</div>
-                                </div>
                     </div>
                     <div class="st-info-item">
-                        <span class="st-info-icon st-icon-indigo"><i class="ti ti-apps"></i></span>
+                        <span class="st-info-icon st-icon-blue"><i data-lucide="globe"></i></span>
+                        <div>
+                            <div class="st-info-label">Domain</div>
+                            <div class="st-info-value">{{ $ticket->domain ?: '-' }}</div>
+                        </div>
+                    </div>
+                    <div class="st-info-item">
+                        <span class="st-info-icon st-icon-indigo"><i data-lucide="layout-grid"></i></span>
                         <div>
                             <div class="st-info-label">Service</div>
                             <div class="st-info-value">{{ $ticket->service ?: '-' }}</div>
-                            </div>
                         </div>
-                        
+                    </div>
+
                     <div class="st-info-item">
-                        <span class="st-info-icon st-icon-red"><i class="ti ti-flag"></i></span>
+                        <span class="st-info-icon st-icon-red"><i data-lucide="flag"></i></span>
                         <div>
                             <div class="st-info-label">Priority</div>
                             <div class="st-info-value">
@@ -190,7 +208,7 @@
                         </div>
                     </div>
                     <div class="st-info-item">
-                        <span class="st-info-icon st-icon-amber"><i class="ti ti-clock"></i></span>
+                        <span class="st-info-icon st-icon-amber"><i data-lucide="clock-3"></i></span>
                         <div>
                             <div class="st-info-label">Status</div>
                             <div class="st-info-value">
@@ -199,7 +217,7 @@
                         </div>
                     </div>
                     <div class="st-info-item">
-                        <span class="st-info-icon st-icon-teal"><i class="ti ti-calendar"></i></span>
+                        <span class="st-info-icon st-icon-teal"><i data-lucide="calendar"></i></span>
                         <div>
                             <div class="st-info-label">Created On</div>
                             <div class="st-info-value">
@@ -209,29 +227,28 @@
                     </div>
 
                     <div class="st-info-item">
-                        <span class="st-info-icon st-icon-cyan"><i class="ti ti-mail"></i></span>
+                        <span class="st-info-icon st-icon-cyan"><i data-lucide="mail"></i></span>
                         <div>
                             <div class="st-info-label">Emails in Cc</div>
                             <div class="st-info-value">
                                 @if(count($ccList))
                                     {{ implode(', ', $ccList) }}
-                            @else
+                                @else
                                     —
-                            @endif
+                                @endif
                             </div>
                         </div>
                     </div>
 
-
                     <div class="st-info-item st-info-span-3">
-                        <span class="st-info-icon st-icon-sky"><i class="ti ti-tags"></i></span>
+                        <span class="st-info-icon st-icon-sky"><i data-lucide="tags"></i></span>
                         <div>
                             <div class="st-info-label">Tags</div>
-                            <div class="st-info-value d-flex flex-wrap gap-1">
+                            <div class="st-info-value" style="display: flex; flex-wrap: wrap; gap: 6px;">
                                 @forelse($tagsArr as $tag)
                                     <span class="st-tag">{{ $tag }}</span>
                                 @empty
-                                    <span class="text-muted">No tags</span>
+                                    <span style="color: #6b7280;">No tags</span>
                                 @endforelse
                             </div>
                         </div>
@@ -239,26 +256,26 @@
                 </div>
 
                 @if(($ticket->attachments ?? collect())->count() > 0)
-                    <div class="px-4 pb-3">
-                        <div class="st-info-label mb-2"><i class="ti ti-paperclip"></i> Attachments</div>
-                        <div class="d-flex flex-wrap gap-2">
+                    <div style="padding: 0 20px 18px;">
+                        <div class="st-info-label" style="margin-bottom: 8px;"><i data-lucide="paperclip" style="width:14px;height:14px;"></i> Attachments</div>
+                        <div style="display: flex; flex-wrap: wrap; gap: 8px;">
                             @foreach($ticket->attachments as $attachment)
-                                            <a href="{{ route('superadmin.support.attachment.download', $attachment->id) }}" 
+                                <a href="{{ route('superadmin.support.attachment.download', $attachment->id) }}"
                                    class="st-attach-chip">
-                                    <i class="ti ti-file"></i>
+                                    <i data-lucide="file" style="width:14px;height:14px;"></i>
                                     {{ $attachment->filename ?? $attachment->original_name ?? 'File' }}
                                     <small>({{ round(($attachment->file_size ?? 0) / 1024, 1) }} KB)</small>
                                 </a>
                             @endforeach
                         </div>
                     </div>
-                    @endif
+                @endif
             </div>
 
             {{-- Activity --}}
-            <div class="st-card mb-4">
-                <div class="st-section-title">
-                    <i class="ti ti-history"></i> Activity
+            <div class="st-card">
+                <div class="st-section-title" style="display: flex; align-items: center; gap: 8px;">
+                    <i data-lucide="history" style="width:18px;height:18px;"></i> Activity
                 </div>
                 <div class="st-activity">
                     @forelse($statusActivities as $activity)
@@ -296,23 +313,23 @@
                                 <span class="st-dot {{ $dotClass }}">{{ $initial }}</span>
                             </div>
                             <div class="st-activity-body">
-                                <div class="d-flex justify-content-between gap-2 flex-wrap">
+                                <div style="display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap;">
                                     <strong>
                                         {{ $activityTitle }}
                                         @if($isInternal)
                                             <span class="st-pill st-badge-internal st-pill-sm">Internal</span>
                                         @endif
                                     </strong>
-                                    <small class="text-muted">{{ $when }}</small>
+                                    <small style="color: #6b7280;">{{ $when }}</small>
                                 </div>
                                 @if(!empty($activity->message))
-                                    <p class="mb-1 text-muted small">{{ $activity->message }}</p>
-                        @endif
-                                <small class="text-primary">By {{ $author }}</small>
+                                    <p style="margin: 4px 0; color: #6b7280; font-size: 13px;">{{ $activity->message }}</p>
+                                @endif
+                                <small style="color: #0355AC;">By {{ $author }}</small>
                             </div>
                         </div>
                     @empty
-                        <p class="text-muted mb-0 px-1">No status changes yet.</p>
+                        <p style="color: #6b7280; margin: 0;">No status changes yet.</p>
                     @endforelse
                 </div>
             </div>
@@ -323,15 +340,14 @@
                  data-ticket="{{ $ticket->id }}"
                  data-poll="{{ route('superadmin.support.conversation', $ticket->id) }}"
                  data-last="{{ $lastConvId }}">
-                <div class="st-section-title d-flex justify-content-between align-items-center">
-                    <span><i class="ti ti-messages"></i> Conversation Thread</span>
+                <div class="st-section-title" style="display: flex; justify-content: space-between; align-items: center;">
+                    <span style="display: flex; align-items: center; gap: 8px;"><i data-lucide="messages-square" style="width:18px;height:18px;"></i> Conversation Thread</span>
                     <span class="st-msg-count"><span id="stMsgCount">{{ $conversation->count() }}</span> Messages</span>
-                    </div>
+                </div>
 
                 <div class="st-thread" id="stThread">
                     @forelse($conversation as $msg)
                         @php
-                            // partner = customer (right), staff = support (left), system = automated (centre)
                             $userType = strtolower((string) ($msg->user_type ?? ''));
                             $msgRole = in_array($userType, ['superadmin', 'admin', 'agent'], true)
                                 ? 'staff'
@@ -346,13 +362,13 @@
                                 ? \Carbon\Carbon::parse($msg->created_at)->format('d M, h:i A')
                                 : '';
                             $roleLabel = $isInternalMsg ? 'Internal' : ['staff' => 'Support', 'system' => 'System', 'partner' => 'Partner'][$msgRole];
-                            $roleIcon = ['staff' => 'ti-headset', 'system' => 'ti-robot', 'partner' => 'ti-user'][$msgRole];
+                            $roleIcon = ['staff' => 'headset', 'system' => 'bot', 'partner' => 'user'][$msgRole];
                             $msgAuthorId = $msgRole === 'staff' ? (int) ($msg->user_id ?? 0) : 0;
                             $msgPresence = $msgAuthorId > 0 ? ($agentPresence[$msgAuthorId] ?? null) : null;
                         @endphp
                         <div class="st-msg st-msg-{{ $msgRole }} {{ $isInternalMsg ? 'st-msg-internal' : '' }}" data-id="{{ $msg->id }}">
                             <div class="st-avatar-wrap" @if($msgPresence) data-presence-id="{{ $msgAuthorId }}" @endif>
-                                <div class="st-avatar st-avatar-{{ $msgRole }}"><i class="ti {{ $roleIcon }}"></i></div>
+                                <div class="st-avatar st-avatar-{{ $msgRole }}"><i data-lucide="{{ $roleIcon }}" style="width:16px;height:16px;"></i></div>
                                 @if($msgPresence)
                                     <span class="st-presence-dot st-presence-sm st-presence-{{ $msgPresence['state'] }}" title="{{ $msgPresence['label'] }}"></span>
                                 @endif
@@ -371,7 +387,7 @@
                                     <div class="st-msg-files">
                                         @foreach($msgFiles as $file)
                                             <a class="st-attach-chip" href="{{ route('superadmin.support.attachment.download', $file->id) }}">
-                                                <i class="ti ti-paperclip"></i> {{ $file->filename ?? 'File' }}
+                                                <i data-lucide="paperclip" style="width:14px;height:14px;"></i> {{ $file->filename ?? 'File' }}
                                             </a>
                                         @endforeach
                                     </div>
@@ -379,7 +395,7 @@
                             </div>
                         </div>
                     @empty
-                        <p class="text-muted px-2 st-empty">No conversation messages yet.</p>
+                        <p class="st-empty" style="color: #6b7280; padding: 0 8px;">No conversation messages yet.</p>
                     @endforelse
                 </div>
 
@@ -387,66 +403,64 @@
                       enctype="multipart/form-data" class="st-composer" id="stComposer">
                     @csrf
                     <label class="st-composer-attach" title="Attach files">
-                        <i class="ti ti-paperclip"></i>
+                        <i data-lucide="paperclip" style="width:16px;height:16px;"></i>
                         <input type="file" name="attachments[]" id="stFiles" multiple hidden
                                accept=".jpg,.jpeg,.png,.gif,.pdf,.doc,.docx,.xls,.xlsx,.txt,.zip">
                     </label>
                     <span class="st-file-hint" id="stFileHint"></span>
-                    <input type="text" name="message" class="form-control st-composer-input"
+                    <input type="text" name="message" class="st-composer-input" style="flex:1;outline:none;"
                            placeholder="Type a message..." autocomplete="off">
                     <button type="submit" class="st-composer-send" title="Send">
-                        <i class="ti ti-send"></i>
+                        <i data-lucide="send" style="width:16px;height:16px;"></i>
                     </button>
                 </form>
             </div>
         </div>
 
         {{-- Sidebar --}}
-        <div class="col-lg-4">
-            <div class="st-card mb-4">
-                <div class="st-section-title">
-                    <i class="ti ti-user-check"></i> Assign / Reassign Agent
-                                            </div>
-                <div class="p-3 pt-0">
+        <div class="st-stack">
+            <div class="st-card">
+                <div class="st-section-title" style="display: flex; align-items: center; gap: 8px;">
+                    <i data-lucide="user-check" style="width:18px;height:18px;"></i> Assign / Reassign Agent
+                </div>
+                <div class="st-side-body">
                     <form method="POST" action="{{ route('superadmin.support.assign', $ticket->id) }}">
                         @csrf
-                        <div class="mb-2">
-                            <label class="form-label fw-semibold">Current Agent</label>
+                        <div class="form-group" style="margin-bottom: 12px;">
+                            <label>Current Agent</label>
                             @if($assignedPresence)
                                 <div class="st-agent-row" data-presence-id="{{ $assignedAgentId }}">
                                     <span class="st-presence-dot st-presence-{{ $assignedPresence['state'] }}"
                                           title="{{ $assignedPresence['label'] }}"></span>
                                     <div class="min-w-0">
-                                        <div class="fw-semibold d-flex align-items-center gap-2 flex-wrap">
+                                        <div style="font-weight: 600; display: flex; align-items: center; gap: 6px; flex-wrap: wrap;">
                                             {{ $assignedAgentName }}
-                                            <span class="st-pill st-pill-sm st-badge-inactive js-inactive-badge {{ $assignedPresence['state'] === 'inactive' ? '' : 'd-none' }}">Inactive</span>
+                                            <span class="st-pill st-pill-sm st-badge-inactive js-inactive-badge {{ $assignedPresence['state'] === 'inactive' ? '' : 'd-none' }}" style="{{ $assignedPresence['state'] === 'inactive' ? '' : 'display:none;' }}">Inactive</span>
                                         </div>
-                                        <small class="text-muted js-presence-label">{{ $assignedPresence['label'] }}</small>
+                                        <small class="js-presence-label" style="color: #6b7280;">{{ $assignedPresence['label'] }}</small>
                                     </div>
                                 </div>
                             @else
-                                <div class="fw-semibold">{{ $assignedAgentName ?: 'Unassigned' }}</div>
+                                <div style="font-weight: 600;">{{ $assignedAgentName ?: 'Unassigned' }}</div>
                             @endif
-                            {{-- @if(!empty($ticket->assignment_type))
-                                <small class="text-muted">{{ $ticket->assignment_type }}</small>
-                            @endif --}}
                         </div>
+
                         @if(!empty($ticket->first_response_due_at) && empty($ticket->first_response_at))
-                            <div class="mb-2 small {{ !empty($ticket->is_escalated) ? 'text-danger' : 'text-muted' }}">
+                            <div style="margin-bottom: 12px; font-size: 13px; color: {{ !empty($ticket->is_escalated) ? '#dc2626' : '#6b7280' }};">
                                 First response due:
                                 {{ \Carbon\Carbon::parse($ticket->first_response_due_at)->format('d M Y, g:i A') }}
                                 @if(!empty($ticket->is_escalated))
-                                    <span class="badge bg-danger">Escalated</span>
+                                    <span class="badge high">Escalated</span>
                                 @endif
                             </div>
                         @endif
-                        <div class="mb-3">
-                            <label class="form-label fw-semibold">Assign To</label>
-                            <select name="assigned_to" class="form-select" required>
+
+                        <div class="form-group" style="margin-bottom: 14px;">
+                            <label>Assign To</label>
+                            <select name="assigned_to" required>
                                 <option value="" disabled @selected(empty($ticket->assigned_to))>— Select agent —</option>
                                 @foreach(($agents ?? []) as $agent)
                                     @php $p = $agentPresence[(int) $agent->id] ?? null; @endphp
-                                    {{-- Native <option> can't hold a dot, so presence is shown as text (kept in sync by JS) --}}
                                     <option value="{{ $agent->id }}"
                                             data-presence-option="{{ $agent->id }}"
                                             data-name="{{ $agent->user_name }}"
@@ -459,31 +473,31 @@
                                 <small class="text-danger">No support agents found (admin_user_creation.role = {{ config('services.support.agent_role_id', 3) }}).</small>
                             @endif
                         </div>
-                        <button type="submit" class="btn btn-outline-primary w-100">
-                            <i class="ti ti-user-plus"></i> Assign Agent
+
+                        <button type="submit" class="submit-btn" style="width: 100%; padding: 10px 20px;">
+                            Assign Agent
                         </button>
                     </form>
                 </div>
             </div>
 
             {{-- Agent Availability: presence + manual Active/Inactive toggle --}}
-            <div class="st-card mb-4" id="stAgentPanel"
+            <div class="st-card" id="stAgentPanel"
                  data-presence-url="{{ route('superadmin.support.agents.presence') }}"
                  data-status-url="{{ url('superadmin/support/agents/__ID__/status') }}"
                  data-can-manage-all="{{ $canManageAllAgents ? '1' : '0' }}"
                  data-current-user="{{ $sessionUserId }}"
                  data-columns-ready="{{ $presenceColumnsReady ? '1' : '0' }}">
-                <div class="st-section-title d-flex justify-content-between align-items-center">
-                    <span><i class="ti ti-users"></i> Users Availability</span>
-                    
+                <div class="st-section-title" style="display: flex; align-items: center; gap: 8px;">
+                    <i data-lucide="users" style="width:18px;height:18px;"></i> Users Availability
                 </div>
-                <div class="p-3 pt-0">
+                <div class="st-side-body">
                     @unless($presenceColumnsReady)
-                        <div class="alert alert-warning small py-2 mb-2">
+                        <div style="padding: 8px 12px; border-radius: 8px; background: #fef3c7; color: #92400e; font-size: 12px; margin-bottom: 10px;">
                             Availability columns are missing on <code>admin_user_creation</code>. Run the ALTER query to enable the toggle.
                         </div>
                     @endunless
-                    <ul class="st-agent-list list-unstyled mb-0">
+                    <ul class="st-agent-list" style="list-style: none; padding: 0; margin: 0;">
                         @forelse(($agents ?? []) as $agent)
                             @php
                                 $p = $agentPresence[(int) $agent->id] ?? null;
@@ -492,90 +506,83 @@
                             @continue(!$p)
                             <li class="st-agent-item" data-presence-id="{{ $agent->id }}">
                                 <span class="st-presence-dot st-presence-{{ $p['state'] }}" title="{{ $p['label'] }}"></span>
-                                <div class="flex-grow-1 min-w-0">
-                                    <div class="fw-semibold text-truncate d-flex align-items-center gap-2">
+                                <div class="min-w-0" style="flex: 1;">
+                                    <div style="font-weight: 600; display: flex; align-items: center; gap: 6px;">
                                         {{ $p['name'] }}
                                         @if($sessionUserId === (int) $agent->id)
                                             <span class="st-role st-role-staff">You</span>
                                         @endif
-                                        <span class="st-pill st-pill-sm st-badge-inactive js-inactive-badge {{ $p['state'] === 'inactive' ? '' : 'd-none' }}">Inactive</span>
+                                        <span class="st-pill st-pill-sm st-badge-inactive js-inactive-badge" style="{{ $p['state'] === 'inactive' ? '' : 'display:none;' }}">Inactive</span>
                                     </div>
-                                    <small class="text-muted js-presence-label">{{ $p['label'] }}</small>
-                    </div>
-                                {{-- <div class="form-check form-switch m-0" title="{{ $canToggle ? 'Set Active / Inactive' : 'Only a super admin or the agent can change this' }}">
-                                    <input class="form-check-input js-agent-toggle" type="checkbox" role="switch"
-                                           data-agent-id="{{ $agent->id }}"
-                                           aria-label="Toggle {{ $p['name'] }} active"
-                                           @checked($p['is_active'])
-                                           @disabled(!$canToggle)>
-                                </div> --}}
+                                    <small class="js-presence-label" style="color: #6b7280;">{{ $p['label'] }}</small>
+                                </div>
                             </li>
                         @empty
-                            <li class="text-muted small">No support agents found.</li>
+                            <li style="color: #6b7280; font-size: 13px;">No support agents found.</li>
                         @endforelse
                     </ul>
-            </div>
-        </div>
-
-            <div class="st-card mb-4">
-                <div class="st-section-title">
-                    <i class="ti ti-refresh"></i> Update Status
                 </div>
-                <div class="p-3 pt-0">
+            </div>
+
+            <div class="st-card">
+                <div class="st-section-title" style="display: flex; align-items: center; gap: 8px;">
+                    <i data-lucide="refresh-cw" style="width:18px;height:18px;"></i> Update Status
+                </div>
+                <div class="st-side-body">
                     <form method="POST" action="{{ route('superadmin.support.activity', $ticket->id) }}" id="statusForm">
                         @csrf
-                        <div class="mb-3">
-                            <label class="form-label fw-semibold">Current Status</label>
+                        <div class="form-group" style="margin-bottom: 12px;">
+                            <label>Current Status</label>
                             <div>
                                 <span class="st-pill {{ $statusBadgeClass }}">{{ $displayStatus }}</span>
+                            </div>
                         </div>
-                        </div>
-                        
-                        <div class="mb-3">
-                            <label class="form-label fw-semibold">Change To</label>
-                            <select name="status" class="form-select" required>
+
+                        <div class="form-group" style="margin-bottom: 14px;">
+                            <label>Change To</label>
+                            <select name="status" required>
                                 <option value="" disabled selected>— Select status —</option>
                                 @foreach(($allowedNextStatuses ?? []) as $s)
                                     <option value="{{ $s }}" @selected(old('status') === $s)>{{ $s }}</option>
                                 @endforeach
                             </select>
                             @if(empty($allowedNextStatuses))
-                                <small class="text-muted">No further status transitions available.</small>
+                                <small style="color: #6b7280;">No further status transitions available.</small>
                             @endif
                         </div>
-                        
-                        <button type="submit" class="btn btn-primary w-100" @disabled(empty($allowedNextStatuses))>
-                            <i class="ti ti-check"></i> Update Status
+
+                        <button type="submit" class="submit-btn" style="width: 100%; padding: 10px 20px;" @disabled(empty($allowedNextStatuses))>
+                            Update Status
                         </button>
                     </form>
                 </div>
             </div>
-            
+
             <div class="st-card">
-                <div class="st-section-title">
-                    <i class="ti ti-info-circle"></i> Quick Info
+                <div class="st-section-title" style="display: flex; align-items: center; gap: 8px;">
+                    <i data-lucide="info" style="width:18px;height:18px;"></i> Quick Info
                 </div>
-                <div class="p-3 pt-0">
-                    <table class="table table-sm st-quick-table mb-0">
+                <div class="st-side-body">
+                    <table class="st-quick-table">
                         <tr>
                             <td>Ticket ID</td>
-                            <td class="text-end fw-semibold">{{ $ticket->id }}</td>
+                            <td>{{ $ticket->id }}</td>
                         </tr>
                         <tr>
                             <td>Ticket No</td>
-                            <td class="text-end fw-semibold">{{ $ticket->ticket_no ?? '-' }}</td>
+                            <td>{{ $ticket->ticket_no ?? '-' }}</td>
                         </tr>
                         <tr>
                             <td>Created</td>
-                            <td class="text-end">{{ $ticket->created_at ? $ticket->created_at->format('d M Y') : '-' }}</td>
+                            <td>{{ $ticket->created_at ? $ticket->created_at->format('d M Y') : '-' }}</td>
                         </tr>
                         <tr>
                             <td>Total Activities</td>
-                            <td class="text-end">{{ $allActivities->count() }}</td>
+                            <td>{{ $allActivities->count() }}</td>
                         </tr>
                         <tr>
                             <td>Attachments</td>
-                            <td class="text-end">{{ ($ticket->attachments ?? collect())->count() }}</td>
+                            <td>{{ ($ticket->attachments ?? collect())->count() }}</td>
                         </tr>
                     </table>
                 </div>
@@ -609,14 +616,14 @@
         if (!files || !files.length) return '';
         return '<div class="st-msg-files">' + files.map(function (f) {
             return '<a class="st-attach-chip" href="' + esc(f.url) + '" target="_blank" rel="noopener">'
-                + '<i class="ti ti-paperclip"></i> ' + esc(f.filename || 'File') + '</a>';
+                + '<i data-lucide="paperclip" style="width:14px;height:14px;"></i> ' + esc(f.filename || 'File') + '</a>';
         }).join('') + '</div>';
     }
 
     var ROLE = {
-        staff:   { label: 'Support', icon: 'ti-headset', name: 'Support Team' },
-        partner: { label: 'Partner', icon: 'ti-user',    name: 'Partner' },
-        system:  { label: 'System',  icon: 'ti-robot',   name: 'System' }
+        staff:   { label: 'Support', icon: 'headset', name: 'Support Team' },
+        partner: { label: 'Partner', icon: 'user',    name: 'Partner' },
+        system:  { label: 'System',  icon: 'bot',     name: 'System' }
     };
 
     function render(m) {
@@ -626,10 +633,9 @@
         var body = m.message
             ? '<div class="st-bubble">' + esc(m.message).replace(/\n/g, '<br>') + '</div>'
             : '';
-        // Staff messages get a presence dot; window.stPresence fills its state on the next refresh.
         var authorId = role === 'staff' && m.author_id ? parseInt(m.author_id, 10) : 0;
         var avatar = '<div class="st-avatar-wrap"' + (authorId ? ' data-presence-id="' + authorId + '"' : '') + '>'
-            + '<div class="st-avatar st-avatar-' + role + '"><i class="ti ' + r.icon + '"></i></div>'
+            + '<div class="st-avatar st-avatar-' + role + '"><i data-lucide="' + r.icon + '" style="width:16px;height:16px;"></i></div>'
             + (authorId ? '<span class="st-presence-dot st-presence-sm st-presence-offline"></span>' : '')
             + '</div>';
         if (authorId && window.stPresence) window.stPresence.refreshSoon();
@@ -654,6 +660,7 @@
         box.dataset.last = String(lastId);
         countEl.textContent = thread.querySelectorAll('.st-msg').length;
         thread.scrollTop = thread.scrollHeight;
+        if (window.lucide) lucide.createIcons();
     }
 
     function poll() {
@@ -714,7 +721,6 @@
     setInterval(poll, 5000);
 })();
 
-// Agent presence: refreshes dots/labels every 30s and handles the Active/Inactive toggle.
 (function () {
     var panel = document.getElementById('stAgentPanel');
     if (!panel) return;
@@ -732,7 +738,6 @@
         else if (type === 'error') alert(msg);
     }
 
-    // Ids of every user shown on the page (assignee, agent list, thread authors).
     function visibleIds() {
         var ids = {};
         document.querySelectorAll('[data-presence-id]').forEach(function (el) {
@@ -753,7 +758,7 @@
             var label = el.querySelector('.js-presence-label');
             if (label) label.textContent = agent.label;
             var badge = el.querySelector('.js-inactive-badge');
-            if (badge) badge.classList.toggle('d-none', agent.state !== 'inactive');
+            if (badge) badge.style.display = agent.state === 'inactive' ? '' : 'none';
             var toggle = el.querySelector('.js-agent-toggle');
             if (toggle && !toggle.dataset.busy) toggle.checked = !!agent.is_active;
         });
@@ -775,7 +780,7 @@
         .then(function (res) {
             if (res.success) (res.agents || []).forEach(apply);
         })
-        .catch(function () { /* transient failure: next poll retries */ });
+        .catch(function () {});
     }
 
     function refreshSoon() {
@@ -805,7 +810,7 @@
             notify('success', res.j.message);
         })
         .catch(function (err) {
-            toggle.checked = !toggle.checked; // roll back the optimistic switch
+            toggle.checked = !toggle.checked;
             notify('error', err.message || 'Status update failed');
         })
         .finally(function () {
@@ -822,4 +827,3 @@
 })();
 </script>
 @endpush
-

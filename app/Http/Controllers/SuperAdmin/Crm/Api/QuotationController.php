@@ -749,12 +749,22 @@ class QuotationController extends WebQuotationController
                 ] : null,
                 'max_quot_discount' => $maxQuotDiscount !== '' ? $maxQuotDiscount : '0',
                 'max_discount' => $maxDiscount,
+                // Send validity_days and/or valid_date on save (only applied when can_edit_validity)
+                'validity' => $data['validity'] ?? $this->quotationValidityFormState(),
                 'emails_url' => url('/api/crm/quotations/emails'),
                 'options' => [
                     'salutation' => ['Mr', 'Mrs', 'Ms'],
                     'domain_type' => ['existing', 'new'],
                     'quote_period' => ['Monthly', 'Quarterly', 'Half Yearly', 'Yearly', '3 Yearly'],
                     'countries' => array_keys($locations),
+                    'mobile_codes' => collect(Lead::orderedDialCodes())
+                        ->map(fn ($country, $code) => [
+                            'code' => (string) $code,
+                            'label' => '+' . $code . ' ' . $country,
+                            'country' => $country,
+                        ])
+                        ->values()
+                        ->all(),
                     'gstin_pattern' => '^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]{1}[1-9A-Z]{1}Z[0-9A-Z]{1}$',
                 ],
             ],
@@ -1680,6 +1690,8 @@ public function activity(Quotation $quotation)
                 'doc_title' => $data['docTitle'] ?? 'Tax Invoice',
                 'invoice_no' => $data['invoiceNo'],
                 'invoice_date' => $data['invoiceDate'],
+                'payment_due_date' => $data['paymentDueDate'] ?? null,
+                'payment_due_days' => $data['paymentDueDays'] ?? null,
                 'payment_status' => $data['paymentStatus'] ?? 'pending',
                 'payment_status_label' => $data['paymentStatusLabel'] ?? 'Pending',
                 'tax_type' => $data['taxType'],
@@ -1969,6 +1981,9 @@ public function serveQuotation(Quotation $quotation)
 
         try {
             $quotation->update(['payment_status' => $paymentStatus]);
+            if ($paymentStatus === 'refunded') {
+                $this->cancelCrmOrderForRefund($quotation);
+            }
         } catch (\Throwable $e) {
             Log::error('Deal payment status update failed', [
                 'quotation_id' => $quotation->id,
@@ -2004,6 +2019,7 @@ public function serveQuotation(Quotation $quotation)
                 'crm_order_no' => $quotation->crm_order_no,
                 'payment_status' => $paymentStatus,
                 'payment_status_label' => $statusLabel,
+                'order_status' => $paymentStatus === 'refunded' ? 'cancelled' : null,
                 'deal' => $this->dealForApi($quotation),
             ],
         ]);
@@ -2247,6 +2263,8 @@ public function serveQuotation(Quotation $quotation)
             'show_arrow' => true,
             'version_count' => $versionCount,
             'opened_quotation_id' => $openedId,
+            // Edit form prefill: validity_days, valid_date, quotation_date, can_edit_validity
+            'validity' => $this->quotationValidityFormState($quotation),
         ];
     }
     /** @param  \Illuminate\Support\Collection|iterable  $leads */
@@ -2386,6 +2404,9 @@ public function serveQuotation(Quotation $quotation)
             $row['updated_at'] = $this->formatApiDateTime($quotation->updated_at);
             $row['sent_at'] = $this->formatApiDateTime($quotation->sent_at);
             $row['valid_date'] = $this->formatApiDateTime($quotation->valid_date, false);
+            $row['expiry_date'] = $row['valid_date'];
+            $row['validity_days'] = $quotation->validityDays();
+            $row['is_expired'] = $quotation->isValidityExpired();
             $row['follow_up_date'] = $this->formatApiDateTime($quotation->follow_up_date);
             $row['domain_start'] = $this->formatApiDateTime($quotation->domain_start, false);
             $row['domain_end'] = $this->formatApiDateTime($quotation->domain_end, false);
@@ -2932,6 +2953,8 @@ public function serveQuotation(Quotation $quotation)
                 'doc_title' => $data['docTitle'] ?? ($type === 'proforma' ? 'Proforma Invoice' : 'Tax Invoice'),
                 'invoice_no' => $data['invoiceNo'] ?? null,
                 'invoice_date' => $data['invoiceDate'] ?? null,
+                'payment_due_date' => $data['paymentDueDate'] ?? null,
+                'payment_due_days' => $data['paymentDueDays'] ?? null,
                 'payment_status' => $paymentStatus,
                 'payment_status_label' => $this->paymentStatusLabel($paymentStatus),
                 'grand_total' => (float) ($data['grandTotal'] ?? 0),

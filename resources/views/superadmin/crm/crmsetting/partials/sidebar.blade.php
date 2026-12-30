@@ -58,6 +58,18 @@
         ],
     ];
 
+    if (\Illuminate\Support\Facades\Route::has('crm.quotation-settings.index')) {
+        $tabs[] = [
+            'key' => 'quotation-settings',
+            'patterns' => ['crm.quotation-settings.*'],
+            'route' => 'crm.quotation-settings.index',
+            'icon' => 'calendar',
+            'label' => 'Quotation & Invoice',
+            'title' => 'Quotation & Invoice',
+            'add' => 'Save',
+        ];
+    }
+
     if (\Illuminate\Support\Facades\Route::has('crm.industries.index')) {
         $tabs[] = [
             'key' => 'industry',
@@ -95,6 +107,8 @@
             $activeKey = 'designation';
         } elseif (str_contains($path, 'company-profile')) {
             $activeKey = 'company-profile';
+        } elseif (str_contains($path, 'settings/quotation')) {
+            $activeKey = 'quotation-settings';
         } elseif (str_contains($path, 'industr')) {
             $activeKey = 'industry';
         }
@@ -147,6 +161,66 @@
         </ul>
     </div>
 
+    <script>
+        (function () {
+            function filterSettingsTable(input) {
+                var card = input.closest('.common-table-card');
+                var tbody = card && card.querySelector('tbody');
+                if (!tbody) return;
+
+                var rows = Array.from(tbody.querySelectorAll('tr:not([data-search-empty-row])'));
+                var emptyRow = tbody.querySelector('[data-search-empty-row]');
+                if (!emptyRow) {
+                    emptyRow = document.createElement('tr');
+                    emptyRow.setAttribute('data-search-empty-row', '');
+                    emptyRow.hidden = true;
+
+                    var cell = document.createElement('td');
+                    cell.colSpan = card.querySelectorAll('thead th').length || 1;
+                    cell.style.cssText = 'text-align:center;padding:36px;color:#94a3b8;font-size:13px;';
+                    cell.textContent = 'No matching records found.';
+                    emptyRow.appendChild(cell);
+                    tbody.appendChild(emptyRow);
+                }
+
+                var term = input.value.trim().toLowerCase();
+                var visibleCount = 0;
+                rows.forEach(function (row) {
+                    var searchText = row.textContent + ' ' + (row.getAttribute('data-search-text') || '');
+                    var matches = searchText.toLowerCase().indexOf(term) !== -1;
+                    row.hidden = !matches;
+                    if (matches) visibleCount++;
+                });
+
+                emptyRow.hidden = visibleCount > 0;
+
+                var range = card.querySelector('[data-search-range]');
+                var total = card.querySelector('[data-search-total]');
+                if (range) range.textContent = visibleCount ? '1 - ' + visibleCount : '0';
+                if (total) total.textContent = String(visibleCount);
+            }
+
+            function initializeSearch() {
+                document.querySelectorAll('[data-crm-settings-search]').forEach(filterSettingsTable);
+            }
+
+            function handleSearchEvent(event) {
+                if (event.target.matches('[data-crm-settings-search]')) {
+                    filterSettingsTable(event.target);
+                }
+            }
+
+            document.addEventListener('input', handleSearchEvent);
+            document.addEventListener('keyup', handleSearchEvent);
+
+            if (document.readyState === 'loading') {
+                document.addEventListener('DOMContentLoaded', initializeSearch);
+            } else {
+                initializeSearch();
+            }
+        })();
+    </script>
+
     <div>
         <div class="page-header">
             <div>
@@ -194,6 +268,8 @@
             @include('superadmin.crm.crmsetting.partials.panels.lead-sources')
         @elseif ($activeKey === 'company-profile')
             @include('superadmin.crm.crmsetting.partials.panels.company-profile')
+        @elseif ($activeKey === 'quotation-settings')
+            @include('superadmin.crm.crmsetting.partials.panels.quotation-settings')
         @else
             @include('superadmin.crm.crmsetting.partials.panels.simple', ['panelKey' => $activeKey])
         @endif

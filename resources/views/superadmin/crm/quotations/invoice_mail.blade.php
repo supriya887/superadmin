@@ -20,6 +20,8 @@
                         <p style="margin:0;color:#16834f;font-weight:600;">This invoice has been approved.</p>
                     @elseif($invoiceStatus === 'rejected')
                         <p style="margin:0;color:#b42318;font-weight:600;">This invoice has been rejected.</p>
+                    @elseif(empty($approveUrl))
+                        <p style="margin:0;color:#64748b;">You are copied on this email for information only. Approval is done by the client.</p>
                     @else
                         <p style="margin:0 0 14px;">You can approve or reject the invoice using the buttons below.</p>
                         <table cellpadding="0" cellspacing="0" border="0">

@@ -47,6 +47,7 @@
     $pageSheets = $sheets;
     $validDate = optional($pageQuotation->valid_date)->format('d F Y') ?: optional($pageQuotation->created_at)->format('d F Y');
     $createdDate = optional($pageQuotation->created_at)->format('d F Y');
+    $validityDays = $pageQuotation->validityDays();
     $cityLine = collect([
         collect([$pageQuotation->city, $pageQuotation->state])->filter()->implode(', '),
         $pageQuotation->pincode,
@@ -90,6 +91,7 @@
             <span>Quotation No :</span>
             <strong>{{ $pageQuotation->quotation_no }}</strong>
             <small>{{ $createdDate }}</small>
+            <small>Valid till: {{ $validDate }}</small>
         </td>
         <td width="44%" class="company">Tizzy Cloud Computing Private Limited</td>
         <td width="28%" class="logo">
@@ -232,7 +234,7 @@
 
 <div class="terms">
     <p>
-        This quotation is valid till {{ $validDate }}. All Orders and payments will be in favour
+        This quotation is valid{{ $validityDays ? ' for ' . $validityDays . ' ' . \Illuminate\Support\Str::plural('day', $validityDays) : '' }} till {{ $validDate }}. All Orders and payments will be in favour
         of ‘Tizzy Cloud Computing Private Limited’. Price quoted is exclusive of 18% GST.
         Payment term is 100% Advance. Activation/Transfer/Renewal within 3-5 working days.
         License term is {{ $periodMeta['period'] }} commitment &amp; payment.

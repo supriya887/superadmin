@@ -50,15 +50,17 @@ return [
 
     /*
     |--------------------------------------------------------------------------
-    | JMD Infotech WhatsApp Business API
+    | BackifyTech WhatsApp Business API
     |--------------------------------------------------------------------------
     |
-    | Template messages use POST /whatsapp/send with template_name + variableN.
-    | Free-form text is only valid inside the 24h customer service window.
-    |
-    | Template variables follow the pattern: templateVariable-{Name}-{n}
-    | where {Name} is the variable name from JMD's variable_map and {n}
-    | is the position (1-based) in the template.
+    | Template messages use POST /whatsapp/send/template with Bearer token auth
+    | and JSON payload:
+    |   {
+    |     "phone_number_id": "...",
+    |     "template_id": "<template_name>",
+    |     "phone_number": "91XXXXXXXXXX",
+    |     "templateVariables": { "1": "...", "2": "..." }
+    |   }
     |
     | Available templates:
     |   - order_confirmation: plan, Amount
@@ -68,13 +70,13 @@ return [
     |   - order_cancellation: order, reason
     |   - payment_confirmation: Amount, details, transactionID
     |   - partner_otp_v_two: otp, minutes
-    |   - order_processing: order, status, Amount (NEW)
+    |   - order_processing: order, Amount
     */
     'jmd_whatsapp' => [
         'enabled' => filter_var(env('WHATSAPP_ENABLED', true), FILTER_VALIDATE_BOOLEAN),
-        'base_url' => rtrim((string) env('WHATSAPP_BASE_URL', 'https://app.jmdinfotech.co.in/api/v1'), '/'),
-        'api_token' => env('WHATSAPP_API_TOKEN', ''),
-        'phone_number_id' => env('WHATSAPP_PHONE_NUMBER_ID', ''),
+        'base_url' => rtrim((string) env('WHATSAPP_BASE_URL', 'https://app.backifytech.com/api/v1'), '/'),
+        'api_token' => env('WHATSAPP_API_TOKEN', '57b5f306eebf4410d972e4da698e617b9e35f5b5000b5987f7a60a6cb65f9508'),
+        'phone_number_id' => env('WHATSAPP_PHONE_NUMBER_ID', '1460869670435348'),
         'business_account_id' => env('WHATSAPP_BUSINESS_ACCOUNT_ID', ''),
         'language_code' => env('WHATSAPP_LANGUAGE_CODE', 'en_US'),
         'timeout' => (int) env('WHATSAPP_TIMEOUT', 20),

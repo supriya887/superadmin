@@ -66,25 +66,27 @@
                                         </div>
                                     @endif
 
-                                    <form id="form" autocomplete="off">
+                                    <form id="form" action="{{ route('superadmin.login.post') }}" method="POST" autocomplete="off">
                                         @csrf
+
+                                        <div id="login-alert" class="alert d-none text-center mb-3" role="alert"></div>
 
                                         <div class="mb-3">
                                             <label for="username" class="form-label">
-                                                Username <span class="text-danger">*</span>
+                                                User ID / Username <span class="text-danger">*</span>
                                             </label>
                                             <div class="app-search">
                                                 <input type="text"
                                                        class="form-control"
                                                        id="username"
                                                        name="username"
-                                                       placeholder="Enter username" />
+                                                       placeholder="Enter User ID / username" />
                                                 <i class="ti ti-user app-search-icon text-muted"></i>
                                             </div>
                                             <div class="error" id="error-username"></div>
                                         </div>
 
-                                        <div class="mb-3">
+                                        <div class="mb-2">
                                             <label for="password" class="form-label">
                                                 Password <span class="text-danger">*</span>
                                             </label>
@@ -99,7 +101,22 @@
                                             <div class="error" id="error-password"></div>
                                         </div>
 
-                                        <div class="d-grid mt-4">
+                                        <div class="d-flex justify-content-between align-items-center mb-3">
+                                            <a href="javascript:void(0);"
+                                               class="text-decoration-none small text-primary"
+                                               data-bs-toggle="modal"
+                                               data-bs-target="#forgotUserIdModal">
+                                                Forgot User ID?
+                                            </a>
+                                            <a href="javascript:void(0);"
+                                               class="text-decoration-none small text-primary"
+                                               data-bs-toggle="modal"
+                                               data-bs-target="#forgotPasswordModal">
+                                                Forgot Password?
+                                            </a>
+                                        </div>
+
+                                        <div class="d-grid mt-3">
                                             <button name="submit" type="submit" id="submit"
                                                 class="btn btn-primary fw-semibold py-2 d-flex justify-content-center align-items-center gap-2">
                                                 <svg id="spinner" style="display:none; height:20px; width:20px;" class="bx-spin"
@@ -142,17 +159,104 @@
 
     <script src="https://cdn.jsdelivr.net/npm/alertifyjs@1.14.0/build/alertify.min.js"></script>
 
+    {{-- Forgot User ID Modal --}}
+    <div class="modal fade" id="forgotUserIdModal" tabindex="-1" aria-labelledby="forgotUserIdModalLabel" aria-hidden="true">
+        <div class="modal-dialog modal-dialog-centered">
+            <div class="modal-content">
+                <div class="modal-header">
+                    <h5 class="modal-title fw-semibold" id="forgotUserIdModalLabel">Forgot User ID?</h5>
+                    <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+                </div>
+                <div class="modal-body text-muted">
+                    <p class="mb-2">For security reasons, Super Admin User IDs cannot be displayed automatically on this page.</p>
+                    <p class="mb-0">
+                        Please contact your System Administrator to recover your User ID
+                        @if(config('mail.from.address'))
+                            at <a href="mailto:{{ config('mail.from.address') }}?subject=Super%20Admin%20User%20ID%20Recovery">{{ config('mail.from.address') }}</a>.
+                        @else
+                            through your internal IT support team.
+                        @endif
+                    </p>
+                </div>
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-primary btn-sm" data-bs-dismiss="modal">Close</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    {{-- Forgot Password Modal --}}
+    <div class="modal fade" id="forgotPasswordModal" tabindex="-1" aria-labelledby="forgotPasswordModalLabel" aria-hidden="true">
+        <div class="modal-dialog modal-dialog-centered">
+            <div class="modal-content">
+                <div class="modal-header">
+                    <h5 class="modal-title fw-semibold" id="forgotPasswordModalLabel">Forgot Password?</h5>
+                    <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+                </div>
+                <div class="modal-body text-muted">
+                    <p class="mb-2">Super Admin accounts do not have a linked recovery email configured for self-service password reset.</p>
+                    <p class="mb-0">
+                        Please contact your primary Super Admin / System Administrator to reset your password in <strong>User Creation</strong>
+                        @if(config('mail.from.address'))
+                            or email <a href="mailto:{{ config('mail.from.address') }}?subject=Super%20Admin%20Password%20Reset%20Request">{{ config('mail.from.address') }}</a>.
+                        @else
+                            through your internal IT support team.
+                        @endif
+                    </p>
+                </div>
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-primary btn-sm" data-bs-dismiss="modal">Close</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
     <style>
         .bx-spin { animation: spin 2s linear infinite; display: inline-block; }
         @keyframes spin { 100% { transform: rotate(360deg); } }
-        .error { font-size: 0.85rem; margin-top: 0.4rem; color: #ef4444; display: block; min-height: 1.2em; }
+        .error { font-size: 0.85rem; margin-top: 0.35rem; color: #ef4444; display: block; min-height: 1.1em; }
         .border-danger { border-color: #ef4444 !important; }
+        .modal-backdrop { z-index: 1050 !important; }
+        #forgotUserIdModal, #forgotPasswordModal { z-index: 1060 !important; }
+        #forgotUserIdModal .modal-dialog, #forgotPasswordModal .modal-dialog { z-index: 1061 !important; }
     </style>
 
     <script type="text/javascript">
         $(document).ready(function () {
+            function showFormAlert(type, message) {
+                var $alert = $("#login-alert");
+                $alert
+                    .removeClass("d-none alert-danger alert-success alert-warning")
+                    .addClass(type === "success" ? "alert-success" : "alert-danger")
+                    .text(message);
+            }
+
+            function clearErrors() {
+                $(".error").html("");
+                $(".form-control").removeClass("border-danger");
+                $("#login-alert").addClass("d-none").removeClass("alert-danger alert-success").text("");
+            }
+
+            $("#username, #password").on("input", function () {
+                var id = $(this).attr("id");
+                $(this).removeClass("border-danger");
+                $("#error-" + id).html("");
+                $("#login-alert").addClass("d-none").text("");
+            });
+
+            $("#username, #password").on("keydown", function (e) {
+                if (e.key === "Enter" || e.which === 13) {
+                    e.preventDefault();
+                    if (!$("#submit").is(":disabled")) {
+                        $("#form").trigger("submit");
+                    }
+                }
+            });
+
             $("#form").on("submit", function (e) {
                 e.preventDefault();
+                clearErrors();
+
                 $.ajax({
                     url: "{{ route('superadmin.login.post') }}",
                     type: "POST",
@@ -166,35 +270,45 @@
                         $("#submit").attr("disabled", true).css("opacity", "0.7");
                     },
                     success: function (data) {
-                        $("#spinner").hide();
-                        $("#submit").attr("disabled", false).css("opacity", "1");
-
-                        $(".error").html("");
-                        $(".form-control").removeClass("border-danger");
-
                         if (data.error) {
-                            $.each(data, function (key, value) {
-                                if (value && key !== 'error') {
-                                    $("#error-" + key).html(value);
-                                    $("#" + key).addClass("border-danger");
-                                }
-                            });
-                            if (data.message) {
-                                alertify.error(data.message);
+                            $("#spinner").hide();
+                            $("#submit").attr("disabled", false).css("opacity", "1");
+
+                            var hasFieldError = false;
+                            if (data.username) {
+                                $("#error-username").text(data.username);
+                                $("#username").addClass("border-danger");
+                                hasFieldError = true;
                             }
+                            if (data.password) {
+                                $("#error-password").text(data.password);
+                                $("#password").addClass("border-danger");
+                                hasFieldError = true;
+                            }
+                            if (!hasFieldError && data.message) {
+                                showFormAlert("error", data.message);
+                            } else if (hasFieldError && data.message && !data.username && !data.password) {
+                                showFormAlert("error", data.message);
+                            }
+                            return;
                         }
 
                         if (data.success) {
-                            alertify.success(data.message || 'Login successfully.');
-                            setTimeout(function () {
-                                window.location.href = data.redirect;
-                            }, 1000);
+                            showFormAlert("success", data.message || "Login successfully. Redirecting...");
+                            window.location.href = data.redirect;
+                            return;
                         }
-                    },
-                    error: function () {
+
                         $("#spinner").hide();
                         $("#submit").attr("disabled", false).css("opacity", "1");
-                        alertify.error("A network error occurred.");
+                    },
+                    error: function (xhr) {
+                        $("#spinner").hide();
+                        $("#submit").attr("disabled", false).css("opacity", "1");
+                        var msg = (xhr.responseJSON && xhr.responseJSON.message)
+                            ? xhr.responseJSON.message
+                            : "A network error occurred. Please try again.";
+                        showFormAlert("error", msg);
                     }
                 });
             });

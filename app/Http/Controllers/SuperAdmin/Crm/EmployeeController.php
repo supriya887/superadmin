@@ -1217,18 +1217,35 @@ class EmployeeController extends Controller
         $employee = CrmUser::query()->findOrFail($id);
         $hasSessions = Schema::connection('pgsql_crm')->hasTable('crm_attendance_sessions');
 
-        $today = now()->toDateString();
-        if (!$request->filled('from')) {
-            $request->merge(['from' => $today]);
+        // Aliases
+        if (!$request->filled('from') && $request->filled('date_from')) {
+            $request->merge(['from' => $request->input('date_from')]);
         }
-        if (!$request->filled('to')) {
-            $request->merge(['to' => $today]);
+        if (!$request->filled('to') && $request->filled('date_to')) {
+            $request->merge(['to' => $request->input('date_to')]);
+        }
+        if (!$request->filled('from') && !$request->filled('to') && $request->filled('date')) {
+            $request->merge([
+                'from' => $request->input('date'),
+                'to' => $request->input('date'),
+            ]);
+        }
+
+        // Web defaults to today. API sets attendance_all_dates (or ?all=1) → full history.
+        $allDates = (bool) $request->attributes->get('attendance_all_dates')
+            || $request->boolean('all');
+        $hasDateFilter = $request->filled('from') || $request->filled('to');
+        if (!$hasDateFilter && !$allDates) {
+            $today = now()->toDateString();
+            $request->merge(['from' => $today, 'to' => $today]);
+            $hasDateFilter = true;
         }
 
         $filters = [
             'status' => $request->input('status', ''),
-            'from' => $request->input('from'),
-            'to' => $request->input('to'),
+            'from' => $request->input('from') ?: null,
+            'to' => $request->input('to') ?: null,
+            'all_dates' => !$hasDateFilter,
         ];
 
         if ($hasSessions) {
@@ -1271,8 +1288,12 @@ class EmployeeController extends Controller
                     });
                 }
             }
-            $query->whereRaw('COALESCE(scheduled_start_at::date, login_at::date) >= ?::date', [$request->input('from')]);
-            $query->whereRaw('COALESCE(scheduled_start_at::date, login_at::date) <= ?::date', [$request->input('to')]);
+            if ($request->filled('from')) {
+                $query->whereRaw('COALESCE(scheduled_start_at::date, login_at::date) >= ?::date', [$request->input('from')]);
+            }
+            if ($request->filled('to')) {
+                $query->whereRaw('COALESCE(scheduled_start_at::date, login_at::date) <= ?::date', [$request->input('to')]);
+            }
 
             $sessions = $query
                 ->orderByDesc('login_at')

@@ -91,6 +91,7 @@ class Quotation extends Model
         'mobile',
 'mobile_code',
 'quotation_date',
+        'validity_days',
     ];
 
     protected $casts = [
@@ -116,6 +117,7 @@ class Quotation extends Model
         'po_date' => 'date',
         'po_amount' => 'decimal:2',
         'quotation_date' => 'date',
+        'validity_days' => 'integer',
     ];
 
     public function getOrderTypeAttribute(): string
@@ -205,6 +207,92 @@ class Quotation extends Model
         } catch (\Throwable $e) {
             return '';
         }
+    }
+
+    public const SETTINGS_FILE = 'crm/quotation-settings.json';
+    public const DEFAULT_VALIDITY_DAYS = 15;
+    public const DEFAULT_PAYMENT_DUE_DAYS = 15;
+    public const MAX_VALIDITY_DAYS = 365;
+
+    /** CRM Settings → default quotation validity + invoice payment due days (JSON on public disk). */
+    public static function validitySettings(): array
+    {
+        $saved = [];
+        try {
+            $disk = \Illuminate\Support\Facades\Storage::disk('public');
+            if ($disk->exists(self::SETTINGS_FILE)) {
+                $saved = json_decode((string) $disk->get(self::SETTINGS_FILE), true) ?: [];
+            }
+        } catch (\Throwable $e) {
+            $saved = [];
+        }
+
+        return [
+            'quotation_validity_days' => self::clampSettingDays($saved['quotation_validity_days'] ?? null, self::DEFAULT_VALIDITY_DAYS),
+            'invoice_payment_due_days' => self::clampSettingDays($saved['invoice_payment_due_days'] ?? null, self::DEFAULT_PAYMENT_DUE_DAYS),
+            'updated_at' => $saved['updated_at'] ?? null,
+        ];
+    }
+
+    public static function defaultValidityDays(): int
+    {
+        return self::validitySettings()['quotation_validity_days'];
+    }
+
+    public static function paymentDueDays(): int
+    {
+        return self::validitySettings()['invoice_payment_due_days'];
+    }
+
+    public static function saveValiditySettings(int $validityDays, int $paymentDueDays): array
+    {
+        $data = [
+            'quotation_validity_days' => self::clampSettingDays($validityDays, self::DEFAULT_VALIDITY_DAYS),
+            'invoice_payment_due_days' => self::clampSettingDays($paymentDueDays, self::DEFAULT_PAYMENT_DUE_DAYS),
+            'updated_at' => now()->toDateTimeString(),
+        ];
+
+        $disk = \Illuminate\Support\Facades\Storage::disk('public');
+        $disk->makeDirectory('crm');
+        $disk->put(self::SETTINGS_FILE, json_encode($data));
+
+        return $data;
+    }
+
+    public static function validitySettingsRules(): array
+    {
+        return [
+            'quotation_validity_days' => 'required|integer|min:1|max:' . self::MAX_VALIDITY_DAYS,
+            'invoice_payment_due_days' => 'required|integer|min:0|max:' . self::MAX_VALIDITY_DAYS,
+        ];
+    }
+
+    protected static function clampSettingDays($value, int $default): int
+    {
+        if ($value === null || $value === '' || !is_numeric($value)) {
+            return $default;
+        }
+
+        return max(0, min(self::MAX_VALIDITY_DAYS, (int) $value));
+    }
+
+    /** Validity period in days (saved value, else created date → expiry date). */
+    public function validityDays(): ?int
+    {
+        $saved = (int) ($this->getAttributes()['validity_days'] ?? 0);
+        if ($saved > 0) {
+            return $saved;
+        }
+        if (!$this->valid_date || !$this->created_at) {
+            return null;
+        }
+
+        return max(0, (int) $this->created_at->copy()->startOfDay()->diffInDays($this->valid_date->copy()->startOfDay(), false));
+    }
+
+    public function isValidityExpired(): bool
+    {
+        return $this->valid_date !== null && $this->valid_date->copy()->endOfDay()->isPast();
     }
 
     public function employeeName(): string

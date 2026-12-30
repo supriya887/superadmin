@@ -57,7 +57,7 @@ class AppController extends Controller
         }
 
         $validator = Validator::make($request->all(), [
-            'name'   => 'required|string|max:255|unique:apps,name,' . ($id ?? 'NULL'),
+            'name'   => 'required|string|max:255|unique:pgsql_product.apps,name,' . ($id ?? 'NULL'),
             'image'  => $isUpdate ? 'nullable|image|mimes:jpg,jpeg,png,svg,webp|max:2048' : 'required|image|mimes:jpg,jpeg,png,svg,webp|max:2048',
             'status' => 'required|in:active,inactive',
         ]);
@@ -82,28 +82,11 @@ class AppController extends Controller
             if ($isUpdate) {
                 $existing = AppService::find($id);
                 if ($existing && $existing->image) {
-                    $oldRel = ltrim(preg_replace('#^(storage/app/public/|public/storage/|storage/)+#', '', (string) $existing->image), '/');
-                    Storage::disk('public')->delete($oldRel);
-                    $publicOld = public_path('storage/' . $oldRel);
-                    if (is_file($publicOld)) {
-                        @unlink($publicOld);
-                    }
+                    \App\Support\S3File::delete($existing->image);
                 }
             }
 
-            $stored = $request->file('image')->store('apps/icons', 'public');
-            $data['image'] = $stored;
-
-            // Mirror for hosts without a working storage symlink.
-            $src = storage_path('app/public/' . ltrim(str_replace('\\', '/', $stored), '/'));
-            $dst = public_path('storage/' . ltrim(str_replace('\\', '/', $stored), '/'));
-            if (is_file($src)) {
-                $dir = dirname($dst);
-                if (!is_dir($dir)) {
-                    @mkdir($dir, 0755, true);
-                }
-                @copy($src, $dst);
-            }
+            $data['image'] = \App\Support\S3File::putFile('apps/icons', $request->file('image'));
         }
 
         if ($isUpdate) {
@@ -126,7 +109,7 @@ class AppController extends Controller
         }
 
         if ($app->image) {
-            Storage::disk('public')->delete($app->image);
+            \App\Support\S3File::delete($app->image);
         }
 
         $app->delete();

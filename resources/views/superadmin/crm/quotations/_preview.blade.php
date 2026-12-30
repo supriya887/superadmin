@@ -8,6 +8,8 @@ $pageLatest = $pageLatest ?? false;
 $logo = $logo ?? \App\Http\Controllers\SuperAdmin\Crm\CrmSetting\CompanyProfileController::logoPublicUrl();
 $validDate = optional($pageQuotation->valid_date)->format('d F Y') ?: optional($pageQuotation->created_at)->format('d F Y');
 $createdDate = optional($pageQuotation->created_at)->format('d F Y');
+$validityDays = $pageQuotation->validityDays();
+$validityExpired = $pageQuotation->isValidityExpired();
 $cityLine = collect([
 collect([$pageQuotation->city, $pageQuotation->state])->filter()->implode(', '),
 $pageQuotation->pincode,
@@ -89,6 +91,14 @@ $waLink = $waPhone !== '' ? ('https://wa.me/' . $waCode . $waPhone . '?text=' . 
         <div class="qmeta-field">
             <span>Invoice</span>
             <strong>{{ $quotationStatus === 'approved' ? ($invoiceLabels[$invoiceStatus] ?? ucfirst($invoiceStatus)) : '—' }}</strong>
+        </div>
+        <div class="qmeta-field">
+            <span>Validity Period</span>
+            <strong>{{ $validityDays !== null ? $validityDays . ' ' . \Illuminate\Support\Str::plural('day', $validityDays) : '—' }}</strong>
+        </div>
+        <div class="qmeta-field">
+            <span>Expiry Date</span>
+            <strong style="{{ $validityExpired ? 'color:#dc2626;' : '' }}">{{ $validDate ?: '—' }}{{ $validityExpired ? ' (Expired)' : '' }}</strong>
         </div>
         <div class="qmeta-field">
             <a href="{{ route('crm.quotations.activity', $pageQuotation) }}" class="quotation-activity-link">Send &amp; approval history</a>
@@ -258,7 +268,7 @@ $waLink = $waPhone !== '' ? ('https://wa.me/' . $waCode . $waPhone . '?text=' . 
 
         <div class="quotation-terms">
             <p>
-                This quotation is valid till {{ $validDate }}. All Orders and payments will be in favour
+                This quotation is valid{{ $validityDays ? ' for ' . $validityDays . ' ' . \Illuminate\Support\Str::plural('day', $validityDays) : '' }} till {{ $validDate }}. All Orders and payments will be in favour
                 of ‘Tizzy Cloud Computing Private Limited’. Price quoted is inclusive of 18% GST.
                 Payment term is 100% Advance. Activation/Transfer/Renewal within 3-5 working days.
                 License term is {{ $periodMeta['period'] }} commitment &amp; payment.

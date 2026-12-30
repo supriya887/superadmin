@@ -3,115 +3,221 @@
 @section('content')
 @php
     $totals = [
-        ['label' => 'Assigned', 'value' => $rows->sum('assigned'), 'icon' => 'ti ti-ticket', 'cls' => 'primary'],
-        ['label' => 'Pending', 'value' => $rows->sum('pending'), 'icon' => 'ti ti-clock', 'cls' => 'warning'],
-        ['label' => 'Resolved', 'value' => $rows->sum('resolved'), 'icon' => 'ti ti-circle-check', 'cls' => 'success'],
-        ['label' => 'Closed', 'value' => $rows->sum('closed'), 'icon' => 'ti ti-lock', 'cls' => 'danger'],
+        ['label' => 'Assigned', 'value' => $rows->sum('assigned'), 'icon' => 'ticket', 'color' => 'blue'],
+        ['label' => 'Pending', 'value' => $rows->sum('pending'), 'icon' => 'clock-3', 'color' => 'orange'],
+        ['label' => 'Resolved', 'value' => $rows->sum('resolved'), 'icon' => 'ticket-check', 'color' => 'green'],
+        ['label' => 'Closed', 'value' => $rows->sum('closed'), 'icon' => 'circle-x', 'color' => 'red'],
     ];
     $fmtTime = fn ($h) => $h === null ? '-' : ($h < 1 ? round($h * 60) . ' min' : ($h < 24 ? round($h, 1) . ' hrs' : round($h / 24, 1) . ' days'));
 @endphp
 
-<div class="container-fluid px-0">
-    <div class="row mb-4">
-        <div class="col-12 d-flex justify-content-between align-items-center">
-            <h4 class="mb-0">Agent Report</h4>
-            <ol class="breadcrumb m-0">
-                <li class="breadcrumb-item"><a href="{{ route('superadmin.support.index') }}">Support</a></li>
-                <li class="breadcrumb-item active">Agent Report</li>
-            </ol>
+    <div class="page-header">
+        <div>
+            <div class="breadcrumb welcome-text">
+                <p>
+                    <a href="{{ route('superadmin.dashboard') }}">Dashboard</a>
+                    <span>/</span>
+                    <a href="{{ route('superadmin.support.index') }}">Support</a>
+                    <span>/</span>
+                    <span>Agent Report</span>
+                </p>
+            </div>
+            <h2>Agent Report</h2>
+        </div>
+
+        <div class="back">
+            <a href="{{ route('superadmin.support.index') }}" class="back-btn">
+                <i data-lucide="arrow-left"></i>
+                <span>Back</span>
+            </a>
         </div>
     </div>
 
-    <div class="row g-2 mb-3">
-        @foreach($totals as $t)
-            <div class="col-6 col-lg-3">
-                <div class="card mb-0">
-                    <div class="card-body d-flex align-items-center gap-3">
-                        <div class="avatar-lg rounded-circle bg-{{ $t['cls'] }}-subtle text-{{ $t['cls'] }} d-flex align-items-center justify-content-center">
-                            <i class="{{ $t['icon'] }} fs-xxl"></i>
+    <section class="dashboard-stats">
+        <div class="summary-section">
+            <div class="stats-grid stats-grid-4">
+                @foreach($totals as $t)
+                    <div class="summary-card">
+                        <div class="card-icon {{ $t['color'] }}">
+                            <i data-lucide="{{ $t['icon'] }}"></i>
                         </div>
-                        <div>
-                            <h5 class="fs-xl mb-0">{{ number_format($t['value']) }}</h5>
-                            <p class="text-muted mb-0">{{ $t['label'] }}</p>
+                        <div class="stat-content">
+                            <h4>{{ $t['label'] }}</h4>
+                            <h2>{{ number_format($t['value']) }}</h2>
                         </div>
                     </div>
+                @endforeach
+            </div>
+        </div>
+    </section>
+
+    <section class="common-table-section">
+        <div class="common-table-card">
+
+            <div class="common-table-header approval-header">
+                <div class="approval-title">
+                    <h3>Tickets Resolved by Agent</h3>
+                    <p id="reportShowingText">Showing 0 - 0 from <strong>{{ $rows->count() }}</strong> Agents</p>
+                </div>
+
+                <div class="table-search">
+                    <input type="text" id="agentReportSearch" placeholder="Search Agent">
+                    <i data-lucide="search"></i>
                 </div>
             </div>
-        @endforeach
-    </div>
 
-    <div class="card border-0 shadow-sm">
-        <div class="card-header d-flex flex-wrap justify-content-between align-items-center gap-2">
-            <h5 class="mb-0 fw-semibold">Tickets Resolved by Agent</h5>
-            <form method="GET" class="d-flex flex-wrap align-items-center gap-2">
-                <label class="text-muted small mb-0">Created</label>
-                <input type="date" name="from" value="{{ $from }}" class="form-control form-control-sm" style="width:auto">
-                <span class="text-muted small">to</span>
-                <input type="date" name="to" value="{{ $to }}" class="form-control form-control-sm" style="width:auto">
-                <button class="btn btn-primary btn-sm"><i class="ti ti-filter"></i> Filter</button>
-                @if($from || $to)
-                    <a href="{{ route('superadmin.support.report') }}" class="btn btn-light btn-sm">Reset</a>
-                @endif
-            </form>
-        </div>
-        <div class="card-body">
-            <div class="table-responsive">
-                <table id="agentReportTable" class="table table-hover align-middle mb-0 w-100">
-                    <thead class="table-light">
-                        <tr>
-                            <th>Agent</th>
-                            <th class="text-center">Assigned</th>
-                            <th class="text-center">Pending</th>
-                            <th class="text-center">Resolved</th>
-                            <th class="text-center">Closed</th>
-                            <th class="text-center">Total Done</th>
-                            <th style="min-width:160px">Resolution Rate</th>
-                            <th>Avg. Resolution Time</th>
-                        </tr>
-                    </thead>
-                    <tbody>
-                        @foreach($rows as $r)
-                            <tr>
-                                <td>
-                                    <div class="d-flex align-items-center gap-2">
-                                        <span class="avatar-sm rounded-circle bg-primary-subtle text-primary d-inline-flex align-items-center justify-content-center fw-bold">
-                                            {{ strtoupper(mb_substr($r->name, 0, 1)) }}
-                                        </span>
-                                        <span class="fw-semibold">{{ $r->name }}</span>
-                                    </div>
-                                </td>
-                                <td class="text-center">{{ $r->assigned }}</td>
-                                <td class="text-center"><span class="badge bg-warning-subtle text-warning">{{ $r->pending }}</span></td>
-                                <td class="text-center"><span class="badge bg-success-subtle text-success">{{ $r->resolved }}</span></td>
-                                <td class="text-center"><span class="badge bg-danger-subtle text-danger">{{ $r->closed }}</span></td>
-                                <td class="text-center fw-bold">{{ $r->done }}</td>
-                                <td data-order="{{ $r->rate }}">
-                                    <div class="d-flex align-items-center gap-2">
-                                        <div class="progress flex-grow-1" style="height:6px">
-                                            <div class="progress-bar bg-success" style="width: {{ $r->rate }}%"></div>
-                                        </div>
-                                        <small class="fw-semibold">{{ $r->rate }}%</small>
-                                    </div>
-                                </td>
-                                <td data-order="{{ $r->avg_hours ?? 999999 }}">{{ $fmtTime($r->avg_hours) }}</td>
-                            </tr>
-                        @endforeach
-                    </tbody>
-                </table>
+            <div class="table-filter-wrap" id="filterPanel">
+                <form method="GET" class="filter-grid">
+                    <div class="filter-group">
+                        <h6>Created Date Range :</h6>
+                        <div class="date-range">
+                            <div class="date-input">
+                                <input type="date" name="from" value="{{ $from }}" style="width: 145px; padding: 0 12px;">
+                            </div>
+                            <div class="date-input">
+                                <input type="date" name="to" value="{{ $to }}" style="width: 145px; padding: 0 12px;">
+                            </div>
+                            <button type="submit" class="chip active">Filter</button>
+                            @if($from || $to)
+                                <a href="{{ route('superadmin.support.report') }}" class="chip">Reset</a>
+                            @endif
+                        </div>
+                    </div>
+                </form>
             </div>
+
+            <div class="table-filter">
+                <div class="border-line"></div>
+                <button type="button" class="filter-btn" id="toggleFilter">
+                    <svg xmlns="http://www.w3.org/2000/svg" width="12" height="9" viewBox="0 0 12 9" fill="none">
+                        <path d="M0.75 0.75H10.75M2.75 4.25H8.75M4.25 7.75H7.25" stroke="white" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+                    </svg>
+                    <span>Filters</span>
+                </button>
+            </div>
+
+            <table class="st-table" id="agentReportTable">
+                <thead>
+                    <tr class="table-head">
+                        <td class="status-col">Total Done</td>
+                        <td>Agent</td>
+                        <td class="status-col">Assigned</td>
+                        <td class="status-col">Pending</td>
+                        <td class="status-col">Resolved</td>
+                        <td class="status-col">Closed</td>
+                        <td class="status-col">Rate &amp; Avg. Time</td>
+                    </tr>
+                </thead>
+                <tbody class="table-body">
+                    @foreach($rows as $r)
+                        <tr class="st-row table-row">
+                            <td class="order-id" data-order="{{ $r->done }}">
+                                <span>{{ $r->done }}</span>
+                            </td>
+                            <td class="customer">
+                                <div class="avatar blue">{{ strtoupper(mb_substr($r->name, 0, 1)) }}</div>
+                                <div>
+                                    <h5>{{ $r->name }}</h5>
+                                </div>
+                            </td>
+                            <td class="status-col">{{ $r->assigned }}</td>
+                            <td class="status-col"><span class="badge pending">{{ $r->pending }}</span></td>
+                            <td class="status-col"><span class="badge resolved">{{ $r->resolved }}</span></td>
+                            <td class="status-col"><span class="badge inactive">{{ $r->closed }}</span></td>
+                            <td class="status-col" data-order="{{ $r->rate }}">
+                                <strong>{{ $r->rate }}%</strong> · {{ $fmtTime($r->avg_hours) }}
+                            </td>
+                        </tr>
+                    @endforeach
+                </tbody>
+            </table>
+
+            <div class="table-pagination" id="agentReportPagination"></div>
+
         </div>
-    </div>
-</div>
+    </section>
 @endsection
 
 @push('scripts')
 <script>
 $(function () {
     if (!$.fn.DataTable) return;
-    $('#agentReportTable').DataTable({
-        order: [[5, 'desc']],
-        pageLength: 25,
-        language: { emptyTable: 'No support agents found', search: '', searchPlaceholder: 'Search agent...' }
+
+    function renderPagination(pageInfo, tableInstance) {
+        var $pager = $('#agentReportPagination').empty();
+        if (!pageInfo || pageInfo.pages <= 1) {
+            return;
+        }
+
+        var current = pageInfo.page;
+        var pages = pageInfo.pages;
+
+        function addBtn(label, page, active, disabled) {
+            var $a = $('<a href="#" class="page-btn"></a>');
+            if (typeof label === 'string' && label.indexOf('<') === 0) {
+                $a.html(label);
+            } else {
+                $a.text(label);
+            }
+            if (active) $a.addClass('active');
+            if (disabled) {
+                $a.addClass('disabled').css('pointer-events', 'none');
+            } else {
+                $a.on('click', function (e) {
+                    e.preventDefault();
+                    tableInstance.page(page).draw('page');
+                });
+            }
+            $pager.append($a);
+        }
+
+        addBtn('<i data-lucide="chevron-left"></i>', Math.max(0, current - 1), false, current <= 0);
+
+        var startPage = Math.max(0, current - 2);
+        var endPage = Math.min(pages - 1, startPage + 4);
+        startPage = Math.max(0, endPage - 4);
+
+        for (var i = startPage; i <= endPage; i++) {
+            addBtn(String(i + 1), i, i === current, false);
+        }
+
+        addBtn('<i data-lucide="chevron-right"></i>', Math.min(pages - 1, current + 1), false, current >= pages - 1);
+
+        if (window.lucide) {
+            lucide.createIcons();
+        }
+    }
+
+    var table = $('#agentReportTable').DataTable({
+        order: [[0, 'desc']],
+        pageLength: 10,
+        searching: true,
+        info: false,
+        lengthChange: false,
+        autoWidth: false,
+        dom: 't',
+        drawCallback: function () {
+            var api = this.api();
+            var pageInfo = api.page.info();
+            var from = pageInfo.recordsDisplay === 0 ? 0 : pageInfo.start + 1;
+            var to = Math.min(pageInfo.start + pageInfo.length, pageInfo.recordsDisplay);
+
+            $('#reportShowingText').html(
+                'Showing ' + from + ' - ' + to + ' from <strong>' + pageInfo.recordsDisplay + '</strong> Agents'
+            );
+
+            renderPagination(pageInfo, api);
+            if (window.lucide) {
+                lucide.createIcons();
+            }
+        },
+        language: {
+            emptyTable: 'No support agents found'
+        }
+    });
+
+    $('#agentReportSearch').on('input keyup', function () {
+        table.search(this.value).draw();
     });
 });
 </script>

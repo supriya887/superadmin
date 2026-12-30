@@ -1,7 +1,6 @@
 @extends('superadmin.layouts.app')
 
 @section('content')
-<div class="main-container container-fluid mt-4">
     @php
         $isProviderLocked = ($lockProvider ?? false) || request()->query('source') === 'provider';
         $isMicrosoft = !empty($isMicrosoft) || (isset($provider) && (
@@ -12,368 +11,383 @@
         ));
     @endphp
 
-    <div class="breadcrumb-header justify-content-between">
+    <div class="page-header">
         <div>
-            <h4 class="content-title mb-2">{{ $title }}</h4>
-            <nav aria-label="breadcrumb">
-                <ol class="breadcrumb">
-                    <li class="breadcrumb-item"><a href="{{ route('superadmin.dashboard') }}">Super Admin</a></li>
-                    <li class="breadcrumb-item"><a href="{{ route('superadmin.providers.index') }}">Providers</a></li>
-                    <li class="breadcrumb-item"><a href="{{ url('superadmin/providers-variants/' . $provider_id) }}">{{ $provider->name }} Variants</a></li>
-                    <li class="breadcrumb-item"><a href="{{ url('superadmin/plans/' . $provider_id . '/' . $variant_id) }}">Plans</a></li>
-                    <li class="breadcrumb-item active">{{ $pageTitle }}</li>
-                </ol>
-            </nav>
+            <div class="breadcrumb welcome-text">
+                <p>
+                    <a href="{{ route('superadmin.dashboard') }}">Dashboard</a>
+                    <span>/</span>
+                    <a href="{{ route('superadmin.providers.index') }}">Providers</a>
+                    <span>/</span>
+                    <a href="{{ url('superadmin/providers-variants/' . $provider_id) }}">{{ $provider->name }} Variants</a>
+                    <span>/</span>
+                    <a href="{{ url('superadmin/plans/' . $provider_id . '/' . $variant_id) }}">Plans</a>
+                    <span>/</span>
+                    <span>{{ $pageTitle }}</span>
+                </p>
+            </div>
+            <h2>{{ $title }}</h2>
         </div>
-        <div class="d-flex my-auto">
-            <a href="{{ url('superadmin/plans/' . $provider_id . '/' . $variant_id) }}" class="btn btn-secondary">
-                <i class="mdi mdi-arrow-left me-1"></i> Back to Plans
+
+        <div class="back">
+            <a href="{{ url('superadmin/plans/' . $provider_id . '/' . $variant_id) }}" class="back-btn">
+                <i data-lucide="arrow-left"></i>
+                <span>Back to Plans</span>
             </a>
         </div>
     </div>
 
-    <div class="card mt-2">
-        <div class="card-header">
-            <h3 class="card-title">{{ $pageTitle }}</h3>
-        </div>
-        <div class="card-body">
-            <form id="planForm" novalidate>
-                @csrf
-                <input type="hidden" name="id" value="{{ isset($plan) ? $plan->id : '' }}">
-                <input type="hidden" name="variant_id" value="{{ $variant_id ?? 0 }}">
-                <input type="hidden" name="provider_id" value="{{ $provider_id }}">
+    <form id="planForm" novalidate>
+        @csrf
+        <input type="hidden" name="id" value="{{ isset($plan) ? $plan->id : '' }}">
+        <input type="hidden" name="variant_id" value="{{ $variant_id ?? 0 }}">
+        <input type="hidden" name="provider_id" value="{{ $provider_id }}">
 
-                <div class="row">
-                    {{-- Add SR. NO Column --}}
-                    @php
-                        if (isset($plan)) {
-                            $sr_no_val = $plan->sr_no ?? '';
-                        } elseif (isset($next_sr_no)) {
-                            $sr_no_val = $next_sr_no;
-                        } else {
-                            $srQuery = \App\Models\Plan::where('provider_id', $provider_id);
-                            if (!empty($variant?->id)) {
-                                $srQuery->where('variant_id', $variant->id);
-                            }
-                            $sr_no_val = ((int) $srQuery->max('sr_no')) + 1;
+        <section class="common-form">
+
+            <h3>{{ $pageTitle }}</h3>
+
+            <div class="form-grid">
+                {{-- SR. NO Column --}}
+                @php
+                    if (isset($plan)) {
+                        $sr_no_val = $plan->sr_no ?? '';
+                    } elseif (isset($next_sr_no)) {
+                        $sr_no_val = $next_sr_no;
+                    } else {
+                        $srQuery = \App\Models\Plan::where('provider_id', $provider_id);
+                        if (!empty($variant?->id)) {
+                            $srQuery->where('variant_id', $variant->id);
                         }
-                    @endphp
+                        $sr_no_val = ((int) $srQuery->max('sr_no')) + 1;
+                    }
+                @endphp
 
-                    <div class="col-md-2 mb-3">
-                        <label class="form-label">Sr. No @if(isset($plan))<span class="text-danger">*</span>@endif</label>
-                        @if(isset($plan))
-                            <input type="number" class="form-control" name="sr_no" id="sr_no" value="{{ $sr_no_val }}" min="1" step="1" required>
-                            <small class="text-muted">Change order here, or drag plans on the list page.</small>
-                        @else
-                            <input type="text" class="form-control bg-light" id="sr_no_display" value="{{ $sr_no_val }}" readonly>
-                            <input type="hidden" name="sr_no" id="sr_no" value="{{ $sr_no_val }}">
-                            <small class="text-muted">Auto-assigned on save (next available number).</small>
-                        @endif
-                        <div class="text-danger small" id="error-sr_no"></div>
-                    </div>
-
-                    <div class="col-md-4 mb-3">
-                        <label class="form-label">Select Provider <span class="text-danger">*</span></label>
-                        @if($isProviderLocked || isset($plan))
-                            <input type="text" class="form-control" value="{{ $provider->name ?? '' }}" readonly>
-                            <input type="hidden" name="provider_select" id="provider_select" value="{{ $provider_id }}">
-                        @else
-                            <select class="form-control" name="provider_select" id="provider_select">
-                                @foreach($providers as $item)
-                                    <option value="{{ $item->id }}" data-has-variant="{{ $item->has_variant }}" {{ (int)$provider_id === (int)$item->id ? 'selected' : '' }}>
-                                        {{ $item->name }}
-                                    </option>
-                                @endforeach
-                            </select>
-                        @endif
-                    </div>
-
-                    @if($isMicrosoft)
-                    <div class="col-md-6 mb-3">
-                        <label class="form-label">Subscription Type <span class="text-danger">*</span></label>
-                        <select class="form-control" name="subscription_type" id="subscription_type" required>
-                            <option value="">Select Type</option>
-                            <option value="software" {{ (isset($plan) && $plan->subscription_type == 'software') ? 'selected' : '' }}>
-                                Subscription Software
-                            </option>
-                            <option value="perpetual" {{ (isset($plan) && $plan->subscription_type == 'perpetual') ? 'selected' : '' }}>
-                                Perpetual
-                            </option>
-                        </select>
-                        <div class="text-danger small" id="error-subscription_type"></div>
-                    </div>
-
-                    @if($isProviderLocked && (($provider->has_variant ?? 'no') === 'yes'))
-                        <div class="col-md-6 mb-3">
-                            <label class="form-label">Select Variant <span class="text-danger">*</span></label>
-                            <input type="text" class="form-control" value="{{ optional($variant)->name ?? 'Master' }}" readonly>
-                            <input type="hidden" name="variant_select" id="variant_select" value="{{ $variant_id }}">
-                        </div>
+                <div class="form-group">
+                    <label for="sr_no">Sr. No @if(isset($plan))<span>*</span>@endif</label>
+                    @if(isset($plan))
+                        <input type="number" name="sr_no" id="sr_no" value="{{ $sr_no_val }}" min="1" step="1" required>
+                        <small class="refund-info">Change order here, or drag plans on the list page.</small>
                     @else
-                        <div class="col-md-6 mb-3" id="variant_select_wrap" style="display:none;">
-                            <label class="form-label">Select Variant <span class="text-danger">*</span></label>
-                            <select class="form-control" name="variant_select" id="variant_select">
-                                <option value="0">-- Select Variant --</option>
-                            </select>
-                        </div>
+                        <input type="text" id="sr_no_display" value="{{ $sr_no_val }}" readonly>
+                        <input type="hidden" name="sr_no" id="sr_no" value="{{ $sr_no_val }}">
+                        <small class="refund-info">Auto-assigned on save (next available number).</small>
                     @endif
+                    <div class="text-danger" id="error-sr_no"></div>
+                </div>
 
-                    <!-- Discount Type - Only visible when Subscription Software is selected -->
-                    <div class="col-md-6 mb-3" id="discount_type_wrap" style="{{ (isset($plan) && $plan->subscription_type == 'software') ? '' : 'display:none;' }}">
-                        <label class="form-label">Discount Type <span class="text-danger">*</span></label>
-                        <select class="form-control" name="discount_type" id="discount_type">
-                            <option value="">Select Discount Type</option>
-                            <option value="rebated" {{ (isset($plan) && $plan->discount_type == 'rebated') ? 'selected' : '' }}>
-                                Rebated (Discounted)
-                            </option>
-                            <option value="non_rebated" {{ (isset($plan) && $plan->discount_type == 'non_rebated') ? 'selected' : (!isset($plan) ? 'selected' : '') }}>
-                                Non-Rebated (Full Price)
-                            </option>
-                        </select>
-                        <small class="text-muted">Required for Subscription Software — choose Rebated if MSRP is discounted, otherwise Non-Rebated.</small>
-                        <div class="text-danger small" id="error-discount_type"></div>
-                    </div>
-                    @endif
-
-                    <div class="col-md-6 mb-3">
-                        <label class="form-label">Plan Name <span class="text-danger">*</span></label>
-                        <input type="text" class="form-control" name="name" id="name" value="{{ isset($plan) ? $plan->name : '' }}" required placeholder="Enter Plan Name">
-                        <div class="text-danger small" id="error-name"></div>
-                    </div>
-
-                    <div class="col-md-6 mb-3">
-                        <label class="form-label">Slug <span class="text-danger">*</span></label>
-                        <input type="text" class="form-control" name="slug" id="slug" value="{{ isset($plan) ? $plan->slug : '' }}" required placeholder="plan-slug">
-                        <div class="text-danger small" id="error-slug"></div>
-                    </div>
-
-                    {{-- Category column removed --}}
-
-                    @php
-                        $displayActualPrice = '';
-                        $displayFinalPrice = '';
-                        if (isset($plan)) {
-                            $storedActual = (float) ($plan->actual_price ?? 0);
-                            $storedPrice = (float) ($plan->price ?? 0);
-                            if ($isMicrosoft && $storedActual <= 0 && $storedPrice > 0) {
-                                $displayActualPrice = number_format($storedPrice, 2, '.', '');
-                                $displayFinalPrice = number_format($storedPrice, 2, '.', '');
-                            } else {
-                                $displayActualPrice = $storedActual > 0 ? number_format($storedActual, 2, '.', '') : '';
-                                $displayFinalPrice = $storedPrice > 0 ? number_format($storedPrice, 2, '.', '') : '';
-                            }
-                        }
-                    @endphp
-                    <div class="col-md-6 mb-3">
-                        <label class="form-label">Market Price<span class="text-danger">*</span></label>
-                        <input type="number" step="any" class="form-control" name="actual_price" id="actual_price" value="{{ $displayActualPrice }}" required placeholder="0.00">
-                        <div class="text-danger small" id="error-actual_price"></div>
-                    </div>
-
-                    <div class="col-md-6 mb-3">
-                        <label class="form-label">Distributor Price <span class="text-danger">*</span></label>
-                        <input type="number" step="any" class="form-control {{ $isMicrosoft ? 'bg-light' : '' }}" name="price" id="price" value="{{ $displayFinalPrice }}" required placeholder="0.00" @if($isMicrosoft) readonly @endif>
-                        <div class="text-danger small" id="error-price"></div>
-                    </div>
-
-                    <div class="col-md-6 mb-3">
-                        <label class="form-label">Billing Cycle <span class="text-danger">*</span></label>
-                        <select class="form-control" name="billing_cycle" id="billing_cycle" required>
-                            <option value="monthly" {{ (isset($plan) && $plan->billing_cycle == 'monthly') ? 'selected' : '' }}>Monthly</option>
-                            <option value="yearly" {{ (isset($plan) && $plan->billing_cycle == 'yearly') ? 'selected' : '' }}>Yearly</option>
-                        </select>
-                        <div class="text-danger small" id="error-billing_cycle"></div>
-                    </div>
-
-                    <!-- MICROSOFT-SPECIFIC FIELDS -->
-                    @if($isMicrosoft)
-                    <div class="col-12">
-                        <h5 class="border-bottom pb-2 mt-2 mb-3">Microsoft Plan Configuration</h5>
-                    </div>
-
-                    <!-- Discount Percentage - Only visible when Rebated is selected -->
-                    <div class="col-md-6 mb-3" id="discount_percentage_wrap" style="{{ (isset($plan) && $plan->discount_type == 'rebated') ? '' : 'display:none;' }}">
-                        <label class="form-label">Discount Percentage <span class="text-danger">*</span></label>
-                        <div class="input-group">
-                            <input type="number" step="0.01" class="form-control" name="discount_percentage" id="discount_percentage"
-                                   value="{{ isset($plan) ? $plan->discount_percentage : '' }}" placeholder="e.g. 10" min="0" max="100">
-                            <span class="input-group-text">%</span>
-                        </div>
-                        <small class="text-muted">Discount percentage for rebated pricing (e.g., 10% off)</small>
-                        <div class="text-danger small" id="error-discount_percentage"></div>
-                    </div>
-
-                    <div class="col-md-6 mb-3">
-                        <label class="form-label">Microsoft Product ID</label>
-                        <input type="text" class="form-control" name="microsoft_product_id" id="microsoft_product_id"
-                               value="{{ isset($plan) ? $plan->microsoft_product_id : '' }}" placeholder="e.g., MS-PROD-001">
-                        <div class="text-danger small" id="error-microsoft_product_id"></div>
-                    </div>
-
-                    <!-- Calculated Pricing Display -->
-                    <div class="col-12 mb-3">
-                        <div class="alert alert-info" id="pricingPreview" style="{{ (isset($plan) && $plan->subscription_type == 'software') ? '' : 'display:none;' }}">
-                            <strong>Pricing Preview:</strong><br>
-                            Actual Price: ₹<span id="preview_actual_price">{{ isset($plan) ? number_format($plan->actual_price, 2) : '0.00' }}</span><br>
-                            Discount Type: <span id="preview_discount_type">{{ isset($plan) ? ucfirst(str_replace('_', ' ', $plan->discount_type)) : 'None' }}</span><br>
-                            Discount: <span id="preview_discount_percentage">{{ isset($plan) ? $plan->discount_percentage : '0' }}</span>%<br>
-                            <strong>Final Price: ₹<span id="preview_final_price">{{ isset($plan) ? number_format($plan->getDiscountedPrice(), 2) : '0.00' }}</span></strong>
-                        </div>
-                    </div>
-
-                    <!-- Perpetual Info Message -->
-                    <div class="col-12 mb-3" id="perpetual_info" style="{{ (isset($plan) && $plan->subscription_type == 'perpetual') ? '' : 'display:none;' }}">
-                        <div class="alert alert-warning">
-                            <i class="mdi mdi-information-outline"></i>
-                            <strong>Perpetual License:</strong> One-time purchase with no recurring fees. No discounts apply.
-                        </div>
-                    </div>
-                    @endif
-                    <!-- END MICROSOFT-SPECIFIC FIELDS -->
-
-                    <div class="col-md-6 mb-3">
-                        <label class="form-label">Storage <span class="text-danger">*</span></label>
-                        <input type="text" class="form-control" name="storage" id="storage" value="{{ isset($plan) ? $plan->storage : '' }}" required placeholder="e.g. 50 GB">
-                        <div class="text-danger small" id="error-storage"></div>
-                    </div>
-
-                    <div class="col-md-6 mb-3">
-                        <label class="form-label">Limited Offer <span class="text-danger">*</span></label>
-                        <select class="form-control" name="limited_offer" id="limited_offer" required>
-                            <option value="0" {{ (isset($plan) && $plan->limited_offer == '0') ? 'selected' : '' }}>No</option>
-                            <option value="1" {{ (isset($plan) && $plan->limited_offer == '1') ? 'selected' : '' }}>Yes</option>
-                        </select>
-                        <div class="text-danger small" id="error-limited_offer"></div>
-                    </div>
-
-                    <div class="col-md-6 mb-3">
-                        <label class="form-label">Status <span class="text-danger">*</span></label>
-                        <select class="form-control" name="status2" id="status2" required>
-                            <option value="1" {{ (isset($plan) && $plan->status == '1') ? 'selected' : '' }}>Active</option>
-                            <option value="0" {{ (isset($plan) && $plan->status == '0') ? 'selected' : '' }}>Inactive</option>
-                        </select>
-                        <div class="text-danger small" id="error-status2"></div>
-                    </div>
-
-                    <div class="col-md-6 mb-3">
-                        <label class="form-label">Users Limit <span class="text-muted">(User can add up to X customers)</span></label>
-                        <input type="number" class="form-control" name="customer_limit" id="customer_limit" value="{{ isset($plan) ? $plan->customer_limit : '1' }}" required min="1">
-                        <div class="text-danger small" id="error-customer_limit"></div>
-                    </div>
-
-                    @php
-                        $providerDefaultHsn = isset($provider)
-                            ? trim((string) ($provider->hsn_sac ?? $provider->sac_code ?? $provider->hsn ?? $provider->sac ?? $provider->hsn_code ?? ''))
-                            : '';
-                        $planOwnHsn = isset($plan)
-                            ? trim((string) ($plan->hsn_sac ?? $plan->sac_code ?? $plan->hsn ?? $plan->sac ?? $plan->hsn_code ?? ''))
-                            : '';
-                        $hsnSacVal = old('hsn_sac', $planOwnHsn !== '' ? $planOwnHsn : $providerDefaultHsn);
-                    @endphp
-                    <div class="col-md-6 mb-3">
-                        <label class="form-label">SAC / HSN Code</label>
-                        <input type="text" class="form-control" name="hsn_sac" id="hsn_sac" value="{{ $hsnSacVal }}" maxlength="20" placeholder="{{ $providerDefaultHsn !== '' ? $providerDefaultHsn : 'e.g. 998315' }}">
-                        <small class="text-muted">
-                            @if($providerDefaultHsn !== '')
-                                Provider default: <strong>{{ $providerDefaultHsn }}</strong> (auto-filled if left blank).
-                            @else
-                                Used on GST invoices, e-invoices, and Tally sync.
-                            @endif
-                        </small>
-                        <div class="text-danger small" id="error-hsn_sac"></div>
-                    </div>
-
-                    <div class="col-md-12 mb-3">
-                        <label class="form-label">Plan sub heading</label>
-                        <textarea class="form-control" name="description" id="description" rows="3" placeholder="plan sub heading">{{ isset($plan) ? $plan->description : '' }}</textarea>
-                        <div class="text-danger small" id="error-description"></div>
-                    </div>
-
-                    <div class="col-md-12 mb-3">
-                        <label class="form-label">Plan Features <span class="text-muted">(One per line)</span></label>
-                        <textarea class="form-control" name="features" id="features" rows="5" placeholder="Custom & secure business email&#10;150 participant video meetings + recording&#10;2 TB cloud storage per user">{{ isset($plan) ? str_replace('|', "\n", $plan->features) : '' }}</textarea>
-                        <div class="text-muted small">Features will be automatically converted to bullet points.</div>
-                        <div class="text-danger small" id="error-features"></div>
-                    </div>
-
-                    @if($isMicrosoft)
-                    <div class="col-md-6 mb-3">
-                        <div class="d-flex justify-content-between align-items-center mb-2">
-                            <label class="form-label mb-0">Popular Apps / Services</label>
-                            <button type="button" class="btn btn-sm btn-outline-primary ms-1" data-bs-toggle="modal" data-bs-target="#addAppModal" title="Add New App" data-bs-toggle="tooltip">
-                                <i class="mdi mdi-plus"></i>
-                            </button>
-                        </div>
-                        <select class="form-control" id="choices-multiple-default" data-choices name="apps[]" multiple>
-                            @foreach($apps as $app)
-                                <option value="{{ $app->id }}" {{ (isset($selectedApps) && in_array($app->id, $selectedApps)) ? 'selected' : '' }}>{{ $app->name }}</option>
+                <div class="form-group">
+                    <label for="provider_select">Select Provider <span>*</span></label>
+                    @if($isProviderLocked || isset($plan))
+                        <input type="text" value="{{ $provider->name ?? '' }}" readonly>
+                        <input type="hidden" name="provider_select" id="provider_select" value="{{ $provider_id }}">
+                    @else
+                        <select name="provider_select" id="provider_select">
+                            @foreach($providers as $item)
+                                <option value="{{ $item->id }}" data-has-variant="{{ $item->has_variant }}" {{ (int)$provider_id === (int)$item->id ? 'selected' : '' }}>
+                                    {{ $item->name }}
+                                </option>
                             @endforeach
                         </select>
-                        <div class="text-danger small" id="error-apps"></div>
-                    </div>
                     @endif
                 </div>
 
-                <div class="mt-4">
-                    <button type="submit" class="btn btn-primary" id="savePlanBtn">
-                        Save Plan
-                        <div class="spinner-border spinner-border-sm" role="status" style="display:none;" id="planSpinner"></div>
-                    </button>
-                    <a href="{{ url('superadmin/plans/' . $provider_id . '/' . $variant_id) }}" class="btn btn-secondary">Cancel</a>
+                @if($isMicrosoft)
+                <div class="form-group">
+                    <label for="subscription_type">Subscription Type <span>*</span></label>
+                    <select name="subscription_type" id="subscription_type" required>
+                        <option value="">Select Type</option>
+                        <option value="software" {{ (isset($plan) && $plan->subscription_type == 'software') ? 'selected' : '' }}>
+                            Subscription Software
+                        </option>
+                        <option value="perpetual" {{ (isset($plan) && $plan->subscription_type == 'perpetual') ? 'selected' : '' }}>
+                            Perpetual
+                        </option>
+                    </select>
+                    <div class="text-danger" id="error-subscription_type"></div>
                 </div>
-            </form>
-        </div>
-    </div>
-</div>
 
-<!-- Modals -->
+                @if($isProviderLocked && (($provider->has_variant ?? 'no') === 'yes'))
+                    <div class="form-group">
+                        <label for="variant_select">Select Variant <span>*</span></label>
+                        <input type="text" value="{{ optional($variant)->name ?? 'Master' }}" readonly>
+                        <input type="hidden" name="variant_select" id="variant_select" value="{{ $variant_id }}">
+                    </div>
+                @else
+                    <div class="form-group" id="variant_select_wrap" style="display:none;">
+                        <label for="variant_select">Select Variant <span>*</span></label>
+                        <select name="variant_select" id="variant_select">
+                            <option value="0">-- Select Variant --</option>
+                        </select>
+                    </div>
+                @endif
 
-<div class="modal fade" id="addAppModal" tabindex="-1" aria-hidden="true">
-    <div class="modal-dialog modal-dialog-centered">
-        <div class="modal-content">
-            <div class="modal-header">
-                <h5 class="modal-title">Add New App / Service</h5>
-                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+                <!-- Discount Type - Only visible when Subscription Software is selected -->
+                <div class="form-group" id="discount_type_wrap" style="{{ (isset($plan) && $plan->subscription_type == 'software') ? '' : 'display:none;' }}">
+                    <label for="discount_type">Discount Type <span>*</span></label>
+                    <select name="discount_type" id="discount_type">
+                        <option value="">Select Discount Type</option>
+                        <option value="rebated" {{ (isset($plan) && $plan->discount_type == 'rebated') ? 'selected' : '' }}>
+                            Rebated (Discounted)
+                        </option>
+                        <option value="non_rebated" {{ (isset($plan) && $plan->discount_type == 'non_rebated') ? 'selected' : (!isset($plan) ? 'selected' : '') }}>
+                            Non-Rebated (Full Price)
+                        </option>
+                    </select>
+                    <small class="refund-info">Required for Subscription Software — choose Rebated if MSRP is discounted, otherwise Non-Rebated.</small>
+                    <div class="text-danger" id="error-discount_type"></div>
+                </div>
+                @endif
+
+                <div class="form-group">
+                    <label for="name">Plan Name <span>*</span></label>
+                    <input type="text" name="name" id="name" value="{{ isset($plan) ? $plan->name : '' }}" required placeholder="Enter Plan Name">
+                    <div class="text-danger" id="error-name"></div>
+                </div>
+
+                <div class="form-group">
+                    <label for="slug">Slug <span>*</span></label>
+                    <input type="text" name="slug" id="slug" value="{{ isset($plan) ? $plan->slug : '' }}" required placeholder="plan-slug">
+                    <div class="text-danger" id="error-slug"></div>
+                </div>
+
+                @php
+                    $displayActualPrice = '';
+                    $displayFinalPrice = '';
+                    if (isset($plan)) {
+                        $storedActual = (float) ($plan->actual_price ?? 0);
+                        $storedPrice = (float) ($plan->price ?? 0);
+                        if ($isMicrosoft && $storedActual <= 0 && $storedPrice > 0) {
+                            $displayActualPrice = number_format($storedPrice, 2, '.', '');
+                            $displayFinalPrice = number_format($storedPrice, 2, '.', '');
+                        } else {
+                            $displayActualPrice = $storedActual > 0 ? number_format($storedActual, 2, '.', '') : '';
+                            $displayFinalPrice = $storedPrice > 0 ? number_format($storedPrice, 2, '.', '') : '';
+                        }
+                    }
+                @endphp
+                <div class="form-group">
+                    <label for="actual_price">Market Price <span>*</span></label>
+                    <input type="number" step="any" name="actual_price" id="actual_price" value="{{ $displayActualPrice }}" required placeholder="0.00">
+                    <div class="text-danger" id="error-actual_price"></div>
+                </div>
+
+                <div class="form-group">
+                    <label for="price">Distributor Price <span>*</span></label>
+                    <input type="number" step="any" name="price" id="price" value="{{ $displayFinalPrice }}" required placeholder="0.00" @if($isMicrosoft) readonly @endif>
+                    <div class="text-danger" id="error-price"></div>
+                </div>
+
+                <div class="form-group">
+                    <label for="billing_cycle">Billing Cycle <span>*</span></label>
+                    <select name="billing_cycle" id="billing_cycle" required>
+                        <option value="monthly" {{ (isset($plan) && $plan->billing_cycle == 'monthly') ? 'selected' : '' }}>Monthly</option>
+                        <option value="yearly" {{ (isset($plan) && $plan->billing_cycle == 'yearly') ? 'selected' : '' }}>Yearly</option>
+                    </select>
+                    <div class="text-danger" id="error-billing_cycle"></div>
+                </div>
+
+                <!-- MICROSOFT-SPECIFIC FIELDS -->
+                @if($isMicrosoft)
+                <div class="form-group refund-reason">
+                    <h3 style="margin-bottom: 0;">Microsoft Plan Configuration</h3>
+                </div>
+
+                <!-- Discount Percentage - Only visible when Rebated is selected -->
+                <div class="form-group" id="discount_percentage_wrap" style="{{ (isset($plan) && $plan->discount_type == 'rebated') ? '' : 'display:none;' }}">
+                    <label for="discount_percentage">Discount Percentage <span>*</span></label>
+                    <div style="display: flex; align-items: center; gap: 8px;">
+                        <input type="number" step="0.01" name="discount_percentage" id="discount_percentage"
+                               value="{{ isset($plan) ? $plan->discount_percentage : '' }}" placeholder="e.g. 10" min="0" max="100">
+                        <span>%</span>
+                    </div>
+                    <small class="refund-info">Discount percentage for rebated pricing (e.g., 10% off)</small>
+                    <div class="text-danger" id="error-discount_percentage"></div>
+                </div>
+
+                <div class="form-group">
+                    <label for="microsoft_product_id">Microsoft Product ID</label>
+                    <input type="text" name="microsoft_product_id" id="microsoft_product_id"
+                           value="{{ isset($plan) ? $plan->microsoft_product_id : '' }}" placeholder="e.g., MS-PROD-001">
+                    <div class="text-danger" id="error-microsoft_product_id"></div>
+                </div>
+
+                <!-- Calculated Pricing Display -->
+                {{-- <div class="form-group refund-reason" id="pricingPreview" style="{{ (isset($plan) && $plan->subscription_type == 'software') ? '' : 'display:none;' }} padding: 14px 18px; border-radius: 8px; background: #E6F1FD; color: #1E1E1E;">
+                    <strong>Pricing Preview:</strong><br>
+                    Actual Price: ₹<span id="preview_actual_price">{{ isset($plan) ? number_format($plan->actual_price, 2) : '0.00' }}</span><br>
+                    Discount Type: <span id="preview_discount_type">{{ isset($plan) ? ucfirst(str_replace('_', ' ', $plan->discount_type)) : 'None' }}</span><br>
+                    Discount: <span id="preview_discount_percentage">{{ isset($plan) ? $plan->discount_percentage : '0' }}</span>%<br>
+                    <strong>Final Price: ₹<span id="preview_final_price">{{ isset($plan) ? number_format($plan->getDiscountedPrice(), 2) : '0.00' }}</span></strong>
+                </div> --}}
+
+                <!-- Perpetual Info Message -->
+                <div class="form-group refund-reason" id="perpetual_info" style="{{ (isset($plan) && $plan->subscription_type == 'perpetual') ? '' : 'display:none;' }} padding: 14px 18px; border-radius: 8px; background: #FEF3C7; color: #92400E;">
+                    <strong>Perpetual License:</strong> One-time purchase with no recurring fees. No discounts apply.
+                </div>
+                @endif
+                <!-- END MICROSOFT-SPECIFIC FIELDS -->
+
+                <div class="form-group">
+                    <label for="storage">Storage <span>*</span></label>
+                    <input type="text" name="storage" id="storage" value="{{ isset($plan) ? $plan->storage : '' }}" required placeholder="e.g. 50 GB">
+                    <div class="text-danger" id="error-storage"></div>
+                </div>
+
+                <div class="form-group">
+                    <label for="limited_offer">Limited Offer <span>*</span></label>
+                    <select name="limited_offer" id="limited_offer" required>
+                        <option value="0" {{ (isset($plan) && $plan->limited_offer == '0') ? 'selected' : '' }}>No</option>
+                        <option value="1" {{ (isset($plan) && $plan->limited_offer == '1') ? 'selected' : '' }}>Yes</option>
+                    </select>
+                    <div class="text-danger" id="error-limited_offer"></div>
+                </div>
+
+                <div class="form-group">
+                    <label for="status2">Status <span>*</span></label>
+                    <select name="status2" id="status2" required>
+                        <option value="1" {{ (isset($plan) && $plan->status == '1') ? 'selected' : '' }}>Active</option>
+                        <option value="0" {{ (isset($plan) && $plan->status == '0') ? 'selected' : '' }}>Inactive</option>
+                    </select>
+                    <div class="text-danger" id="error-status2"></div>
+                </div>
+
+                <div class="form-group">
+                    <label for="customer_limit">Users Limit <small class="text-muted">(User can add up to X customers)</small></label>
+                    <input type="number" name="customer_limit" id="customer_limit" value="{{ isset($plan) ? $plan->customer_limit : '1' }}" required min="1">
+                    <div class="text-danger" id="error-customer_limit"></div>
+                </div>
+
+                @php
+                    $providerDefaultHsn = isset($provider)
+                        ? trim((string) ($provider->hsn_sac ?? $provider->sac_code ?? $provider->hsn ?? $provider->sac ?? $provider->hsn_code ?? ''))
+                        : '';
+                    $planOwnHsn = isset($plan)
+                        ? trim((string) ($plan->hsn_sac ?? $plan->sac_code ?? $plan->hsn ?? $plan->sac ?? $plan->hsn_code ?? ''))
+                        : '';
+                    $hsnSacVal = old('hsn_sac', $planOwnHsn !== '' ? $planOwnHsn : $providerDefaultHsn);
+                @endphp
+                <div class="form-group">
+                    <label for="hsn_sac">SAC / HSN Code</label>
+                    <input type="text" name="hsn_sac" id="hsn_sac" value="{{ $hsnSacVal }}" maxlength="20" placeholder="{{ $providerDefaultHsn !== '' ? $providerDefaultHsn : 'e.g. 998315' }}">
+                    <small class="refund-info">
+                        @if($providerDefaultHsn !== '')
+                            Provider default: <strong>{{ $providerDefaultHsn }}</strong> (auto-filled if left blank).
+                        @else
+                            Used on GST invoices, e-invoices, and Tally sync.
+                        @endif
+                    </small>
+                    <div class="text-danger" id="error-hsn_sac"></div>
+                </div>
+
+                <div class="form-group refund-reason">
+                    <label for="description">Plan sub heading</label>
+                    <textarea name="description" id="description" rows="3" placeholder="plan sub heading">{{ isset($plan) ? $plan->description : '' }}</textarea>
+                    <div class="text-danger" id="error-description"></div>
+                </div>
+
+                <div class="form-group refund-reason">
+                    <label for="features">Plan Features <small class="text-muted">(One per line)</small></label>
+                    <textarea name="features" id="features" rows="5" placeholder="Custom & secure business email&#10;150 participant video meetings + recording&#10;2 TB cloud storage per user">{{ isset($plan) ? str_replace('|', "\n", $plan->features) : '' }}</textarea>
+                    <small class="refund-info">Features will be automatically converted to bullet points.</small>
+                    <div class="text-danger" id="error-features"></div>
+                </div>
+
+               @if($isMicrosoft)
+                <div class="form-group">
+                    <div class="d-flex justify-content-between align-items-center mb-2">
+                        <label for="apps_select" class="mb-0">Popular Apps / Services</label>
+                        <button type="button" class="btn btn-sm btn-primary rounded-circle d-inline-flex align-items-center justify-content-center p-1" style="width: 28px; height: 28px;" id="openAddAppModalBtn" title="Add New App">
+                            <i data-lucide="plus" style="width: 16px; height: 16px;"></i>
+                        </button>
+                    </div>
+                    <select id="apps_select" name="apps[]" class="form-control" multiple="multiple">
+                        @foreach($apps as $app)
+                            <option value="{{ $app->id }}" {{ (isset($selectedApps) && in_array($app->id, $selectedApps)) ? 'selected' : '' }}>
+                                {{ $app->name }}
+                            </option>
+                        @endforeach
+                    </select>
+                    <div class="text-danger" id="error-apps"></div>
+                </div>
+                @endif
+
+
+
             </div>
+
+            <div class="submit-wrap">
+                <button type="submit" class="submit-btn" id="savePlanBtn">
+                    Save Plan
+                    <span class="spinner-border spinner-border-sm" role="status" style="display:none;" id="planSpinner"></span>
+                </button>
+            </div>
+
+        </section>
+    </form>
+
+    <!-- Add App Modal -->
+    <div class="credit-modal" id="addAppModal" aria-hidden="true">
+        <div class="credit-modal-box">
+            <button class="credit-close" type="button" data-modal-close>&times;</button>
+            <h2>Add New App / Service</h2>
             <form id="quickAppForm">
                 @csrf
-                <div class="modal-body">
-                    <div class="mb-3">
-                        <label class="form-label">App Name <span class="text-danger">*</span></label>
-                        <input type="text" class="form-control" name="name" id="quick-app-name" required placeholder="e.g. Word, Excel">
-                        <div class="text-danger small" id="quick-error-name"></div>
-                    </div>
-                    <div class="mb-3">
-                        <label class="form-label">App Icon <span class="text-danger">*</span></label>
-                        <input type="file" class="form-control" name="image" id="quick-app-image" required>
-                        <div class="text-danger small" id="quick-error-image"></div>
-                    </div>
-                    <input type="hidden" name="status" value="active">
+                <div class="form-group">
+                    <label for="quick-app-name">App Name <span>*</span></label>
+                    <input type="text" name="name" id="quick-app-name" required placeholder="e.g. Word, Excel">
+                    <div class="text-danger" id="quick-error-name"></div>
                 </div>
-                <div class="modal-footer">
-                    <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancel</button>
-                    <button type="submit" class="btn btn-primary" id="saveQuickAppBtn">
-                        Save & Add
-                        <div class="spinner-border spinner-border-sm" role="status" style="display:none;" id="quickAppSpinner"></div>
+                <div class="form-group" style="margin-top: 14px;">
+                    <label for="quick-app-image">App Icon <span>*</span></label>
+                    <input type="file" name="image" id="quick-app-image" required>
+                    <div class="text-danger" id="quick-error-image"></div>
+                </div>
+                <input type="hidden" name="status" value="active">
+                <div class="submit-wrap">
+                    <button type="submit" class="submit-btn" id="saveQuickAppBtn">
+                        Save &amp; Add
+                        <span class="spinner-border spinner-border-sm" role="status" style="display:none;" id="quickAppSpinner"></span>
                     </button>
                 </div>
             </form>
         </div>
     </div>
-</div>
-
 @endsection
 
 @push('scripts')
-<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@mdi/font@7.2.96/css/materialdesignicons.min.css">
-<script src="{{ asset('public/superadmin/plugins/select2/select2.min.js') }}"></script>
-<script src="{{ asset('public/superadmin/js/pages/form-choice.js') }}"></script>
-<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/alertifyjs@1.13.1/build/css/alertify.min.css"/>
-<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/alertifyjs@1.13.1/build/css/themes/default.min.css"/>
-<script src="https://cdn.jsdelivr.net/npm/alertifyjs@1.13.1/build/alertify.min.js"></script>
-
 <script>
 $(function() {
+    if (window.lucide) {
+        lucide.createIcons();
+    }
+
+    // Initialize Select2 multiselect cleanly on #apps_select
+    if ($.fn.select2 && $('#apps_select').length) {
+        if ($('#apps_select').hasClass('select2-hidden-accessible')) {
+            $('#apps_select').select2('destroy');
+        }
+        $('#apps_select').select2({
+            placeholder: 'Select Popular Apps / Services',
+            allowClear: true,
+            closeOnSelect: false,
+            width: '100%'
+        });
+    }
+
+    // Single input/change validation clearer (strips trailing [] for array inputs like apps[])
+    $('#planForm input, #planForm select, #planForm textarea').on('input change', function() {
+        const rawName = $(this).attr('name');
+        if (rawName) {
+            const cleanName = rawName.replace(/\[\]$/, '');
+            const errEl = document.getElementById('error-' + cleanName);
+            if (errEl) {
+                errEl.innerHTML = '';
+            }
+        }
+        $(this).removeClass('border-danger');
+    });
+
     const variantsByProvider = @json($variantsByProvider ?? []);
     const hasVariantByProvider = @json($hasVariantByProvider ?? []);
     const currentProviderId = "{{ (int) $provider_id }}";
@@ -407,6 +421,16 @@ $(function() {
 
     renderVariantSelect(currentProviderId, currentVariantId);
 
+    $('#openAddAppModalBtn').on('click', function() {
+        $('#addAppModal').addClass('active').attr('aria-hidden', 'false');
+    });
+
+    $('#addAppModal').on('click', function(e) {
+        if (e.target === this) {
+            $(this).removeClass('active').attr('aria-hidden', 'true');
+        }
+    });
+
     $('#quickAppForm').on('submit', function(e) {
         e.preventDefault();
         $('#saveQuickAppBtn').prop('disabled', true);
@@ -429,8 +453,9 @@ $(function() {
                     if (response.image) $('#quick-error-image').html(response.image);
                 } else if (response.success) {
                     const app = response.app;
-                    $('#choices-multiple-default').append(new Option(app.name, app.id, true, true)).trigger('change');
-                    $('#addAppModal').modal('hide');
+                    const newOption = new Option(app.name, app.id, true, true);
+                    $('#apps_select').append(newOption).trigger('change');
+                    $('#addAppModal').removeClass('active').attr('aria-hidden', 'true');
                     $('#quickAppForm')[0].reset();
                     alertify.success(response.success);
                 }
@@ -505,7 +530,7 @@ $(function() {
         $('#savePlanBtn').prop('disabled', true);
         $('#planSpinner').show();
         $('#planForm .text-danger').html('');
-        $('#planForm .form-control').removeClass('border-danger');
+        $('#planForm input, #planForm select, #planForm textarea').removeClass('border-danger');
 
         $.ajax({
             url: '{{ url('superadmin/plans/save-plan/' . $provider_id . '/' . $variant_id) }}',
@@ -521,7 +546,9 @@ $(function() {
                 if (response.error) {
                     $.each(response, function(key, value) {
                         if (value && key !== 'error' && key !== 'message') {
-                            $('#error-' + key).html(value);
+                            const cleanKey = key.replace(/\[\]$/, '');
+                            const errEl = document.getElementById('error-' + cleanKey);
+                            if (errEl) errEl.innerHTML = value;
                             $('[name="' + key + '"]').addClass('border-danger');
                         }
                     });
@@ -575,7 +602,6 @@ $(function() {
     @endif
 
     if (isMicrosoft) {
-        // Subscription Type change 
         $('#subscription_type').on('change', function() {
             const subscriptionType = $(this).val();
 
@@ -606,7 +632,6 @@ $(function() {
             }
         });
 
-        // Discount Type change
         $('#discount_type').on('change', function() {
             const discountType = $(this).val();
 
@@ -624,7 +649,6 @@ $(function() {
             updatePricingPreview();
         });
 
-        // Pricing preview update events
         $('#actual_price, #discount_percentage, #discount_type, #subscription_type').on('change keyup', function() {
             updatePricingPreview();
         });
@@ -679,7 +703,6 @@ $(function() {
             updatePricingPreview();
         });
 
-        // Initial state if editing
         @if(isset($plan))
         setTimeout(function() {
             $('#subscription_type').trigger('change');
@@ -701,3 +724,4 @@ $(function() {
 });
 </script>
 @endpush
+

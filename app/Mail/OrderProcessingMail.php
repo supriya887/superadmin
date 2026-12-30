@@ -2,6 +2,7 @@
 
 namespace App\Mail;
 
+use App\Models\B2cUser;
 use App\Models\Customer;
 use App\Models\Order;
 use App\Models\OrderItem;
@@ -20,7 +21,7 @@ class OrderProcessingMail extends Mailable
 
     public Order $order;
 
-    public Partner $partner;
+    public ?Partner $partner;
 
     public string $category;
 
@@ -57,7 +58,7 @@ class OrderProcessingMail extends Mailable
     /** @var Collection<int, object> */
     public Collection $lineItems;
 
-    public function __construct(Order $order, Partner $partner, string $category = 'new')
+    public function __construct(Order $order, ?Partner $partner = null, string $category = 'new')
     {
         $this->order = $order;
         $this->partner = $partner;
@@ -75,8 +76,13 @@ class OrderProcessingMail extends Mailable
         $this->taxAmount = round((float) ($order->tax_amount ?? $order->gst_amount ?? 0), 2);
         $this->licenses = max(1, (int) ($order->quantity ?? $order->licenses ?? 1));
 
-        $this->partnerName = trim((string) ($partner->name ?? $partner->company_name ?? 'Partner'));
+        $this->partnerName = $partner
+            ? trim((string) ($partner->name ?? $partner->company_name ?? 'Partner'))
+            : 'Customer';
         $this->customerName = $this->resolveCustomerName($order);
+        if (!$partner && $this->customerName !== '') {
+            $this->partnerName = $this->customerName;
+        }
 
         $plan = !empty($order->plan_id)
             ? Plan::query()->whereKey((int) $order->plan_id)->first()
@@ -122,6 +128,16 @@ class OrderProcessingMail extends Mailable
     private function resolveCustomerName(Order $order): string
     {
         if (!empty($order->user_id)) {
+            if (!$this->partner || strtolower(trim((string) ($order->order_type ?? ''))) === 'b2c') {
+                $b2cUser = B2cUser::query()->whereKey((int) $order->user_id)->first();
+                if ($b2cUser) {
+                    $name = trim((string) ($b2cUser->name ?? $b2cUser->company_name ?? ''));
+                    if ($name !== '') {
+                        return $name;
+                    }
+                }
+            }
+
             $customer = Customer::query()->whereKey((int) $order->user_id)->first();
             if ($customer) {
                 $name = trim((string) ($customer->name ?? $customer->company_name ?? ''));

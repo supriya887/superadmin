@@ -752,36 +752,9 @@ class Report extends Controller
      */
     private function storeReportFile(string $relativePath, string $content, string $mimeType): array
     {
-        $bucket = env('AWS_BUCKET') ?: 'app-staging-bucket-550684042558';
-        $region = env('AWS_DEFAULT_REGION') ?: 'ap-south-1';
         $path = ltrim(str_replace('\\', '/', $relativePath), '/');
-        $url = null;
-
-        try {
-            config([
-                'filesystems.disks.s3.bucket' => $bucket,
-                'filesystems.disks.s3.region' => $region,
-            ]);
-
-            $s3 = Storage::disk('s3');
-            $s3->put($path, $content, [
-                'visibility' => 'public',
-                'ContentType' => $mimeType,
-            ]);
-
-            try {
-                $url = $s3->url($path);
-            } catch (\Throwable) {
-                $url = "https://{$bucket}.s3.{$region}.amazonaws.com/{$path}";
-            }
-        } catch (\Throwable $e) {
-            Log::warning('S3 upload for report failed: ' . $e->getMessage() . '. Falling back to public disk.');
-        }
-
-        if (empty($url)) {
-            Storage::disk('public')->put($path, $content);
-            $url = rtrim((string) config('app.url'), '/') . '/storage/' . $path;
-        }
+        \App\Support\S3File::put($path, $content, ['ContentType' => $mimeType]);
+        $url = \App\Support\S3File::url($path) ?: '';
 
         return [
             'file_name' => basename($path),

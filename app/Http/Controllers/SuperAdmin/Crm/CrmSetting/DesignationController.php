@@ -42,17 +42,6 @@ class DesignationController extends Controller
     {
         $this->ensureTableExists();
 
-        $query = CrmDesignation::query();
-
-        if ($request->filled('search')) {
-            $search = trim($request->search);
-            $query->where(function ($q) use ($search) {
-                $q->where('name', 'ilike', "%{$search}%")
-                    ->orWhere('department', 'ilike', "%{$search}%")
-                    ->orWhere('description', 'ilike', "%{$search}%");
-            });
-        }
-
         $employeeQuery = CrmUser::query();
         if (Schema::connection('pgsql_crm')->hasColumn('crm_users', 'status')) {
             $employeeQuery->where(function ($q) {
@@ -76,7 +65,7 @@ class DesignationController extends Controller
         $allDesignations = CrmDesignation::query()->get(['id', 'name', 'department']);
         $allDesignations->each($setEmployeeCount);
 
-        $designations = $query->orderByDesc('id')->get();
+        $designations = CrmDesignation::query()->orderByDesc('id')->get();
         $designations->each($setEmployeeCount);
 
         $totalDesignations = $allDesignations->count();

@@ -66,6 +66,55 @@
     </form>
 </div>
 
+{{-- Company bank details (all invoices) --}}
+@php
+    $bank = $bank ?? \App\Http\Controllers\SuperAdmin\Crm\CrmSetting\CompanyProfileController::bankDetails();
+    $bankInput = 'display: block; width: 100%; padding: 10px 12px; border: 1px solid #e2e8f0; border-radius: 8px; background: #fff; font-size: 13px;';
+    $bankLabel = 'display: block; font-size: 12.5px; font-weight: 600; color: #334155; margin-bottom: 6px;';
+@endphp
+<div class="common-table-card" style="padding: 22px 24px; border-radius: 12px; background: #fff; border: 1px solid #edf2f7; margin-bottom: 18px;">
+    <h3 style="margin: 0 0 6px; font-size: 15px; font-weight: 700; color: #0f172a;">Company bank details</h3>
+    <p style="margin: 0 0 18px; font-size: 13px; color: #64748b; line-height: 1.5;">
+        Shown under "Company's Bank Details" on all invoices (CRM tax / proforma invoices, order invoices, PO tax invoices).
+        @if (empty($bank['is_custom']))
+            <br><strong>Not saved yet</strong> — invoices currently use the default values below.
+        @elseif (!empty($bank['updated_at']))
+            <br>Updated {{ $bank['updated_at'] }}
+        @endif
+    </p>
+
+    <form method="POST" action="{{ route('crm.company-profile.bank.update') }}">
+        @csrf
+        <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 16px; max-width: 860px;">
+            <div>
+                <label style="{{ $bankLabel }}">Bank Name <span style="color: #ef4444;">*</span></label>
+                <input type="text" name="bank_name" maxlength="120" required value="{{ old('bank_name', $bank['bank_name']) }}" style="{{ $bankInput }}">
+            </div>
+            <div>
+                <label style="{{ $bankLabel }}">Account No. <span style="color: #ef4444;">*</span></label>
+                <input type="text" name="account_no" maxlength="40" required value="{{ old('account_no', $bank['account_no']) }}" style="{{ $bankInput }}">
+            </div>
+            <div>
+                <label style="{{ $bankLabel }}">Branch <span style="color: #ef4444;">*</span></label>
+                <input type="text" name="branch" maxlength="120" required value="{{ old('branch', $bank['branch']) }}" style="{{ $bankInput }}">
+            </div>
+            <div>
+                <label style="{{ $bankLabel }}">IFSC <span style="color: #ef4444;">*</span></label>
+                <input type="text" name="ifsc" maxlength="11" required value="{{ old('ifsc', $bank['ifsc']) }}" style="{{ $bankInput }} text-transform: uppercase;">
+            </div>
+        </div>
+        @foreach (['bank_name', 'account_no', 'branch', 'ifsc'] as $bankField)
+            @error($bankField)
+                <p style="margin: 8px 0 0; font-size: 12px; color: #dc2626;">{{ $message }}</p>
+            @enderror
+        @endforeach
+        <button type="submit"
+            style="margin-top: 18px; background: #0056b3; color: #fff; border: none; padding: 10px 20px; border-radius: 6px; font-size: 13px; font-weight: 600; cursor: pointer;">
+            Save bank details
+        </button>
+    </form>
+</div>
+
 {{-- Company profile PDF --}}
 <div class="common-table-card" style="padding: 22px 24px; border-radius: 12px; background: #fff; border: 1px solid #edf2f7;">
     <h3 style="margin: 0 0 6px; font-size: 15px; font-weight: 700; color: #0f172a;">Company profile PDF</h3>

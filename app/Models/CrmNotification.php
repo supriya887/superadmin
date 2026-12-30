@@ -68,7 +68,7 @@ class CrmNotification extends Model
         try {
             static::ensureTable();
 
-            return static::query()->create([
+            $notification = static::query()->create([
                 'user_id' => $userId,
                 'type' => $type !== '' ? $type : 'general',
                 'title' => trim($title),
@@ -78,6 +78,26 @@ class CrmNotification extends Model
                 'ref_id' => $refId,
                 'is_read' => false,
             ]);
+
+            // Mobile push (never breaks the CRM action if FCM fails).
+            try {
+                app(\App\Services\CrmPushService::class)->sendToCrmUser(
+                    $userId,
+                    trim($title),
+                    $message !== null ? trim($message) : '',
+                    [
+                        'type' => $notification->type,
+                        'link' => $link,
+                        'ref_type' => $refType,
+                        'ref_id' => $refId,
+                        'notification_id' => $notification->id,
+                    ]
+                );
+            } catch (\Throwable $e) {
+                // ignore
+            }
+
+            return $notification;
         } catch (\Throwable $e) {
             error_log('Failed to create CRM notification: ' . json_encode([
                 'user_id' => $userId,
@@ -89,8 +109,28 @@ class CrmNotification extends Model
         }
     }
 
+    /** approved / rejected / pending for approval notices, else null. */
+    public function approvalStatus(): ?string
+    {
+        if ($this->type === 'discount_approval') {
+            return 'pending';
+        }
+        if (!in_array($this->type, ['quotation_decision', 'invoice_decision', 'discount_decision'], true)) {
+            return null;
+        }
+
+        $title = strtolower((string) $this->title);
+        if (str_contains($title, 'reject')) {
+            return 'rejected';
+        }
+
+        return str_contains($title, 'approv') ? 'approved' : null;
+    }
+
     public function toApiArray(): array
     {
+        $status = $this->approvalStatus();
+
         $moduleKey = match ($this->type) {
             'lead_assignment' => 'leads',
             'discount_approval' => 'discount_approval',
@@ -104,6 +144,9 @@ class CrmNotification extends Model
             'id' => $this->id,
             'type' => $this->type,
             'module_key' => $moduleKey,
+            'is_approval' => $status !== null,
+            'status' => $status,
+            'status_label' => $status ? ucfirst($status) : null,
             'title' => $this->title,
             'message' => $this->message,
             'link' => $this->link,

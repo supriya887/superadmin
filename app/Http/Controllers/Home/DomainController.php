@@ -17,7 +17,8 @@ class DomainController extends Controller
      */
     public function checkDomain(Request $request)
     {
-        $query = strtolower($request->query('domain'));
+        // Works for both GET (?domain=) and POST (JSON / form body).
+        $query = strtolower(trim((string) $request->input('domain', '')));
 
         if (!$query) {
             return response()->json([

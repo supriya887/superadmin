@@ -265,6 +265,7 @@ document.querySelectorAll(".user-type-switch button").forEach(btn => {
 // sales filter
 document.querySelectorAll(".sales-filter button").forEach(button => {
     button.addEventListener("click", function () {
+        if (this.closest("#teamPeriodFilter")) return;
         const active = document.querySelector(".sales-filter .active");
         if (active) active.classList.remove("active");
         this.classList.add("active");
@@ -835,10 +836,18 @@ document.addEventListener("DOMContentLoaded", function () {
        GET SELECTED CHECKBOXES
     ========================================= */
 
+    function getRowCheckboxes() {
+
+        return document.querySelectorAll(
+            'input[name="selected_leads[]"]'
+        );
+
+    }
+
     function getSelectedCheckboxes() {
 
         return document.querySelectorAll(
-            '.crm-lead-table tbody input[type="checkbox"]:checked'
+            'input[name="selected_leads[]"]:checked'
         );
 
     }
@@ -854,30 +863,40 @@ document.addEventListener("DOMContentLoaded", function () {
             getSelectedCheckboxes().length;
 
         const totalCount =
-            rowCheckboxes.length;
+            getRowCheckboxes().length;
 
+        const countEl = document.getElementById("selectedLeadCount");
 
-        if (!selectAll) {
-            return;
+        if (countEl) {
+            countEl.textContent = checkedCount;
         }
 
+        ["selectAll", "selectAllTable"].forEach(function (id) {
 
-        if (checkedCount === 0) {
+            const box = document.getElementById(id);
 
-            selectAll.checked = false;
-            selectAll.indeterminate = false;
+            if (!box) {
+                return;
+            }
 
-        } else if (checkedCount === totalCount) {
+            if (checkedCount === 0) {
 
-            selectAll.checked = true;
-            selectAll.indeterminate = false;
+                box.checked = false;
+                box.indeterminate = false;
 
-        } else {
+            } else if (totalCount > 0 && checkedCount === totalCount) {
 
-            selectAll.checked = false;
-            selectAll.indeterminate = true;
+                box.checked = true;
+                box.indeterminate = false;
 
-        }
+            } else {
+
+                box.checked = false;
+                box.indeterminate = true;
+
+            }
+
+        });
 
     }
 
@@ -912,42 +931,38 @@ document.addEventListener("DOMContentLoaded", function () {
        SELECT ALL
     ========================================= */
 
-    if (selectAll) {
+    document.addEventListener("change", function (event) {
 
-        selectAll.addEventListener("change", function () {
+        const target = event.target;
 
-            const isChecked = this.checked;
+        if (!target) {
+            return;
+        }
 
+        if (target.id === "selectAll" || target.id === "selectAllTable") {
 
-            rowCheckboxes.forEach(function (checkbox) {
+            const isChecked = target.checked;
+
+            getRowCheckboxes().forEach(function (checkbox) {
 
                 checkbox.checked = isChecked;
 
             });
 
-
-            this.indeterminate = false;
-
-            updateBulkActionBar();
-
-        });
-
-    }
-
-
-    /* =========================================
-       INDIVIDUAL CHECKBOX
-    ========================================= */
-
-    rowCheckboxes.forEach(function (checkbox) {
-
-        checkbox.addEventListener("change", function () {
+            target.indeterminate = false;
 
             updateSelectAll();
-
             updateBulkActionBar();
 
-        });
+            return;
+        }
+
+        if (target.name === "selected_leads[]") {
+
+            updateSelectAll();
+            updateBulkActionBar();
+
+        }
 
     });
 
@@ -1274,8 +1289,7 @@ document.addEventListener("DOMContentLoaded", function () {
                  * RESET SELECT ALL
                  */
 
-                selectAll.checked = false;
-                selectAll.indeterminate = false;
+                updateSelectAll();
 
 
                 /*

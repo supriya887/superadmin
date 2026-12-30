@@ -455,7 +455,7 @@ $canDecideDiscount = $discountPage
                             <p class="plan-meta">
                                 <span>{{ $quotation->quantity ?? 0 }} {{ $qtyWord }}</span>
                                 <span>{{ $quotation->quotation_period ?: '-' }}</span>
-                                <span>? {{ number_format($listTotal, 2) }}</span>
+                                <span>&#8377; {{ number_format($listTotal, 2) }}</span>
                                 <span>{{ (float) $quotation->discount }}%</span>
                             </p>
                         </div>

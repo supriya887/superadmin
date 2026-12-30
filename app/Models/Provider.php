@@ -74,6 +74,6 @@ class Provider extends Model
             return null;
         }
 
-        return asset('storage/' . $relative);
+        return \App\Support\S3File::url($relative);
     }
 }

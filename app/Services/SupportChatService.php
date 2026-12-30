@@ -52,7 +52,7 @@ class SupportChatService
             'name' => (string) ($f['name'] ?? ''),
             'mime' => (string) ($f['mime'] ?? ''),
             'size' => (int) ($f['size'] ?? 0),
-            'url' => rtrim((string) config('app.url'), '/') . '/storage/' . ltrim((string) ($f['path'] ?? ''), '/'),
+            'url' => \App\Support\S3File::url((string) ($f['path'] ?? '')) ?: '',
         ])->values()->all();
     }
 

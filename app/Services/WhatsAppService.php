@@ -6,12 +6,13 @@ use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
 
 /**
- * JMD Infotech WhatsApp Business API client.
+ * BackifyTech WhatsApp Business API client.
  *
  * Templates are sent via:
  *   POST {base}/whatsapp/send/template
- * with phoneNumberID, botTemplateID, sendToPhoneNumber,
- * and templateVariable-{Name}-{n} (from JMD variable_map).
+ * with Authorization: Bearer <token>, Content-Type: application/json,
+ * phone_number_id, template_id (exact template name), phone_number,
+ * and nested templateVariables ({ "1": "...", "2": "..." }).
  */
 class WhatsAppService
 {
@@ -126,7 +127,7 @@ class WhatsAppService
         $templateName = trim((string) config('services.jmd_whatsapp.templates.processing', 'order_processing'));
         $templateId = trim((string) config('services.jmd_whatsapp.templates.processing_id', ''));
 
-        if ($templateName !== '' && $templateId !== '') {
+        if ($templateName !== '') {
             return $this->sendNamedTemplate(
                 $mobile,
                 $templateName,
@@ -364,11 +365,11 @@ class WhatsAppService
         $timeout = (int) config('services.jmd_whatsapp.timeout', 20);
 
         try {
-            $response = Http::asForm()
+            $response = Http::withToken((string) config('services.jmd_whatsapp.api_token'))
                 ->timeout($timeout)
                 ->acceptJson()
+                ->asJson()
                 ->post($url, [
-                    'apiToken' => (string) config('services.jmd_whatsapp.api_token'),
                     'phone_number_id' => (string) config('services.jmd_whatsapp.phone_number_id'),
                 ]);
 
@@ -408,14 +409,14 @@ class WhatsAppService
     }
 
     /**
-     * Send template via JMD /whatsapp/send/template.
+     * Send template via BackifyTech /whatsapp/send/template.
      *
-     * @param  array<string, scalar>  $namedVars  e.g. ['Amount' => '100', 'details' => '...']
+     * @param  array<string|int, scalar>  $namedVars  e.g. ['Amount' => '100', 'details' => '...']
      */
     public function sendNamedTemplate(
         string $mobile,
         string $templateName,
-        string $botTemplateId,
+        string $botTemplateId = '',
         array $namedVars = [],
         ?string $documentUrl = null
     ): bool {
@@ -426,8 +427,9 @@ class WhatsAppService
             return false;
         }
 
-        if (trim($botTemplateId) === '') {
-            Log::warning('WhatsAppService: missing botTemplateID', [
+        $templateId = trim($templateName) !== '' ? trim($templateName) : trim($botTemplateId);
+        if ($templateId === '') {
+            Log::warning('WhatsAppService: missing template_id', [
                 'template' => $templateName,
             ]);
             return false;
@@ -437,39 +439,38 @@ class WhatsAppService
         if ($normalized === null) {
             Log::warning('WhatsAppService: invalid mobile number', [
                 'mobile' => $mobile,
-                'template' => $templateName,
+                'template' => $templateId,
             ]);
             return false;
         }
 
-        $payload = [
-            'apiToken' => (string) config('services.jmd_whatsapp.api_token'),
-            'phoneNumberID' => (string) config('services.jmd_whatsapp.phone_number_id'),
-            'botTemplateID' => $botTemplateId,
-            'sendToPhoneNumber' => $normalized,
-        ];
-
+        $templateVariables = [];
         $i = 1;
-        foreach ($namedVars as $name => $value) {
-            $payload['templateVariable-' . $name . '-' . $i] = (string) $value;
+        foreach ($namedVars as $value) {
+            $templateVariables[(string) $i] = (string) $value;
             $i++;
         }
+
+        $payload = [
+            'phone_number_id' => (string) config('services.jmd_whatsapp.phone_number_id'),
+            'template_id' => $templateId,
+            'phone_number' => $normalized,
+            'templateVariables' => (object) $templateVariables,
+        ];
 
         if (trim((string) $documentUrl) !== '') {
             $payload['media_url'] = trim((string) $documentUrl);
             $payload['media_type'] = 'document';
-            $payload['templateHeader-document-1'] = trim((string) $documentUrl);
         }
 
         Log::info('WhatsAppService: sending template', [
-            'template' => $templateName,
-            'botTemplateID' => $botTemplateId,
+            'template_id' => $templateId,
             'number' => $normalized,
-            'variables' => $namedVars,
+            'templateVariables' => $templateVariables,
             'url' => rtrim((string) config('services.jmd_whatsapp.base_url'), '/') . '/whatsapp/send/template',
         ]);
 
-        return $this->postTemplate($payload, $templateName, $normalized);
+        return $this->postTemplate($payload, $templateId, $normalized);
     }
 
     /**
@@ -492,13 +493,13 @@ class WhatsAppService
         $timeout = (int) config('services.jmd_whatsapp.timeout', 20);
 
         try {
-            $response = Http::asForm()
+            $response = Http::withToken((string) config('services.jmd_whatsapp.api_token'))
                 ->timeout($timeout)
                 ->acceptJson()
+                ->asJson()
                 ->post($url, [
-                    'apiToken' => (string) config('services.jmd_whatsapp.api_token'),
                     'phone_number_id' => (string) config('services.jmd_whatsapp.phone_number_id'),
-                    'sendToPhoneNumber' => $normalized,
+                    'phone_number' => $normalized,
                     'message' => $message,
                 ]);
 
@@ -541,7 +542,7 @@ class WhatsAppService
     }
 
     /**
-     * @param  array<string, scalar>  $payload
+     * @param  array<string, mixed>  $payload
      */
     private function postTemplate(array $payload, string $label, string $number): bool
     {
@@ -549,9 +550,10 @@ class WhatsAppService
         $timeout = (int) config('services.jmd_whatsapp.timeout', 20);
 
         try {
-            $response = Http::asForm()
+            $response = Http::withToken((string) config('services.jmd_whatsapp.api_token'))
                 ->timeout($timeout)
                 ->acceptJson()
+                ->asJson()
                 ->post($url, $payload);
 
             if (!$response->successful()) {
@@ -565,14 +567,24 @@ class WhatsAppService
             }
 
             $json = $response->json();
-            $status = is_array($json) ? (string) ($json['status'] ?? '') : '';
-            if ($status !== '1' && $status !== 'true') {
-                Log::warning('WhatsAppService: API rejected send', [
-                    'response' => $json,
-                    'label' => $label,
-                    'number' => $number,
-                ]);
-                return false;
+            if (is_array($json)) {
+                $statusVal = $json['status'] ?? null;
+                $successVal = $json['success'] ?? null;
+                $explicitlyFailed = $statusVal === 0
+                    || $statusVal === '0'
+                    || $statusVal === false
+                    || $statusVal === 'false'
+                    || $successVal === false
+                    || $successVal === 'false';
+
+                if ($explicitlyFailed) {
+                    Log::warning('WhatsAppService: API rejected send', [
+                        'response' => $json,
+                        'label' => $label,
+                        'number' => $number,
+                    ]);
+                    return false;
+                }
             }
 
             Log::info('WhatsAppService: template sent successfully', [
@@ -610,11 +622,11 @@ class WhatsAppService
         $timeout = (int) config('services.jmd_whatsapp.timeout', 20);
 
         try {
-            $response = Http::asForm()
+            $response = Http::withToken((string) config('services.jmd_whatsapp.api_token'))
                 ->timeout($timeout)
                 ->acceptJson()
+                ->asJson()
                 ->post($url, [
-                    'apiToken' => (string) config('services.jmd_whatsapp.api_token'),
                     'phone_number_id' => (string) config('services.jmd_whatsapp.phone_number_id'),
                     'phone_number' => $normalized,
                     'media_url' => $mediaUrl,

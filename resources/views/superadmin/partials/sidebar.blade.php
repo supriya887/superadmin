@@ -200,7 +200,7 @@
         @endif
 
         {{-- Transaction --}}
-        @if(permission(28, 'View') || permission(11, 'View') || permission(13, 'View') || permission(14, 'View') || permission(16, 'View'))
+        @if(permission(28, 'View') || permission(11, 'View Invoice') || permission(11, 'View Details') || permission(11, 'Download Invoice') || permission(13, 'View Invoices') || permission(14, 'View') || permission(16, 'View'))
         @php
             $transactionsOpen = (
                 saOpen(['superadmin.purchase_requests.*', 'superadmin.b2b_billing.*', 'superadmin.partner_invoices.*', 'superadmin.credit_requests.*', 'superadmin.refunds.*']) !== ''
@@ -233,7 +233,7 @@
                 </li>
                 @endif
 
-                @if(permission(11, 'View'))
+                @if(permission(11, 'View Invoice') || permission(11, 'View Details') || permission(11, 'Download Invoice'))
                 <li class="{{ (saActive(['superadmin.b2b_billing.*']) !== '' || str_contains($currentSaPath, 'superadmin/b2b-billing')) ? 'active' : '' }}">
                     <a href="{{ route('superadmin.b2b_billing.index') }}">
                         <div class="icon"><i data-lucide="receipt"></i></div> Billing &amp; Invoice
@@ -241,7 +241,7 @@
                 </li>
                 @endif
 
-                @if(permission(13, 'View'))
+                @if(permission(13, 'View Invoices'))
                 <li class="{{ (saActive(['superadmin.partner_invoices.*']) !== '' || str_contains($currentSaPath, 'superadmin/partner_invoices')) ? 'active' : '' }}">
                     <a href="{{ route('superadmin.partner_invoices.index') }}">
                         <div class="icon"><i data-lucide="files"></i></div> Invoice Management
@@ -389,7 +389,7 @@
         @endif
 
         {{-- Support Center --}}
-        @if(permission(24, 'View') || permission(25, 'View'))
+        @if(permission(24, 'View') || permission(25, 'Submit Ticket') || permission(25, 'View'))
         @php
             $isTicketList = str_contains($currentSaPath, '/superadmin/support/tickets') && request()->query('filter') !== 'unassigned';
             $isNewTicket = str_contains($currentSaPath, '/superadmin/support/create');
@@ -420,7 +420,7 @@
                 </li>
                 @endif
 
-                @if(permission(25, 'View'))
+                @if(permission(25, 'Submit Ticket') || permission(25, 'View'))
                 <li class="{{ $isNewTicket ? 'active' : '' }}">
                     <a href="{{ url('superadmin/support/create') }}">
                         <div class="icon"><i data-lucide="plus-circle"></i></div> New Ticket
@@ -445,7 +445,7 @@
         @endif
 
         {{-- Settings --}}
-        @if(permission(27, 'View'))
+        @if(permission(27, 'Setting Handle') || permission(27, 'View'))
         <li class="dashboard {{ saActive(['superadmin.settings.*']) }}">
             <a href="{{ route('superadmin.settings.index') }}" class="{{ saActive(['superadmin.settings.*']) }}">
                 <div class="left">

@@ -14,6 +14,9 @@ use Illuminate\Support\Facades\Log;
  */
 class FirebasePushService
 {
+    /** config/services.php key — subclasses can point at another Firebase project. */
+    protected string $configKey = 'firebase';
+
     private ?string $accessToken = null;
     private ?int $accessTokenExpiresAt = null;
     private ?string $lastError = null;
@@ -72,10 +75,10 @@ class FirebasePushService
 
     public function sendToToken(string $fcmToken, string $title, string $body, array $data = []): bool
     {
-        $projectId = trim((string) config('services.firebase.project_id', ''));
+        $projectId = trim((string) config('services.' . $this->configKey . '.project_id', ''));
         if ($projectId === '') {
-            $this->lastError = 'FIREBASE_PROJECT_ID missing';
-            Log::warning('FCM skipped: FIREBASE_PROJECT_ID missing');
+            $this->lastError = 'Firebase project id missing in .env';
+            Log::warning('FCM skipped: Firebase project id missing', ['config' => $this->configKey]);
 
             return false;
         }
@@ -94,7 +97,14 @@ class FirebasePushService
                 : json_encode($value);
         }
 
-        $clickLink = (string) ($data['link'] ?? config('services.firebase.web_click_link', ''));
+        $clickLink = (string) ($data['link'] ?? config('services.' . $this->configKey . '.web_click_link', ''));
+        // Web push needs an absolute https link.
+        if ($clickLink !== '' && str_starts_with($clickLink, '/')) {
+            $clickLink = rtrim((string) config('app.url'), '/') . $clickLink;
+        }
+        if (!str_starts_with($clickLink, 'https://')) {
+            $clickLink = '';
+        }
 
         $payload = [
             'message' => [
@@ -107,7 +117,7 @@ class FirebasePushService
                 'android' => [
                     'priority' => 'high',
                     'notification' => [
-                        'channel_id' => (string) config('services.firebase.android_channel_id', 'high_importance'),
+                        'channel_id' => (string) config('services.' . $this->configKey . '.android_channel_id', 'high_importance'),
                         'sound' => 'default',
                     ],
                 ],
@@ -123,7 +133,7 @@ class FirebasePushService
                     'notification' => [
                         'title' => $title,
                         'body' => $body,
-                        'icon' => (string) config('services.firebase.web_icon', ''),
+                        'icon' => (string) config('services.' . $this->configKey . '.web_icon', ''),
                     ],
                     'fcm_options' => array_filter([
                         'link' => $clickLink !== '' ? $clickLink : null,
@@ -142,9 +152,7 @@ class FirebasePushService
                 );
 
             if ($response->successful()) {
-                DeviceToken::query()
-                    ->where('fcm_token', $fcmToken)
-                    ->update(['last_used_at' => now()]);
+                $this->markTokenUsed($fcmToken);
 
                 return true;
             }
@@ -166,9 +174,7 @@ class FirebasePushService
                     || $errorCode === 'NOT_FOUND'
                 )
             ) {
-                DeviceToken::query()
-                    ->where('fcm_token', $fcmToken)
-                    ->update(['is_active' => false]);
+                $this->markTokenInactive($fcmToken);
             }
 
             Log::warning('FCM send failed', [
@@ -190,9 +196,23 @@ class FirebasePushService
         }
     }
 
+    protected function markTokenUsed(string $fcmToken): void
+    {
+        DeviceToken::query()
+            ->where('fcm_token', $fcmToken)
+            ->update(['last_used_at' => now()]);
+    }
+
+    protected function markTokenInactive(string $fcmToken): void
+    {
+        DeviceToken::query()
+            ->where('fcm_token', $fcmToken)
+            ->update(['is_active' => false]);
+    }
+
     private function loadCredentialsJson(): ?array
     {
-        $credentialsPath = (string) config('services.firebase.credentials', '');
+        $credentialsPath = (string) config('services.' . $this->configKey . '.credentials', '');
         if ($credentialsPath === '' || !is_file($credentialsPath)) {
             $this->lastError = 'service-account.json missing at FIREBASE_CREDENTIALS path';
 

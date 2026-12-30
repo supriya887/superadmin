@@ -6,6 +6,7 @@ use App\Http\Controllers\Controller;
 use App\Models\CrmUser;
 use App\Models\Lead;
 use App\Models\Quotation;
+use App\Support\CrmPermissions;
 use App\Traits\ScopesCrmOwnData;
 use Carbon\Carbon;
 use Illuminate\Http\Request;
@@ -77,7 +78,7 @@ class DashboardController extends Controller
             default => [$today->copy()->subDays(6)->startOfDay(), $today->copy()->endOfDay()],
         };
 
-        $team = $this->scopedTeamMembers($request)
+        $team = $this->salesTeamMembers($request)
             ->map(function ($member) use ($teamFrom, $teamTo) {
                 $from = $teamFrom->toDateTimeString();
                 $to = $teamTo->toDateTimeString();
@@ -100,7 +101,7 @@ class DashboardController extends Controller
 
                 return (object) [
                     'name' => $member->name,
-                    'role' => ucfirst(str_replace('_', ' ', $member->role ?? '')),
+                    'role' => $this->teamRoleLabel($member->role ?? null),
                     'leads' => $leadCount,
                     'calling' => $calling,
                     'deals' => $deals,
@@ -1030,6 +1031,26 @@ class DashboardController extends Controller
         if ($owner instanceof CrmUser) {
             $query->forEmployee($owner);
         }
+    }
+
+    /** Sales people only, for the Team Performance list. */
+    protected function salesTeamMembers(?Request $request = null)
+    {
+        return $this->scopedTeamMembers($request)
+            ->filter(fn ($member) => $this->isSalesPerformanceRole($member->role ?? null))
+            ->values();
+    }
+
+    protected function isSalesPerformanceRole(?string $role): bool
+    {
+        return in_array(CrmPermissions::roleFamily($role), ['sales_executive', 'sales_manager'], true);
+    }
+
+    protected function teamRoleLabel(?string $role): string
+    {
+        $role = trim((string) $role);
+
+        return $role === '' ? '-' : ucwords(str_replace('_', ' ', $role));
     }
 
     /** Admin → all active users; SM → team; SE → self. */

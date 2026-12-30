@@ -444,6 +444,17 @@
                             <div class="meta-val">{{ $invoiceDate }}</div>
                         </td>
                     </tr>
+                    @php
+                        $dueDays = (int) ($paymentDueDays ?? 15);
+                    @endphp
+                    @if (($paymentStatus ?? 'pending') !== 'paid')
+                    <tr>
+                        <td colspan="2">
+                            <div class="meta-lbl">Payment Due Date</div>
+                            <div class="meta-val">{{ $paymentDueDate ?? '' }}</div>
+                        </td>
+                    </tr>
+                    @endif
                     <tr>
                         <td colspan="2">
                             <div class="meta-lbl">Reference Quotation No.</div>
@@ -462,7 +473,7 @@
                                 @elseif (($paymentStatus ?? 'pending') === 'refunded')
                                     Refunded
                                 @else
-                                    Pending — 100% Advance / Net 15 days
+                                    Pending — 100% Advance / Net {{ $dueDays }} days
                                 @endif
                             </div>
                         </td>
@@ -476,7 +487,7 @@
                     <tr>
                         <td colspan="2">
                             <div class="meta-val">Terms of Delivery</div>
-                            <div>Payment due date is net 15 days from the Invoice date.<br>Activation / Transfer / Renewal within 3-5 working days.</div>
+                            <div>Payment due date is net {{ $dueDays }} days from the Invoice date.<br>Activation / Transfer / Renewal within 3-5 working days.</div>
                         </td>
                     </tr>
                 </table>
@@ -640,10 +651,11 @@
                 </div>
             </td>
             <td class="footer-right">
+                @php $bank = \App\Http\Controllers\SuperAdmin\Crm\CrmSetting\CompanyProfileController::bankDetails(); @endphp
                 <div class="bank-lbl">Company's Bank Details</div>
-                <div><span class="bk-key">Bank Name</span> : ICICI BANK</div>
-                <div><span class="bk-key">A/c No.</span> : 026705002724</div>
-                <div><span class="bk-key">Branch &amp; IFSC</span> : Kandivali East &amp; ICIC0000267</div>
+                <div><span class="bk-key">Bank Name</span> : {{ $bank['bank_name'] }}</div>
+                <div><span class="bk-key">A/c No.</span> : {{ $bank['account_no'] }}</div>
+                <div><span class="bk-key">Branch &amp; IFSC</span> : {{ $bank['branch'] }} &amp; {{ $bank['ifsc'] }}</div>
                 <div class="sign-block">
                     <div class="sign-for">for Tizzy Cloud Computing Private Limited</div>
                     <div style="font-weight:bold;">Authorised Signatory</div>

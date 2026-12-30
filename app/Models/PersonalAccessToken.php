@@ -20,6 +20,28 @@ class PersonalAccessToken extends SanctumPersonalAccessToken
         'type',
     ];
 
+    public static function findToken($token)
+    {
+        if (!is_string($token)) {
+            return null;
+        }
+
+        $token = trim($token, " \t\n\r\0\x0B\"'");
+        if ($token === '') {
+            return null;
+        }
+
+        if (str_contains($token, '|')) {
+            [$id, $plain] = explode('|', $token, 2);
+            if ($id === '' || !ctype_digit($id) || $plain === '') {
+                return null;
+            }
+            $token = $id . '|' . $plain;
+        }
+
+        return parent::findToken($token);
+    }
+
     public static function stampLoginType(?self $token, string $type): void
     {
         if (!$token) {

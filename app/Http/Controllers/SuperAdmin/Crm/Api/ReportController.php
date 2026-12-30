@@ -2,7 +2,7 @@
 
 namespace App\Http\Controllers\SuperAdmin\Crm\Api;
 
-use App\Http\Controllers\SuperAdmin\Crm\Concerns\ScopesCrmOwnData;
+use App\Traits\ScopesCrmOwnData;
 use App\Http\Controllers\SuperAdmin\Crm\DashboardController as WebDashboardController;
 use Illuminate\Http\Request;
 

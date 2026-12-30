@@ -91,7 +91,7 @@ class DashboardController extends WebDashboardController
         $leadAssignmentRequests = 0;
 
         // Admin → all; Sales Manager → team; Sales Executive → self
-        $team = $this->scopedTeamMembers($request)
+        $team = $this->salesTeamMembers($request)
             ->map(function ($member) use ($teamFrom, $teamTo) {
                 $leadsQuery = Lead::query()->forEmployee($member);
                 if ($teamFrom && $teamTo) {
@@ -117,7 +117,7 @@ class DashboardController extends WebDashboardController
                 return [
                     'id' => (int) $member->id,
                     'name' => $name,
-                    'role' => ucwords(str_replace('_', ' ', (string) ($member->role ?? ''))),
+                    'role' => $this->teamRoleLabel($member->role ?? null),
                     'avatar_url' => $member->avatar_url ?? null,
                     'initial' => strtoupper(substr(trim($name), 0, 1)) ?: 'E',
                     'leads' => $leadCount,
@@ -340,6 +340,176 @@ class DashboardController extends WebDashboardController
      * GET /api/crm/sidebar/monthly-target
      * Query: month=2025-05 | employee_id= (admin/manager only)
      */
+    public function accountTeamOrders(Request $request)
+    {
+        $user = $request->user('crm') ?: auth('crm')->user();
+        if (!$user instanceof CrmUser) {
+            return response()->json(['success' => false, 'message' => 'Unauthenticated.'], 401);
+        }
+
+        $this->applyOwnDataFilter($request);
+        if (!Schema::connection('pgsql_crm')->hasTable('crm_orders')) {
+            return response()->json([
+                'success' => false,
+                'message' => 'CRM order data is not available.',
+            ], 503);
+        }
+
+        $today = Carbon::today();
+        $status = "LOWER(TRIM(COALESCE(o.status, '')))";
+        $poStatus = "LOWER(TRIM(COALESCE(o.po_journey_status, '')))";
+        $completed = "($status IN ('active', 'completed', 'paid', 'success') OR $poStatus = 'placed')";
+        $inProgress = "($status IN ('processing', 'in_progress') OR $poStatus IN ('po_done', 'generated', 'uploaded', 'aadhar_done', 'otp_done'))";
+        $pending = "NOT $completed AND NOT $inProgress AND $status IN ('', 'new', 'pending')";
+
+        $summary = $this->accountTeamOrderQuery($request)
+            ->selectRaw("
+                COUNT(*)::int AS total,
+                COUNT(*) FILTER (WHERE o.created_at >= ?)::int AS new_orders,
+                COUNT(*) FILTER (WHERE $pending)::int AS pending,
+                COUNT(*) FILTER (WHERE $completed)::int AS completed,
+                COUNT(*) FILTER (WHERE $inProgress)::int AS in_progress
+            ", [$today->toDateTimeString()])
+            ->first();
+
+        $page = max(1, (int) $request->input('page', 1));
+        $perPage = max(1, min(100, (int) $request->input('per_page', 20)));
+        $historyQuery = $this->accountTeamOrderQuery($request);
+        if ($request->filled('search')) {
+            $term = '%' . trim((string) $request->input('search')) . '%';
+            $historyQuery->where(function ($query) use ($term) {
+                $query->where('o.order_no', 'ilike', $term)
+                    ->orWhere('o.company_name', 'ilike', $term)
+                    ->orWhere('o.customer_name', 'ilike', $term)
+                    ->orWhere('o.employee', 'ilike', $term);
+            });
+        }
+        $historyTotal = (clone $historyQuery)->count();
+        $history = $historyQuery
+            ->orderByDesc('o.created_at')
+            ->offset(($page - 1) * $perPage)
+            ->limit($perPage)
+            ->get()
+            ->map(fn ($order) => $this->accountTeamOrderPayload($order))
+            ->values();
+
+        $recent = $this->accountTeamOrderQuery($request)
+            ->where('o.created_at', '>=', now()->subDays(7))
+            ->orderByDesc('o.created_at')
+            ->limit(10)
+            ->get()
+            ->map(fn ($order) => $this->accountTeamOrderPayload($order))
+            ->values();
+
+        $counts = [
+            'total_orders_received' => (int) ($summary->total ?? 0),
+            'new_orders' => (int) ($summary->new_orders ?? 0),
+            'pending_orders' => (int) ($summary->pending ?? 0),
+            'completed_orders' => (int) ($summary->completed ?? 0),
+            'in_progress_orders' => (int) ($summary->in_progress ?? 0),
+        ];
+
+        return response()->json([
+            'success' => true,
+            'message' => 'Account Team order dashboard fetched successfully.',
+            'data' => [
+                'counts' => $counts,
+                'chart' => [
+                    'type' => 'doughnut',
+                    'labels' => ['Pending', 'In Progress', 'Completed'],
+                    'series' => [
+                        $counts['pending_orders'],
+                        $counts['in_progress_orders'],
+                        $counts['completed_orders'],
+                    ],
+                ],
+                'recently_received_orders' => $recent,
+                'order_history' => [
+                    'page' => $page,
+                    'per_page' => $perPage,
+                    'total' => $historyTotal,
+                    'last_page' => max(1, (int) ceil($historyTotal / $perPage)),
+                    'items' => $history,
+                ],
+            ],
+        ]);
+    }
+
+    public function accountTeamOrderDetails(Request $request, int $order)
+    {
+        $user = $request->user('crm') ?: auth('crm')->user();
+        if (!$user instanceof CrmUser) {
+            return response()->json(['success' => false, 'message' => 'Unauthenticated.'], 401);
+        }
+
+        $this->applyOwnDataFilter($request);
+        if (!Schema::connection('pgsql_crm')->hasTable('crm_orders')) {
+            return response()->json([
+                'success' => false,
+                'message' => 'CRM order data is not available.',
+            ], 503);
+        }
+
+        $record = $this->accountTeamOrderQuery($request)
+            ->where('o.id', $order)
+            ->first();
+        if (!$record) {
+            return response()->json(['success' => false, 'message' => 'Order not found.'], 404);
+        }
+
+        return response()->json([
+            'success' => true,
+            'message' => 'Order details fetched successfully.',
+            'data' => $this->accountTeamOrderPayload($record),
+        ]);
+    }
+
+    protected function accountTeamOrderQuery(Request $request)
+    {
+        $query = DB::connection('pgsql_crm')->table('crm_orders as o');
+        $quotations = Quotation::query()->select('quotations.id');
+        if ($this->applyAssigneeListScope($quotations, $request)) {
+            $query->whereIn('o.quotation_id', $quotations);
+        }
+
+        return $query;
+    }
+
+    protected function accountTeamOrderPayload(object $order): array
+    {
+        $plans = $order->plans ?? [];
+        if (is_string($plans)) {
+            $plans = json_decode($plans, true) ?: [];
+        }
+
+        return [
+            'id' => (int) $order->id,
+            'quotation_id' => (int) $order->quotation_id,
+            'lead_id' => $order->lead_id ? (int) $order->lead_id : null,
+            'order_no' => $order->order_no,
+            'company_name' => $order->company_name,
+            'customer_name' => $order->customer_name,
+            'email' => $order->email,
+            'employee' => $order->employee,
+            'domain_name' => $order->domain_name,
+            'plan_name' => $order->plan_name,
+            'quantity' => $order->quantity ? (int) $order->quantity : null,
+            'total_amount' => (float) $order->total_amount,
+            'period' => $order->period,
+            'status' => $order->status,
+            'plans' => is_array($plans) ? $plans : [],
+            'po_mode' => $order->po_mode,
+            'po_number' => $order->po_number,
+            'po_date' => $order->po_date,
+            'po_amount' => $order->po_amount !== null ? (float) $order->po_amount : null,
+            'po_document_url' => $order->po_document_url,
+            'po_journey_status' => $order->po_journey_status,
+            'received_at' => $order->created_at,
+            'updated_at' => $order->updated_at,
+            'details_api' => route('crm.account-team.orders.show', $order->id),
+        ];
+    }
+
     public function monthlyTarget(Request $request)
     {
         $this->applyOwnDataFilter($request);
@@ -521,22 +691,28 @@ class DashboardController extends WebDashboardController
             return 0.0;
         }
 
-        $query = DB::connection('pgsql_crm')->table('crm_orders')
-            ->whereRaw("LOWER(TRIM(COALESCE(status, ''))) = 'active'")
+        // Active orders only; refunded deals must not count toward SE monthly target.
+        $query = DB::connection('pgsql_crm')->table('crm_orders as o')
+            ->leftJoin('quotations as q', 'q.id', '=', 'o.quotation_id')
+            ->whereRaw("LOWER(TRIM(COALESCE(o.status, ''))) = 'active'")
+            ->whereRaw("LOWER(TRIM(COALESCE(q.payment_status, ''))) NOT IN ('refunded', 'refund')")
             ->where(function ($q) use ($quoteIds, $keys) {
                 if ($quoteIds !== []) {
-                    $q->whereIn('quotation_id', $quoteIds);
+                    $q->whereIn('o.quotation_id', $quoteIds);
                 }
                 foreach ($keys as $i => $key) {
                     $method = ($i === 0 && $quoteIds === []) ? 'whereRaw' : 'orWhereRaw';
-                    $q->{$method}('LOWER(TRIM(COALESCE(employee, \'\'))) = ?', [$key]);
+                    $q->{$method}('LOWER(TRIM(COALESCE(o.employee, \'\'))) = ?', [$key]);
                 }
             });
 
         $hasStart = Schema::connection('pgsql_crm')->hasColumn('crm_orders', 'start_date');
         $orders = $query->get([
-            'id', 'total_amount', 'created_at', 'updated_at',
-            ...($hasStart ? ['start_date'] : []),
+            'o.id',
+            'o.total_amount',
+            'o.created_at',
+            'o.updated_at',
+            ...($hasStart ? ['o.start_date'] : []),
         ]);
 
         return (float) $orders->filter(function ($order) use ($from, $to, $hasStart) {
@@ -566,6 +742,27 @@ class DashboardController extends WebDashboardController
 
     protected function formatInr(float $amount, int $decimals = 2): string
     {
-        return '₹' . number_format($amount, $decimals, '.', ',');
+        $num = number_format($amount, $decimals, '.', '');
+        $parts = explode('.', $num);
+        $whole = $parts[0];
+        $sign = '';
+        if (str_starts_with($whole, '-')) {
+            $sign = '-';
+            $whole = substr($whole, 1);
+        }
+
+        $lastThree = substr($whole, -3);
+        $rest = substr($whole, 0, -3);
+        if ($rest !== '') {
+            $rest = preg_replace('/\B(?=(\d{2})+(?!\d))/', ',', $rest);
+            $whole = $rest . ',' . $lastThree;
+        }
+
+        $formatted = $sign . $whole;
+        if ($decimals > 0) {
+            $formatted .= '.' . ($parts[1] ?? str_repeat('0', $decimals));
+        }
+
+        return '₹' . $formatted;
     }
 }

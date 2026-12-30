@@ -232,6 +232,41 @@ class SettingController extends Controller
         ]);
     }
 
+    /** POST /api/crm/settings/company-profile/bank — bank_name, account_no, branch, ifsc. */
+    public function updateCompanyBank(Request $request)
+    {
+        if ($deny = $this->denyUnlessAdmin('Only Admin / Super Admin can change company bank details.')) {
+            return $deny;
+        }
+
+        $data = $request->validate(CompanyProfileController::bankRules());
+
+        return $this->saved('Company bank details saved.', CompanyProfileController::saveBankDetails($data));
+    }
+
+    /** GET /api/crm/settings/quotation — default validity + invoice payment due days. */
+    public function quotationSettings()
+    {
+        return response()->json([
+            'success' => true,
+            'message' => 'Quotation settings fetched.',
+            'data' => Quotation::validitySettings() + ['max_days' => Quotation::MAX_VALIDITY_DAYS],
+        ]);
+    }
+
+    /** POST /api/crm/settings/quotation — quotation_validity_days, invoice_payment_due_days. */
+    public function updateQuotationSettings(Request $request)
+    {
+        if ($deny = $this->denyUnlessAdmin('Only Admin / Super Admin can change quotation settings.')) {
+            return $deny;
+        }
+
+        $data = $request->validate(Quotation::validitySettingsRules());
+        $saved = Quotation::saveValiditySettings((int) $data['quotation_validity_days'], (int) $data['invoice_payment_due_days']);
+
+        return $this->saved('Quotation settings saved.', $saved + ['max_days' => Quotation::MAX_VALIDITY_DAYS]);
+    }
+
     public function updateCompanyLogo(Request $request)
     {
         if ($deny = $this->denyUnlessAdmin()) {
@@ -434,6 +469,7 @@ class SettingController extends Controller
         $pdfMaxMb = (int) ceil(CompanyProfileController::MAX_KB / 1024);
 
         return [
+            'bank' => CompanyProfileController::bankDetails(),
             'logo' => [
                 'exists' => (bool) ($logo['exists'] ?? false),
                 'is_custom' => (bool) ($logo['is_custom'] ?? false),
@@ -503,7 +539,7 @@ class SettingController extends Controller
         ];
     }
 
-    protected function denyUnlessAdmin()
+    protected function denyUnlessAdmin(string $message = 'Only Admin / Super Admin can edit the company profile attachment.')
     {
         $user = auth('crm')->user() ?: auth()->user();
         if (!$user instanceof CrmUser) {
@@ -515,7 +551,7 @@ class SettingController extends Controller
             if (!in_array($role, ['admin', 'super_admin', 'superadmin'], true)) {
                 return response()->json([
                     'success' => false,
-                    'message' => 'Only Admin / Super Admin can edit the company profile attachment.',
+                    'message' => $message,
                 ], 403);
             }
         }

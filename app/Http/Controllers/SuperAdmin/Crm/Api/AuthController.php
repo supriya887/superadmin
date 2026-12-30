@@ -168,6 +168,27 @@ class AuthController extends Controller
         );
     }
 
+    /** Stop push on logout: only this device if device_id / fcm_token is sent, else all of the user's devices. */
+    protected function deactivatePushTokens(?int $userId, Request $request): void
+    {
+        if (!$userId) {
+            return;
+        }
+
+        try {
+            \App\Models\CrmDeviceToken::ensureTable();
+            $query = \App\Models\CrmDeviceToken::query()->where('crm_user_id', $userId)->where('user_type', 'crm');
+            if ($request->filled('device_id')) {
+                $query->where('device_id', trim((string) $request->input('device_id')));
+            } elseif ($request->filled('fcm_token')) {
+                $query->where('fcm_token', trim((string) $request->input('fcm_token')));
+            }
+            $query->update(['is_active' => false]);
+        } catch (\Throwable $e) {
+            Log::warning('CRM logout: could not deactivate push tokens', ['error' => $e->getMessage()]);
+        }
+    }
+
     public function logout(Request $request)
     {
         try {
@@ -189,6 +210,8 @@ class AuthController extends Controller
             if ($accessToken) {
                 $accessToken->delete();
             }
+
+            $this->deactivatePushTokens($userId, $request);
 
             return response()->json([
                 'success' => true,

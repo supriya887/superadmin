@@ -137,6 +137,100 @@ class Home extends Master
         return view('superadmin.user-management.usercreation-list', $data);
     }
 
+    public function user_details($id)
+    {
+        session(['menu' => 'Admin']);
+        $this->master->check_permission(2, 'View');
+
+        $userId = (int) $id;
+        $user = DB::connection('pgsql_admin')
+            ->table('admin_user_creation')
+            ->where('id', $userId)
+            ->first();
+
+        abort_if(!$user, 404);
+
+        $role = null;
+        if (!empty($user->role) && is_numeric($user->role)) {
+            $role = DB::connection('pgsql_admin')
+                ->table('admin_user_role')
+                ->where('id', (int) $user->role)
+                ->first();
+        }
+
+        $sessions = DB::connection('pgsql_admin')
+            ->table('admin_user_session')
+            ->where('user_id', $userId)
+            ->orderByDesc('id')
+            ->limit(3)
+            ->get();
+
+        $modules = DB::connection('pgsql_admin')
+            ->table('admin_user_module_mst')
+            ->orderBy('id')
+            ->get();
+
+        $submodules = DB::connection('pgsql_admin')
+            ->table('admin_user_module')
+            ->orderBy('id')
+            ->get()
+            ->groupBy('mst_id');
+
+        $rolePermissions = [];
+        if ($role) {
+            $permRows = DB::connection('pgsql_admin')
+                ->table('admin_user_role_permission')
+                ->where('role_id', (int) $role->id)
+                ->get();
+            foreach ($permRows as $permRow) {
+                $rolePermissions[(int) $permRow->module_id][] = $permRow->permission;
+            }
+        }
+
+        return view('superadmin.user-management.user-details', [
+            'title' => 'User Detail',
+            'user' => $user,
+            'role' => $role,
+            'sessions' => $sessions,
+            'modules' => $modules,
+            'submodules' => $submodules,
+            'rolePermissions' => $rolePermissions,
+        ]);
+    }
+
+    public function toggle_user_status($id)
+    {
+        $this->master->check_permission(2, 'Edit');
+
+        $userId = (int) $id;
+        $user = DB::connection('pgsql_admin')
+            ->table('admin_user_creation')
+            ->where('id', $userId)
+            ->first();
+
+        if (!$user) {
+            return response()->json([
+                'success' => false,
+                'message' => 'User not found.',
+            ], 404);
+        }
+
+        $newStatus = ((int) $user->status === 1) ? 0 : 1;
+        DB::connection('pgsql_admin')
+            ->table('admin_user_creation')
+            ->where('id', $userId)
+            ->update([
+                'status' => $newStatus,
+                'updated_at' => date('Y-m-d H:i:s'),
+            ]);
+
+        return response()->json([
+            'success' => true,
+            'status' => $newStatus,
+            'message' => $newStatus === 1 ? 'User activated successfully.' : 'User deactivated successfully.',
+        ]);
+    }
+
     public function user_validation()
     {
         $id = trim((string) ($this->request['id'] ?? ''));

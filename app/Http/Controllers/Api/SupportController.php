@@ -592,7 +592,7 @@ class SupportController extends Controller
                         if (!$file instanceof UploadedFile || !$file->isValid()) {
                             throw new \RuntimeException('Attachment upload failed. Each file must be 20 MB or less.');
                         }
-                        $storedPath = $file->store('support-tickets/' . $ticket->id, 'public');
+                        $storedPath = \App\Support\S3File::putFile('support-tickets/' . $ticket->id, $file);
                         $attachPayload = [
                             'ticket_id' => $ticket->id,
                             'activity_id' => $activity->id,
@@ -616,7 +616,7 @@ class SupportController extends Controller
                             'filename' => (string) $attachment->filename,
                             'mime_type' => (string) ($attachment->mime_type ?? ''),
                             'file_size' => (int) ($attachment->file_size ?? 0),
-                            'url' => rtrim((string) config('app.url'), '/') . '/storage/' . $path,
+                            'url' => \App\Support\S3File::url($path) ?: '',
                         ];
                     }
                 }

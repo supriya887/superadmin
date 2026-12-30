@@ -179,12 +179,16 @@ class TallyOrderService
         }
 
         if (in_array('order_id', $invoiceCols, true) && in_array('invoice_no', $invoiceCols, true)) {
-            $query->whereNotExists(function ($sub): void {
+            $hasActionType = in_array('action_type', $invoiceCols, true);
+            $query->whereNotExists(function ($sub) use ($hasActionType): void {
                 $sub->select(DB::raw(1))
                     ->from('invoice_mst')
                     ->whereColumn('invoice_mst.order_id', 'orders.id')
                     ->whereNotNull('invoice_mst.invoice_no')
                     ->where('invoice_mst.invoice_no', '!=', '');
+                if ($hasActionType) {
+                    $sub->whereRaw("LOWER(TRIM(COALESCE(invoice_mst.action_type, ''))) != 'credit_note'");
+                }
             });
         }
 
@@ -333,8 +337,13 @@ class TallyOrderService
             $orderCols = $this->tableColumns('pgsql_billing', 'orders');
             $amounts = is_array($validated['amounts'] ?? null) ? $validated['amounts'] : [];
 
-            $existing = Invoice::query()
-                ->where('order_id', (int) $lockedOrder->id)
+            $existingQuery = Invoice::query()
+                ->where('order_id', (int) $lockedOrder->id);
+            if (in_array('action_type', $invoiceCols, true)) {
+                $existingQuery->whereRaw("LOWER(TRIM(COALESCE(action_type, ''))) != 'credit_note'")
+                    ->orderByRaw("CASE WHEN LOWER(TRIM(COALESCE(action_type, ''))) = 'add_order' THEN 0 ELSE 1 END");
+            }
+            $existing = $existingQuery
                 ->orderByDesc('id')
                 ->lockForUpdate()
                 ->first();
@@ -444,6 +453,9 @@ class TallyOrderService
                 }
                 if (in_array('status', $invoiceCols, true)) {
                     $payload['status'] = 'paid';
+                }
+                if (in_array('action_type', $invoiceCols, true)) {
+                    $payload['action_type'] = 'add_order';
                 }
                 if (in_array('created_at', $invoiceCols, true)) {
                     $payload['created_at'] = now();
@@ -959,6 +971,8 @@ class TallyOrderService
             ? substr($gstin, 2, 10)
             : (trim((string) ($entity->pan_no ?? '')) ?: null);
 
+        $addressLines = $this->splitAddressLines($address, $city, 50);
+
         return [
             'id' => $entity ? (int) $entity->id : ($order->user_id ? (int) $order->user_id : null),
             'customer_no' => trim((string) ($entity->customer_no ?? '')) ?: null,
@@ -971,7 +985,9 @@ class TallyOrderService
             'gst_registration_type' => $isValidGstin ? 'Regular' : 'Unregistered',
             'email' => trim((string) ($po->manual_email ?? $order->po_manual_email ?? $entity->email ?? '')) ?: null,
             'mobile' => trim((string) ($po->manual_mobile ?? $order->po_manual_mobile ?? $entity->mobile ?? '')) ?: null,
-            'address' => $address !== '' ? $address : null,
+            'address_line_1' => $addressLines['address_line_1'],
+            'address_line_2' => $addressLines['address_line_2'],
+            'address_line_3' => $addressLines['address_line_3'],
             'city' => $city !== '' ? $city : null,
             'state' => $normalized['state'],
             'state_code' => $normalized['state_code'],
@@ -979,6 +995,67 @@ class TallyOrderService
             'place_of_supply_code' => $normalized['state_code'],
             'pincode' => $pincode !== '' ? $pincode : null,
             'country' => $country,
+        ];
+    }
+
+    /**
+     * Split a customer/billing address into 3 clean lines for Tally integration.
+     *
+     * @return array{address_line_1: string, address_line_2: string, address_line_3: string}
+     */
+    private function splitAddressLines(?string $address, ?string $city = null, int $maxLength = 50): array
+    {
+        $maxLength = max(1, $maxLength);
+        $rawAddress = trim((string) ($address ?? ''));
+        $rawCity = trim((string) ($city ?? ''));
+
+        $lines = [];
+        if ($rawAddress !== '') {
+            $split = preg_split('/\r\n|\r|\n/', $rawAddress) ?: [$rawAddress];
+            foreach ($split as $segment) {
+                $segment = trim((string) preg_replace('/[ \t]+/', ' ', $segment));
+                if ($segment === '') {
+                    continue;
+                }
+
+                if (strlen($segment) > $maxLength) {
+                    $wrapped = wordwrap($segment, $maxLength, "\n", false);
+                    foreach (explode("\n", $wrapped) as $wrappedLine) {
+                        $wrappedLine = trim($wrappedLine);
+                        if ($wrappedLine !== '') {
+                            $lines[] = $wrappedLine;
+                        }
+                    }
+                } else {
+                    $lines[] = $segment;
+                }
+            }
+        }
+
+        if (count($lines) > 3) {
+            $lines = [
+                $lines[0],
+                $lines[1],
+                implode(', ', array_slice($lines, 2)),
+            ];
+        }
+
+        $line1 = (string) ($lines[0] ?? '');
+        $line2 = (string) ($lines[1] ?? '');
+        $line3 = (string) ($lines[2] ?? '');
+
+        if ($rawCity !== '' && ($rawAddress === '' || stripos($rawAddress, $rawCity) === false)) {
+            if ($line2 === '') {
+                $line2 = $rawCity;
+            } elseif ($line3 === '') {
+                $line3 = $rawCity;
+            }
+        }
+
+        return [
+            'address_line_1' => $line1,
+            'address_line_2' => $line2,
+            'address_line_3' => $line3,
         ];
     }
 

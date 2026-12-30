@@ -1,105 +1,180 @@
 @extends('superadmin.layouts.app')
 
 @section('content')
-<div class="row g-3 mb-4">
-    <div class="col-12">
-        <div class="page-title-box d-flex align-items-center justify-content-between">
-            <h4 class="mb-0">{{ $title }}</h4>
-            <div class="page-title-right">
-                <ol class="breadcrumb m-0">
-                    <li class="breadcrumb-item"><a href="{{ url('dashboard') }}">Admin</a></li>
-                    <li class="breadcrumb-item"><a href="{{ url('authority-table') }}">Role</a></li>
-                    <li class="breadcrumb-item active">{{ $title }}</li>
-                </ol>
+    @php
+        $modules = DB::connection('pgsql_admin')->table('admin_user_module_mst')->orderBy('id')->get();
+        $permissionColumns = ['View', 'Add', 'Edit', 'Delete'];
+    @endphp
+
+    <div class="page-header">
+        <div class="">
+            <div class="breadcrumb welcome-text">
+                <p>
+                    <a href="{{ url('superadmin/dashboard') }}">Dashboard</a>
+                    <span>/</span>
+                    <a href="{{ url('superadmin/authority-table') }}">Role</a>
+                    <span>/</span>
+                    <span>{{ $title }}</span>
+                </p>
             </div>
+            <h2>{{ $title }}</h2>
+        </div>
+
+        <div class="back">
+            <a href="{{ url('superadmin/authority-table') }}" class="back-btn">
+                <i data-lucide="arrow-left"></i>
+                <span>Back</span>
+            </a>
         </div>
     </div>
 
-    <div class="col-12">
-        <div class="card">
-            <div class="card-header">
-                <h5 class="card-title mb-0">Role Permissions</h5>
+    <form id="form">
+        @csrf
+        <input type="hidden" name="id" value="{{ $update->id ?? '' }}">
+
+        <section class="common-form">
+            <h3>Role Details</h3>
+
+            <div class="form-grid" style="width: 100%;">
+                <div class="form-group">
+                    <label for="role_name">Role Name <span>*</span></label>
+                    <input type="text"
+                        name="role_name"
+                        id="role_name"
+                        style="text-transform: uppercase; {{ isset($update->role_name) ? 'background: #f8fafc;' : '' }}"
+                        @if(isset($update->role_name)) readonly @endif
+                        value="{{ $update->role_name ?? '' }}"
+                        placeholder="Enter Role Name">
+                    <div class="text-danger fs-xs" id="error-role_name" style="color: #dc2626; font-size: 12px; margin-top: 4px;"></div>
+                </div>
             </div>
-            <div class="card-body">
-                <form id="form">
-                    @csrf
-                    <div class="row mb-4">
-                        <div class="col-lg-4">
-                            <label class="form-label">Role Name <span class="text-danger">*</span></label>
-                            <input class="form-control text-uppercase bg-light" type="text" name="role_name" id="role_name" @if(isset($update->role_name)) readonly @endif  value="{{ $update->role_name ?? '' }}">
-                            <div class="text-danger fs-xs" id="error-role_name"></div>
-                        </div>
-                    </div>
+        </section>
 
-                    <div class="table-responsive">
-                        <table class="table table-bordered table-hover align-middle">
-                            <thead class="table-light">
-                                <tr>
-                                    <th style="width: 50px;">#</th>
-                                    <th>Module / Sub-Module</th>
-                                    <th style="width: 150px;">Select All</th>
-                                    <th>Permissions</th>
-                                </tr>
-                            </thead>
-                            <tbody>
-                                @php 
-                                    $i = 1;
-                                    $modules = DB::connection('pgsql_admin')->table('admin_user_module_mst')->orderBy('id')->get();
+        <section class="common-table-section">
+            <div class="common-table-card permission-card">
+                <div class="permission-table">
+                    <table>
+                        <thead>
+                            <tr class="table-head">
+                                <th>Module</th>
+                                <th>View</th>
+                                <th>Add</th>
+                                <th>Edit</th>
+                                <th>Delete</th>
+                            </tr>
+                        </thead>
+
+                        <tbody>
+                            @foreach ($modules as $Mrow)
+                                @php
+                                    $submodules = DB::connection('pgsql_admin')
+                                        ->table('admin_user_module')
+                                        ->where('mst_id', $Mrow->id)
+                                        ->orderBy('id')
+                                        ->get();
                                 @endphp
+                                <tr class="permission-category">
+                                    <td colspan="5">
+                                        <span>{{ $Mrow->module_name }}</span>
+                                    </td>
+                                </tr>
 
-                                @foreach ($modules as $Mrow)
-                                    <tr class="table-info bg-opacity-10">
-                                        <td colspan="4" class="fw-bold text-primary">{{ $Mrow->module_name }}</td>
-                                    </tr>
+                                @foreach ($submodules as $row)
                                     @php
-                                        $submodules = DB::connection('pgsql_admin')->table('admin_user_module')->where('mst_id', $Mrow->id)->orderBy('id')->get();
+                                        $rawPermsValue = $row->permissions ?? '';
+                                        if (is_array($rawPermsValue)) {
+                                            $perms = array_filter(array_map('trim', $rawPermsValue));
+                                        } elseif (is_string($rawPermsValue) && str_starts_with(trim($rawPermsValue), '[')) {
+                                            $decodedPerms = json_decode($rawPermsValue, true);
+                                            $perms = is_array($decodedPerms)
+                                                ? array_filter(array_map('trim', $decodedPerms))
+                                                : array_filter(array_map('trim', explode(',', $rawPermsValue)));
+                                        } else {
+                                            $perms = array_filter(array_map('trim', explode(',', (string) $rawPermsValue)));
+                                        }
+                                        $permMapByLower = [];
+                                        foreach ($perms as $p) {
+                                            $permMapByLower[strtolower($p)] = $p;
+                                        }
+                                        $savedPerms = !empty($id) ? user_role_loop($id, $row->id) : [];
+                                        $savedPermsLower = array_map(fn($sp) => strtolower(trim((string) $sp)), $savedPerms);
+                                        $colPerms = [];
+                                        foreach ($permissionColumns as $colPerm) {
+                                            $colPerms[$colPerm] = $permMapByLower[strtolower($colPerm)] ?? null;
+                                        }
+                                        $extraPerms = [];
+                                        $standardLower = array_map('strtolower', $permissionColumns);
+                                        foreach ($perms as $p) {
+                                            if (!in_array(strtolower($p), $standardLower, true)) {
+                                                $extraPerms[] = $p;
+                                            }
+                                        }
+                                        $rowAssignedPermsLower = array_map('strtolower', array_filter(array_merge(array_values($colPerms), $extraPerms)));
+                                        $allChecked = !empty($rowAssignedPermsLower) && count(array_intersect($rowAssignedPermsLower, $savedPermsLower)) === count($rowAssignedPermsLower);
                                     @endphp
-                                    @foreach ($submodules as $row)
-                                        <tr>
-                                            <td>{{ $i++ }}</td>
-                                            <td class="fw-medium">{{ $row->modules }}</td>
-                                            <td>
-                                                <div class="form-check">
-                                                    <input class="form-check-input allcheck" type="checkbox" id="all_{{ $row->id }}">
-                                                    <label class="form-check-label" for="all_{{ $row->id }}">All</label>
-                                                </div>
-                                            </td>
-                                            <td>
-                                                <div class="d-flex flex-wrap gap-3">
-                                                    @php 
-                                                        $perms = explode(',', $row->permissions);
-                                                        $savedPerms = !empty($id) ? user_role_loop($id, $row->id) : [];
-                                                    @endphp
-                                                    @foreach ($perms as $p)
-                                                        <div class="form-check">
-                                                            <input class="form-check-input" type="checkbox" name="{{ $row->id . '[]' }}" 
-                                                                   id="{{ $row->id . '_' . strtolower($p) }}" value="{{ $p }}"
-                                                                   @if(!empty($savedPerms) && in_array($p, $savedPerms)) checked @endif>
-                                                            <label class="form-check-label" for="{{ $row->id . '_' . strtolower($p) }}">{{ $p }}</label>
-                                                        </div>
+                                    <tr class="permission-row">
+                                        <td>
+                                            <label class="module-name" for="all_{{ $row->id }}">
+                                                <input class="allcheck" type="checkbox" id="all_{{ $row->id }}" @if($allChecked) checked @endif>
+                                                <span>{{ $row->modules }}</span>
+                                            </label>
+                                            @if (!empty($extraPerms))
+                                                <div style="display: flex; flex-wrap: wrap; gap: 10px; margin-top: 6px; padding-left: 30px;">
+                                                    @foreach ($extraPerms as $ep)
+                                                        <label class="permission-check" style="gap: 6px;">
+                                                            <input type="checkbox"
+                                                                class="perm-item"
+                                                                name="{{ $row->id . '[]' }}"
+                                                                id="{{ $row->id . '_' . strtolower(str_replace(' ', '_', $ep)) }}"
+                                                                value="{{ $ep }}"
+                                                                @if(!empty($savedPermsLower) && in_array(strtolower($ep), $savedPermsLower, true)) checked @endif>
+                                                            <span></span>
+                                                            <small style="font-size: 12px; color: #4b4f60;">{{ $ep }}</small>
+                                                        </label>
                                                     @endforeach
                                                 </div>
+                                            @endif
+                                        </td>
+
+                                        @foreach ($permissionColumns as $colPerm)
+                                            @php $p = $colPerms[$colPerm]; @endphp
+                                            <td>
+                                                @if ($p !== null)
+                                                    <label class="permission-check" for="{{ $row->id . '_' . strtolower($p) }}">
+                                                        <input type="checkbox"
+                                                            class="perm-item"
+                                                            name="{{ $row->id . '[]' }}"
+                                                            id="{{ $row->id . '_' . strtolower($p) }}"
+                                                            value="{{ $p }}"
+                                                            @if(!empty($savedPermsLower) && in_array(strtolower($p), $savedPermsLower, true)) checked @endif>
+                                                        <span></span>
+                                                    </label>
+                                                @else
+                                                    <span style="color: #cbd5e1;">—</span>
+                                                @endif
                                             </td>
-                                        </tr>
-                                    @endforeach
+                                        @endforeach
+                                    </tr>
                                 @endforeach
-                            </tbody>
-                        </table>
+                            @endforeach
+                        </tbody>
+                    </table>
+                </div>
+
+                <div class="permission-footer">
+                    <div class="permission-note">
+                        <i data-lucide="info"></i>
+                        <span>Configure module permissions for this role.</span>
                     </div>
 
-                    <div class="text-end mt-4">
-                        <input type="hidden" name="id" value="{{ $update->id ?? '' }}">
-                        <a href="{{ url('authority-table') }}" class="btn btn-sm rounded-pill px-3 py-1" style="background:#1e58b4;color:#fff;">Back</a>
-                        <button type="submit" class="btn btn-sm rounded-pill px-3 py-1" style="background:#1e58b4;color:#fff;" id="submit">
-                            <span class="spinner-border spinner-border-sm me-1" id="spinner" style="display:none;"></span>
-                            Save Permissions
-                        </button>
-                    </div>
-                </form>
+                    <button type="submit" class="save-btn" id="submit">
+                        <span id="spinner" style="display: none; margin-right: 6px;">Saving...</span>
+                        Save Permissions
+                    </button>
+                </div>
             </div>
-        </div>
-    </div>
-</div>
+        </section>
+    </form>
 @endsection
 
 @push('scripts')
@@ -107,13 +182,22 @@
         $(document).ready(function() {
             $(".allcheck").on("change", function() {
                 var row = $(this).closest('tr');
-                row.find('td:nth-child(4) input[type="checkbox"]').prop('checked', $(this).is(':checked'));
+                row.find('.perm-item').prop('checked', $(this).is(':checked'));
+            });
+
+            $(document).on("change", ".perm-item", function() {
+                var row = $(this).closest('tr');
+                var total = row.find('.perm-item').length;
+                var checked = row.find('.perm-item:checked').length;
+                row.find('.allcheck').prop('checked', total > 0 && total === checked);
             });
 
             $('#form').on('submit', function(e) {
                 e.preventDefault();
                 $('#submit').attr('disabled', true);
                 $('#spinner').show();
+                $('#error-role_name').text('');
+                $('#role_name').removeClass('is-invalid');
 
                 $.ajax({
                     url: "{{ url('superadmin/authority-validation') }}",
@@ -125,13 +209,22 @@
                         $('#submit').attr('disabled', false);
                         $('#spinner').hide();
                         if (data.error) {
-                            alertify.error("Please fix errors.");
+                            if (data.role_name) {
+                                $('#error-role_name').text(data.role_name);
+                                $('#role_name').addClass('is-invalid');
+                            }
+                            alertify.error(data.role_name || "Please fix errors.");
                         } else {
                             alertify.success(data.success);
                             setTimeout(function() {
                                 window.location.href = "{{ url('superadmin/authority-table') }}";
                             }, 1000);
                         }
+                    },
+                    error: function() {
+                        $('#submit').attr('disabled', false);
+                        $('#spinner').hide();
+                        alertify.error("Unable to save role permissions.");
                     }
                 });
             });
