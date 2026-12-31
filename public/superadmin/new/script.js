@@ -333,7 +333,7 @@ document.addEventListener("DOMContentLoaded", function () {
     filterWraps.forEach(function (filterPanel) {
 
         const filterArea = filterPanel.parentElement;
-        const toggleBtn = filterArea.querySelector(".filter-btn");
+        const toggleBtn = filterArea.querySelector(".table-filter .filter-btn") || filterArea.querySelector(".filter-btn");
 
         if (!toggleBtn) return;
 
@@ -380,7 +380,7 @@ document.addEventListener("DOMContentLoaded", function () {
                 if (otherPanel !== filterPanel) {
                     otherPanel.classList.remove("active");
 
-                    const otherBtn = otherPanel.parentElement.querySelector(".filter-btn");
+                    const otherBtn = otherPanel.parentElement.querySelector(".table-filter .filter-btn") || otherPanel.parentElement.querySelector(".filter-btn");
                     if (otherBtn) {
                         otherBtn.classList.remove("is-open");
                         otherBtn.querySelector("span").textContent = "Filters";

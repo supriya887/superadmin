@@ -170,6 +170,7 @@
                     <td>Customer Name</td>
                     <td>Plan Information</td>
                     <td class="amount">Amount</td>
+                    {{-- <td class="status-col">GST Invoice</td> --}}
                     <td class="status-col">Status</td>
                     <td class="status-col">Action</td>
                 </tr>
@@ -300,7 +301,7 @@ $(document).ready(function () {
                     msg = 'Session expired. Please refresh the page.';
                 }
                 $('#orders-table tbody.table-body').html(
-                    '<tr class="order-row table-row"><td colspan="6">' + msg + '</td></tr>'
+                    '<tr class="order-row table-row"><td colspan="7">' + msg + '</td></tr>'
                 );
             }
         },

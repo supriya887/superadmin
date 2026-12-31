@@ -58,7 +58,12 @@ Route::prefix('tally')->middleware('tally.api')->group(function () {
     Route::get('/orders/{orderId}', [TallyOrderController::class, 'show'])->whereNumber('orderId')->name('api.tally.orders.show');
     Route::post('/orders/{orderId}/ack', [TallyOrderController::class, 'ack'])->whereNumber('orderId')->name('api.tally.orders.ack');
     Route::post('/invoices', [TallyInvoiceController::class, 'store'])->name('api.tally.invoices.store');
+    Route::post('/invoices/upload-pdf', [TallyInvoiceController::class, 'uploadPdf'])->name('api.tally.invoices.upload_pdf');
 });
+Route::get('/tally/invoices/pdf/{orderId}', [TallyInvoiceController::class, 'downloadPdf'])
+    ->whereNumber('orderId')
+    ->middleware('signed')
+    ->name('api.tally.invoices.pdf');
 
 Route::prefix('v1')->group(function () {
 
