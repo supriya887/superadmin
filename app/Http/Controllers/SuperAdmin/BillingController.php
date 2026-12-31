@@ -453,6 +453,19 @@ class BillingController extends Controller
             ? 'COALESCE(o.quantity, 1) as quantity,'
             : '1 as quantity,';
 
+        $tallyInvoiceNoSelect = in_array('tally_invoice_no', $orderColumns, true)
+            ? 'o.tally_invoice_no,'
+            : 'NULL as tally_invoice_no,';
+        $tallyInvoiceDateSelect = in_array('tally_invoice_date', $orderColumns, true)
+            ? 'o.tally_invoice_date,'
+            : 'NULL as tally_invoice_date,';
+        $tallySyncStatusSelect = in_array('tally_sync_status', $orderColumns, true)
+            ? 'o.tally_sync_status,'
+            : 'NULL as tally_sync_status,';
+        $tallyInvoicePdfUrlSelect = in_array('tally_invoice_pdf_url', $orderColumns, true)
+            ? 'o.tally_invoice_pdf_url,'
+            : 'NULL as tally_invoice_pdf_url,';
+
         $rows = (clone $query)
             ->selectRaw("
             o.id,
@@ -465,6 +478,10 @@ class BillingController extends Controller
             COALESCE(o.total_amount, 0) as amount,
             COALESCE(o.credit_used, 0) as credit_used,
             {$quantitySelect}
+            {$tallyInvoiceNoSelect}
+            {$tallyInvoiceDateSelect}
+            {$tallySyncStatusSelect}
+            {$tallyInvoicePdfUrlSelect}
             o.created_at,
             COALESCE(o.status, 'pending') as status,
             COALESCE(NULLIF(o.order_category, ''), 'new') as order_category,
@@ -521,6 +538,21 @@ class BillingController extends Controller
 
         $creditNotesByOrderId = app(OrderCancellationCreditNoteService::class)
             ->resolveCreditNotesByOrderIds($orderIds ?: []);
+
+        $tallyInvoicesByOrderId = [];
+        if ($orderIds !== [] && Schema::connection('pgsql_billing')->hasTable('tally_invoices')) {
+            $tallyInvRows = DB::connection('pgsql_billing')
+                ->table('tally_invoices')
+                ->whereIn('order_id', $orderIds)
+                ->orderByDesc('id')
+                ->get();
+            foreach ($tallyInvRows as $tRow) {
+                $tid = (int) ($tRow->order_id ?? 0);
+                if ($tid > 0 && !isset($tallyInvoicesByOrderId[$tid])) {
+                    $tallyInvoicesByOrderId[$tid] = $tRow;
+                }
+            }
+        }
 
         $successfulStatuses = ['completed', 'paid', 'success', 'active'];
 
@@ -696,6 +728,28 @@ class BillingController extends Controller
                 in_array($status, $cancelledStatuses, true) ? 'Closed' : 'Pending'
             );
 
+            $tallyRow = $tallyInvoicesByOrderId[(int) $order->id] ?? null;
+            $tallyInvoiceNo = trim((string) ($order->tally_invoice_no ?? $tallyRow->invoice_no ?? ''));
+            $tallyInvoiceDate = trim((string) ($order->tally_invoice_date ?? $tallyRow->invoice_date ?? ''));
+            $tallySyncStatus = trim((string) ($order->tally_sync_status ?? ''));
+            $tallyPdfUrl = trim((string) ($order->tally_invoice_pdf_url ?? $tallyRow->pdf_url ?? $tallyRow->e_invoice_pdf_url ?? ''));
+            $tallyIrn = trim((string) ($tallyRow->irn ?? ''));
+
+            if ($tallyPdfUrl !== '') {
+                $gstInvoiceHtml = '<div class="d-flex flex-column align-items-center gap-1">'
+                    . ($tallyInvoiceNo !== '' ? '<span class="badge bg-success">' . e($tallyInvoiceNo) . '</span>' : '')
+                    . '<a href="' . e($tallyPdfUrl) . '" target="_blank" class="btn btn-sm btn-outline-primary" style="white-space:nowrap;" onclick="event.stopPropagation();">'
+                    . '<i data-lucide="file-text" style="width:13px;height:13px;vertical-align:middle;margin-right:3px;"></i>GST PDF</a>'
+                    . '</div>';
+            } elseif ($tallyInvoiceNo !== '') {
+                $gstInvoiceHtml = '<div class="d-flex flex-column align-items-center gap-1">'
+                    . '<span class="badge bg-info text-dark">' . e($tallyInvoiceNo) . '</span>'
+                    . '<span class="badge bg-light text-muted">PDF Pending</span>'
+                    . '</div>';
+            } else {
+                $gstInvoiceHtml = '<span class="badge bg-light text-muted">Pending</span>';
+            }
+
             $data[] = [
                 'id' => $orderNoDisplay,
                 'DT_RowAttr' => [
@@ -707,6 +761,12 @@ class BillingController extends Controller
                 'customer_html' => $customerHtml,
                 'plan_html' => $planHtml,
                 'amount_html' => $amountHtml,
+                'gst_invoice_html' => $gstInvoiceHtml,
+                'tally_invoice_no' => $tallyInvoiceNo !== '' ? $tallyInvoiceNo : null,
+                'tally_invoice_date' => $tallyInvoiceDate !== '' ? $tallyInvoiceDate : null,
+                'tally_sync_status' => $tallySyncStatus !== '' ? $tallySyncStatus : null,
+                'tally_invoice_pdf_url' => $tallyPdfUrl !== '' ? $tallyPdfUrl : null,
+                'tally_irn' => $tallyIrn !== '' ? $tallyIrn : null,
                 'customer_name' => e($customerName),
                 'domain_name' => e($domainName),
                 'partner_name' => e($partnerDisplayName),
@@ -4316,10 +4376,59 @@ class BillingController extends Controller
             ? $this->resolveRefundActionsForOrder((int) $order->id, $order)
             : ['can_retry' => false, 'can_refund' => false, 'refund_id' => null, 'razorpay_payment_id' => ''];
 
+        $tallyInvoiceRow = null;
+        if (Schema::connection('pgsql_billing')->hasTable('tally_invoices')) {
+            $tallyInvoiceRow = DB::connection('pgsql_billing')
+                ->table('tally_invoices')
+                ->where('order_id', (int) $order->id)
+                ->orderByDesc('id')
+                ->first();
+        }
+        $invoiceMstFallback = null;
+        if (Schema::connection('pgsql_billing')->hasTable('invoice_mst')) {
+            $invoiceMstCols = Schema::connection('pgsql_billing')->getColumnListing('invoice_mst');
+            $invoiceMstQuery = DB::connection('pgsql_billing')
+                ->table('invoice_mst')
+                ->where('order_id', (int) $order->id);
+            if (in_array('action_type', $invoiceMstCols, true)) {
+                $invoiceMstQuery->whereRaw("LOWER(TRIM(COALESCE(action_type, ''))) != 'credit_note'");
+            }
+            $invoiceMstFallback = $invoiceMstQuery->orderByDesc('id')->first();
+        }
+        $tallyInvoice = [
+            'invoice_no' => trim((string) (
+                $order->tally_invoice_no
+                ?? $tallyInvoiceRow->invoice_no
+                ?? $invoiceMstFallback->invoice_no
+                ?? ''
+            )) ?: null,
+            'invoice_date' => trim((string) (
+                $order->tally_invoice_date
+                ?? $tallyInvoiceRow->invoice_date
+                ?? $invoiceMstFallback->invoice_date
+                ?? ''
+            )) ?: null,
+            'sync_status' => trim((string) ($order->tally_sync_status ?? '')) ?: null,
+            'pdf_url' => trim((string) (
+                $order->tally_invoice_pdf_url
+                ?? $tallyInvoiceRow->pdf_url
+                ?? $tallyInvoiceRow->e_invoice_pdf_url
+                ?? $invoiceMstFallback->e_invoice_pdf_url
+                ?? $invoiceMstFallback->pdf_url
+                ?? ''
+            )) ?: null,
+            'irn' => trim((string) (
+                $tallyInvoiceRow->irn
+                ?? $invoiceMstFallback->irn
+                ?? ($data['einvoice']['irn'] ?? '')
+            )) ?: null,
+        ];
+
         return view('superadmin.orders.details', [
             'title'                        => 'Order Details',
             'order'                        => $order,
             'invoiceItems'                 => $data['items'],
+            'tallyInvoice'                 => $tallyInvoice,
             'creditNote'                   => $creditNote,
             'creditNoteSkipReason'         => $creditNoteSkipReason,
             'cnStatusLabel'                => $cnStatusLabel,
@@ -7772,10 +7881,72 @@ class BillingController extends Controller
             'paidChangePct' => $salesChangePct,
         ];
 
+        $b2bCtx = $this->b2bBillingNewScopedQuery();
+        $filterOrderTypes = [];
+        $filterStatuses = [];
+        if ($b2bCtx) {
+            $orderCols = $b2bCtx['orderColumns'] ?? [];
+            if (in_array('order_category', $orderCols, true)) {
+                $rawCats = (clone $b2bCtx['query'])
+                    ->selectRaw("DISTINCT LOWER(TRIM(COALESCE(NULLIF(o.order_category, ''), 'new'))) as cat")
+                    ->pluck('cat')
+                    ->filter()
+                    ->values();
+                foreach ($rawCats as $cat) {
+                    $catStr = (string) $cat;
+                    $label = match ($catStr) {
+                        'new' => 'New Services',
+                        'transfer', 'domain_transfer' => 'Transfer Order',
+                        'upgrade', 'upgraded', 'partial_upgrade' => 'Upgrade Plan',
+                        'downgrade' => 'Downgrade Plan',
+                        'renewal', 'renew', 'renewed' => 'Renewal',
+                        'license_add', 'add_license' => 'Add License',
+                        default => ucwords(str_replace('_', ' ', $catStr)),
+                    };
+                    $filterOrderTypes[$catStr] = ['value' => $catStr, 'label' => $label];
+                }
+            }
+
+            if (in_array('status', $orderCols, true)) {
+                $rawStatuses = (clone $b2bCtx['query'])
+                    ->selectRaw("DISTINCT LOWER(TRIM(COALESCE(NULLIF(o.status, ''), 'pending'))) as st")
+                    ->pluck('st')
+                    ->filter()
+                    ->values();
+                foreach ($rawStatuses as $st) {
+                    $stStr = (string) $st;
+                    if (in_array($stStr, ['completed', 'paid', 'active', 'success'], true)) {
+                        $filterStatuses['active'] = ['value' => 'active', 'label' => 'Active'];
+                    } elseif (in_array($stStr, ['cancelled', 'canceled', 'rejected'], true)) {
+                        $filterStatuses['closed'] = ['value' => 'closed', 'label' => 'Closed'];
+                    } else {
+                        $filterStatuses[$stStr] = [
+                            'value' => $stStr,
+                            'label' => ucwords(str_replace('_', ' ', $stStr)),
+                        ];
+                    }
+                }
+            }
+        }
+
+        $filterServices = $this->providers->newQuery()
+            ->select('id', 'name')
+            ->orderBy('name')
+            ->get()
+            ->map(static fn ($provider) => [
+                'value' => (string) $provider->id,
+                'label' => (string) $provider->name,
+            ])
+            ->values()
+            ->all();
+
         return view('superadmin.b2b_billing.index', [
             'title' => 'B2B Billing',
             'orders' => $orders,
             'invoiceStats' => $invoiceStats,
+            'filterOrderTypes' => array_values($filterOrderTypes),
+            'filterStatuses' => array_values($filterStatuses),
+            'filterServices' => $filterServices,
             'salesGraph' => [
                 'labels' => $labels,
                 'salesSeries' => $salesSeries,
@@ -7837,50 +8008,108 @@ class BillingController extends Controller
             ->limit($length)
             ->get();
 
+        $orderIds = $rows->pluck('id')->map(static fn ($id) => (int) $id)->filter()->unique()->values()->all();
+        $partnerIds = $rows->pluck('partner_id')->map(static fn ($id) => (int) $id)->filter()->unique()->values()->all();
+        $planIds = $rows->pluck('plan_id')->map(static fn ($id) => (int) $id)->filter()->unique()->values()->all();
+
+        $partnersById = $partnerIds !== []
+            ? $this->partners->newQuery()->whereIn('id', $partnerIds)->get(['id', 'name', 'company_name'])->keyBy('id')
+            : collect();
+        $plansById = $planIds !== []
+            ? $this->plans->newQuery()->whereIn('id', $planIds)->get(['id', 'name', 'title', 'provider_id'])->keyBy('id')
+            : collect();
+        $providerIds = $plansById->pluck('provider_id')->map(static fn ($id) => (int) $id)->filter()->unique()->values()->all();
+        $providersById = $providerIds !== []
+            ? $this->providers->newQuery()->whereIn('id', $providerIds)->get(['id', 'name', 'slug'])->keyBy('id')
+            : collect();
+
+        $providerIconBySlug = [
+            'tizzy' => 'tizzy.png',
+            'microsoft' => 'microsoft.png',
+            'microsoft-365' => 'microsoft.png',
+            'google' => 'google.png',
+            'google-workspace' => 'google.png',
+        ];
+        $defaultPlanIcon = asset('superadmin/images/tizzy.png');
+
+        $activeOrderItemCounts = $orderIds !== []
+            ? $this->orderItems->newQuery()
+                ->selectRaw('order_id, COUNT(*) as aggregate')
+                ->whereIn('order_id', $orderIds)
+                ->where(function ($q) {
+                    $q->whereNull('status')
+                        ->orWhereNotIn('status', ['delete', 'deleted']);
+                })
+                ->groupBy('order_id')
+                ->pluck('aggregate', 'order_id')
+            : collect();
+
         $data = [];
         foreach ($rows as $order) {
             $status = strtolower((string) ($order->status ?? 'pending'));
-            $badgeClass = 'badge bg-warning';
+            $badgeClass = 'status-badge pending';
             if (in_array($status, $this->orderSuccessfulStatuses(), true)) {
-                $badgeClass = 'badge bg-success';
+                $badgeClass = 'status-badge active';
             } elseif (in_array($status, ['failed', 'cancelled', 'rejected'], true)) {
-                $badgeClass = 'badge bg-danger';
+                $badgeClass = 'status-badge inactive';
             }
             $statusLabel = match ($status) {
-                'completed' => 'Active',
+                'completed', 'paid', 'success', 'active' => 'Paid',
                 'upgraded' => 'Upgraded',
-                'rejected' => 'Cancelled',
+                'rejected', 'cancelled', 'canceled' => 'Cancelled',
                 default => ucwords(str_replace('_', ' ', $status)),
             };
-            if ($status === 'upgraded') {
-                $badgeClass = 'badge bg-secondary';
-            }
-            $statusHtml = '<span class="badge ' . $badgeClass . ' px-2 py-1 text-capitalize">' . e($statusLabel) . '</span>';
+            $statusHtml = '<span class="' . $badgeClass . '">' . e($statusLabel) . '</span>';
 
             $oid = (int) $order->id;
-            $action = '<div class="d-flex justify-content-center gap-1">'
-                . '<a href="' . e(route('superadmin.orders.invoice', $oid)) . '" class="btn btn-light btn-icon btn-sm rounded-circle" title="View Invoice"><i class="ti ti-eye fs-lg"></i></a>'
-                . '<a href="' . e(route('superadmin.orders.details', $oid)) . '" class="btn btn-light btn-icon btn-sm rounded-circle" title="View Details"><i class="ti ti-eye-search fs-lg"></i></a>'
-                . '<a href="' . e(route('superadmin.orders.invoice.download', $oid)) . '" class="btn btn-light btn-icon btn-sm rounded-circle" title="Download Invoice"><i class="ti ti-download fs-lg"></i></a>'
+            $action = '<div class="actions">'
+                . '<a href="' . e(route('superadmin.orders.invoice', $oid)) . '" class="action-btn" title="View Invoice" target="_blank"><i data-lucide="eye"></i></a>'
+                . '<a href="' . e(route('superadmin.orders.details', $oid)) . '" class="action-btn" title="View Details"><i data-lucide="scan"></i></a>'
+                . '<a href="' . e(route('superadmin.orders.invoice.download', $oid)) . '" class="action-btn" title="Download Invoice"><i data-lucide="download"></i></a>'
                 . '</div>';
 
             $dateStr = '-';
             if (!empty($order->created_at)) {
                 try {
-                    $dateStr = Carbon::parse($order->created_at)->format('d M Y');
+                    $dateStr = Carbon::parse($order->created_at)->format('d M, Y');
                 } catch (\Throwable $e) {
                     $dateStr = '-';
                 }
             }
+
+            $partnerRow = $partnersById->get((int) ($order->partner_id ?? 0));
+            $partnerName = trim((string) ($partnerRow->name ?? $partnerRow->company_name ?? ''));
+            $planRow = $plansById->get((int) ($order->plan_id ?? 0));
+            $providerRow = $planRow ? $providersById->get((int) ($planRow->provider_id ?? 0)) : null;
+            $providerSlug = strtolower(trim((string) ($providerRow->slug ?? '')));
+            $providerIcon = isset($providerIconBySlug[$providerSlug])
+                ? asset('superadmin/images/' . $providerIconBySlug[$providerSlug])
+                : $defaultPlanIcon;
+
+            $itemCount = (int) ($activeOrderItemCounts->get($oid) ?? 0);
+            $extraItemsCount = max(0, $itemCount - 1);
+
+            $rawCat = strtolower(trim((string) ($order->order_category ?? 'new')));
+            $categoryLabel = match ($rawCat) {
+                'upgrade', 'upgraded', 'partial_upgrade' => 'Upgrade Plan',
+                'downgrade' => 'Downgrade Plan',
+                'renewal', 'renew', 'renewed' => 'Renewal',
+                'license_add', 'add_license' => 'Add License',
+                default => 'New Purchase',
+            };
 
             $data[] = [
                 'order_id' => $oid,
                 'id' => (string) ($order->order_no ?? $oid),
                 'customer_name' => $order->customer_name ?? '-',
                 'domain_name' => $order->domain_name ?? '-',
+                'partner_name' => $partnerName,
                 'plan_name' => $order->plan_name ?? '-',
+                'provider_icon' => $providerIcon,
+                'extra_items_count' => $extraItemsCount,
+                'order_category_label' => $categoryLabel,
                 'order_type' => strtoupper((string) ($order->order_type ?? 'b2b')),
-                'amount' => '₹' . number_format((float) ($order->amount ?? 0), 2),
+                'amount' => '₹ ' . number_format((float) ($order->amount ?? 0), 2, '.', ''),
                 'credit_used' => '₹' . number_format((float) ($order->credit_used ?? 0), 2),
                 'created_at' => $dateStr,
                 'status' => $statusHtml,
@@ -7995,8 +8224,18 @@ class BillingController extends Controller
 
     private function applyB2bBillingSelect($query, array $ctx): void
     {
+        $orderColumns = $ctx['orderColumns'] ?? [];
+        $planIdSelect = in_array('plan_id', $orderColumns, true) ? 'o.plan_id' : 'NULL';
+        $partnerIdSelect = in_array('partner_id', $orderColumns, true) ? 'o.partner_id' : 'NULL';
+        $orderCatSelect = in_array('order_category', $orderColumns, true)
+            ? "COALESCE(NULLIF(o.order_category, ''), 'new')"
+            : "'new'";
+
         $query->selectRaw("
             o.id,
+            {$planIdSelect} as plan_id,
+            {$partnerIdSelect} as partner_id,
+            {$orderCatSelect} as order_category,
             {$ctx['orderNoExpression']} as order_no,
             {$ctx['customerExpression']} as customer_name,
             {$ctx['domainExpression']} as domain_name,
@@ -8070,6 +8309,36 @@ class BillingController extends Controller
                 }
             } catch (\Throwable $e) {
                 // ignore invalid dates
+            }
+        }
+
+        $filterOrderCategory = strtolower(trim((string) $request->input('order_category', $request->query('order_category', ''))));
+        if ($filterOrderCategory !== '' && in_array('order_category', $orderColumns, true)) {
+            $query->whereRaw("LOWER(TRIM(COALESCE(NULLIF(o.order_category, ''), 'new'))) = ?", [$filterOrderCategory]);
+        }
+
+        $filterStatus = strtolower(trim((string) $request->input('filter_status', $request->query('filter_status', ''))));
+        if ($filterStatus !== '' && in_array('status', $orderColumns, true)) {
+            if ($filterStatus === 'active') {
+                $query->whereRaw("LOWER(TRIM(COALESCE(o.status, ''))) IN ('completed', 'paid', 'active', 'success')");
+            } elseif ($filterStatus === 'closed') {
+                $query->whereRaw("LOWER(TRIM(COALESCE(o.status, ''))) IN ('cancelled', 'canceled', 'rejected')");
+            } else {
+                $query->whereRaw("LOWER(TRIM(COALESCE(o.status, 'pending'))) = ?", [$filterStatus]);
+            }
+        }
+
+        $filterProviderId = (int) $request->input('provider_id', $request->query('provider_id', 0));
+        if ($filterProviderId > 0 && in_array('plan_id', $orderColumns, true)) {
+            $planIds = $this->plans->newQuery()
+                ->where('provider_id', $filterProviderId)
+                ->pluck('id')
+                ->map(static fn ($id) => (int) $id)
+                ->all();
+            if ($planIds !== []) {
+                $query->whereIn('o.plan_id', $planIds);
+            } else {
+                $query->whereRaw('1 = 0');
             }
         }
     }

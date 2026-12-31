@@ -448,6 +448,55 @@
                 </div>
             </section>
 
+            {{-- Tally GST Invoice Block --}}
+            <section class="common-table-section">
+                <div class="common-table-card p-16">
+                    <div class="card-header">
+                        <h3>
+                            <i data-lucide="receipt"></i>
+                            Tally GST Invoice
+                        </h3>
+                        @if (!empty($tallyInvoice['pdf_url']))
+                            <a href="{{ $tallyInvoice['pdf_url'] }}" target="_blank" class="invoice-link">
+                                <i data-lucide="download"></i>
+                                View / Download GST Invoice PDF
+                            </a>
+                        @else
+                            <span class="badge bg-light text-muted">Pending</span>
+                        @endif
+                    </div>
+
+                    <div class="summary-list">
+                        <div>
+                            <span>Invoice No:</span>
+                            <strong>{{ $tallyInvoice['invoice_no'] ?? '—' }}</strong>
+                        </div>
+                        <div>
+                            <span>Invoice Date:</span>
+                            <strong>{{ !empty($tallyInvoice['invoice_date']) ? \Carbon\Carbon::parse($tallyInvoice['invoice_date'])->format('d M Y') : '—' }}</strong>
+                        </div>
+                        @if (!empty($tallyInvoice['irn']))
+                        <div>
+                            <span>IRN:</span>
+                            <strong style="word-break:break-all;">{{ $tallyInvoice['irn'] }}</strong>
+                        </div>
+                        @endif
+                        <div>
+                            <span>Sync Status:</span>
+                            <strong>
+                                @if (!empty($tallyInvoice['sync_status']))
+                                    <span class="badge {{ strtolower($tallyInvoice['sync_status']) === 'synced' ? 'bg-success' : 'bg-warning text-dark' }}">
+                                        {{ ucfirst($tallyInvoice['sync_status']) }}
+                                    </span>
+                                @else
+                                    <span class="badge bg-light text-muted">Pending</span>
+                                @endif
+                            </strong>
+                        </div>
+                    </div>
+                </div>
+            </section>
+
             <section class="common-table-section">
                 <div class="common-table-card p-16">
                     <div class="card-header">
